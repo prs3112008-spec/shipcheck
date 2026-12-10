@@ -1,0 +1,247 @@
+import { fetchPublicHttp } from '../../utils/publicHttp.js';
+
+function isSuccessful(response) {
+  return response.statusCode >= 200 && response.statusCode < 300;
+}
+
+function addCheckFailure(findings, title, target, err) {
+  findings.push({
+    module: 'liveProbe',
+    severity: 'low',
+    title,
+    description: `The check could not be completed: ${err.message}`,
+    target_location: target,
+    remediation_hint: 'Confirm the target is reachable and allows the audit request.',
+  });
+}
+
+async function probeRouteExists(origin, paths) {
+  let lastError;
+
+  for (const routePath of paths) {
+    try {
+      const response = await fetchPublicHttp(`${origin}${routePath}`, {
+        timeoutMs: 4000,
+      });
+      if (isSuccessful(response)) return { exists: true, error: null };
+    } catch (err) {
+      lastError = err;
+    }
+  }
+
+  return { exists: false, error: lastError || null };
+}
+
+/**
+ * Audits public launch readiness essentials: metadata, social previews, legal pages, and 404 handling.
+ */
+export async function auditTrustAndLegal(liveUrl) {
+  const findings = [];
+  const checks = {
+    hasTitle: false,
+    hasDescription: false,
+    hasOgTags: false,
+    hasFavicon: false,
+    hasPrivacyPolicy: false,
+    hasTerms: false,
+    hasCustom404: false,
+  };
+
+  let origin;
+  try {
+    origin = new URL(liveUrl).origin;
+  } catch {
+    return {
+      score: 0,
+      checks,
+      findings: [
+        {
+          module: 'liveProbe',
+          severity: 'high',
+          title: 'Invalid live URL provided',
+          description: 'Unable to parse the live URL as a valid HTTP/HTTPS URL.',
+          target_location: String(liveUrl || ''),
+          remediation_hint: 'Provide a full deployment URL starting with https://',
+        },
+      ],
+    };
+  }
+
+  let htmlResponse;
+  try {
+    htmlResponse = await fetchPublicHttp(liveUrl, {
+      maxBytes: 300 * 1024,
+      timeoutMs: 8000,
+    });
+  } catch (err) {
+    return {
+      score: 0,
+      checks,
+      findings: [
+        {
+          module: 'liveProbe',
+          severity: 'high',
+          title: 'Live deployment unreachable during trust and legal audit',
+          description: `Could not fetch the public target: ${err.message}`,
+          target_location: liveUrl,
+          remediation_hint: 'Ensure your deployment is live and responds within 8 seconds.',
+        },
+      ],
+    };
+  }
+
+  const html = htmlResponse.body;
+
+  // 1. Page <title> & <meta name="description">
+  const titleMatch = html.match(/<title[^>]*>([^<]+)<\/title>/i);
+  checks.hasTitle = Boolean(titleMatch && titleMatch[1].trim().length >= 3);
+  if (!checks.hasTitle) {
+    findings.push({
+      module: 'liveProbe',
+      severity: 'medium',
+      title: 'Missing or empty HTML <title> tag',
+      description: 'Search engines and browser tabs rely on <title> to identify your app.',
+      target_location: liveUrl,
+      remediation_hint: 'Add a descriptive <title>Your App Name — Tagline</title> inside index.html <head>.',
+    });
+  }
+
+  const hasMetaDesc =
+    /<meta\b[^>]*name\s*=\s*["']description["'][^>]*content\s*=\s*["'][^"']{10,}["']/i.test(html) ||
+    /<meta\b[^>]*content\s*=\s*["'][^"']{10,}["'][^>]*name\s*=\s*["']description["']/i.test(html);
+  checks.hasDescription = hasMetaDesc;
+  if (!hasMetaDesc) {
+    findings.push({
+      module: 'liveProbe',
+      severity: 'low',
+      title: 'Missing <meta name="description"> tag',
+      description: 'No SEO meta description found on the landing page.',
+      target_location: liveUrl,
+      remediation_hint: 'Add <meta name="description" content="..."> inside <head> for search engine snippets.',
+    });
+  }
+
+  // 2. Open Graph social share tags
+  const hasOgTitle = /property\s*=\s*["']og:title["']/i.test(html);
+  const hasOgDescription = /property\s*=\s*["']og:description["']/i.test(html);
+  const hasOgImage = /property\s*=\s*["']og:image["']/i.test(html);
+  checks.hasOgTags = hasOgTitle && hasOgDescription && hasOgImage;
+  if (!checks.hasOgTags) {
+    findings.push({
+      module: 'liveProbe',
+      severity: 'low',
+      title: 'Incomplete Open Graph social preview tags (og:title / og:description / og:image)',
+      description: 'Links shared on LinkedIn, WhatsApp, X, or Discord will lack a complete rich preview card.',
+      target_location: liveUrl,
+      remediation_hint: 'Add og:title, og:description, and og:image meta tags to your HTML <head>.',
+    });
+  }
+
+  // 3. Favicon check (HTML <link rel="icon"> or /favicon.ico)
+  const hasIconLink = /<link\b[^>]*rel\s*=\s*["'][^"']*icon[^"']*["']/i.test(html);
+  let faviconError;
+  if (hasIconLink) {
+    checks.hasFavicon = true;
+  } else {
+    try {
+      const favRes = await fetchPublicHttp(`${origin}/favicon.ico`, {
+        method: 'HEAD',
+        maxBytes: 0,
+        timeoutMs: 4000,
+      });
+      checks.hasFavicon = isSuccessful(favRes);
+    } catch (err) {
+      faviconError = err;
+    }
+
+    if (!checks.hasFavicon && faviconError) {
+      addCheckFailure(findings, 'Unable to check favicon availability', `${origin}/favicon.ico`, faviconError);
+    }
+  }
+  if (!checks.hasFavicon && !faviconError) {
+    findings.push({
+      module: 'liveProbe',
+      severity: 'low',
+      title: 'Missing favicon (/favicon.ico or <link rel="icon">)',
+      description: 'Browser tabs will display a generic blank page icon instead of your brand mark.',
+      target_location: `${origin}/favicon.ico`,
+      remediation_hint: 'Place favicon.ico or favicon.svg in your public/ folder and link it in index.html.',
+    });
+  }
+
+  // 4. Privacy Policy & Terms of Service check (HTML links OR standard routes)
+  const hasPrivacyLinkInHtml = /href\s*=\s*["'][^"']*privacy[^"']*["']/i.test(html);
+  const hasTermsLinkInHtml = /href\s*=\s*["'][^"']*(?:terms|tos)[^"']*["']/i.test(html);
+
+  const privacyProbe = hasPrivacyLinkInHtml
+    ? { exists: false, error: null }
+    : await probeRouteExists(origin, ['/privacy-policy', '/privacy']);
+  const termsProbe = hasTermsLinkInHtml
+    ? { exists: false, error: null }
+    : await probeRouteExists(origin, ['/terms', '/terms-of-service']);
+
+  checks.hasPrivacyPolicy = hasPrivacyLinkInHtml || privacyProbe.exists;
+  checks.hasTerms = hasTermsLinkInHtml || termsProbe.exists;
+
+  if (!checks.hasPrivacyPolicy) {
+    if (privacyProbe.error) {
+      addCheckFailure(findings, 'Unable to check Privacy Policy routes', `${origin}/privacy-policy`, privacyProbe.error);
+    } else {
+      findings.push({
+        module: 'liveProbe',
+        severity: 'medium',
+        title: 'Missing Privacy Policy page or footer link',
+        description: 'Public web apps collecting user emails, analytics, or local data need an accessible Privacy Policy.',
+        target_location: `${origin}/privacy-policy`,
+        remediation_hint: 'Create a /privacy-policy route and link it visibly in your app footer.',
+      });
+    }
+  }
+
+  if (!checks.hasTerms) {
+    if (termsProbe.error) {
+      addCheckFailure(findings, 'Unable to check Terms of Service routes', `${origin}/terms`, termsProbe.error);
+    } else {
+      findings.push({
+        module: 'liveProbe',
+        severity: 'low',
+        title: 'Missing Terms of Service page or footer link',
+        description: 'No /terms route or Terms link detected on the public landing page.',
+        target_location: `${origin}/terms`,
+        remediation_hint: 'Add a /terms page outlining acceptable use and link it in your footer.',
+      });
+    }
+  }
+
+  // 5. Custom 404 check on a guaranteed nonexistent route
+  const notFoundPath = '/shipcheck-nonexistent-route-404-probe';
+  try {
+    const notFoundRes = await fetchPublicHttp(`${origin}${notFoundPath}`, {
+      timeoutMs: 5000,
+    });
+    checks.hasCustom404 = notFoundRes.statusCode === 404;
+    if (!checks.hasCustom404) {
+      findings.push({
+        module: 'liveProbe',
+        severity: 'low',
+        title: `Unknown routes return HTTP ${notFoundRes.statusCode} instead of 404`,
+        description: `Requesting a nonexistent path returned HTTP ${notFoundRes.statusCode}, which may indicate a soft 404 and hurt SEO indexing and user navigation.`,
+        target_location: `${origin}${notFoundPath}`,
+        remediation_hint: 'Configure a dedicated NotFound (*) route and proper 404 status/fallback page.',
+      });
+    }
+  } catch (err) {
+    addCheckFailure(findings, 'Unable to check custom 404 handling', `${origin}${notFoundPath}`, err);
+  }
+
+  let penalty = 0;
+  for (const f of findings) {
+    penalty += f.severity === 'medium' ? 12 : 6;
+  }
+
+  return {
+    score: Math.max(0, 100 - penalty),
+    checks,
+    findings,
+  };
+}

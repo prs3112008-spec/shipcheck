@@ -1,0 +1,67 @@
+const API_BASE = (import.meta.env.VITE_API_URL || 'http://localhost:5000').replace(/\/$/, '');
+const API_TIMEOUT_MS = 60_000;
+
+export function getStoredToken() {
+  return localStorage.getItem('shipcheck_token') || '';
+}
+
+export function setStoredToken(token) {
+  if (token) {
+    localStorage.setItem('shipcheck_token', token);
+  } else {
+    localStorage.removeItem('shipcheck_token');
+  }
+}
+
+export async function apiRequest(path, { method = 'GET', body, isFormData = false } = {}) {
+  const token = getStoredToken();
+  const headers = {};
+
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
+  }
+
+  if (!isFormData && body !== undefined) {
+    headers['Content-Type'] = 'application/json';
+  }
+
+  const response = await fetch(`${API_BASE}${path}`, {
+    method,
+    headers,
+    body: isFormData ? body : body !== undefined ? JSON.stringify(body) : undefined,
+    signal: AbortSignal.timeout(API_TIMEOUT_MS),
+  });
+
+  const data = await response.json().catch(() => ({}));
+
+  if (!response.ok) {
+    throw new Error(data.error || `Request failed with status ${response.status}`);
+  }
+
+  return data;
+}
+
+export async function downloadBlueprintZip(blueprintId, appName = 'project') {
+  const token = getStoredToken();
+  const response = await fetch(`${API_BASE}/api/blueprints/${blueprintId}/zip`, {
+    method: 'GET',
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+    signal: AbortSignal.timeout(API_TIMEOUT_MS),
+  });
+
+  if (!response.ok) {
+    const errData = await response.json().catch(() => ({}));
+    throw new Error(errData.error || 'Failed to download blueprint ZIP');
+  }
+
+  const blob = await response.blob();
+  const url = window.URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  const slug = appName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'project';
+  link.href = url;
+  link.download = `${slug}-blueprint.zip`;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  window.URL.revokeObjectURL(url);
+}

@@ -1,0 +1,71 @@
+import express from 'express';
+import cors from 'cors';
+import helmet from 'helmet';
+import { apiLimiter } from './middleware/rateLimiter.js';
+import authRoutes from './routes/auth.routes.js';
+import projectRoutes from './routes/project.routes.js';
+import blueprintRoutes from './routes/blueprint.routes.js';
+import scanRoutes from './routes/scan.routes.js';
+
+const app = express();
+
+// Trust Render's reverse proxy X-Forwarded-For headers for accurate rate limiting
+app.set('trust proxy', 1);
+
+// Security headers
+app.use(helmet());
+
+// Strict CORS configuration
+const allowedOrigins = (process.env.CLIENT_URL || 'http://localhost:5173')
+  .split(',')
+  .map((origin) => origin.trim());
+allowedOrigins.push('http://localhost:5173');
+
+app.use(
+  cors({
+    origin: (origin, callback) => {
+      if (!origin || allowedOrigins.includes(origin)) {
+        return callback(null, true);
+      }
+      return callback(new Error('Not allowed by CORS'));
+    },
+    credentials: true,
+  })
+);
+
+app.get('/api/health', (_req, res) => {
+  res.status(200).json({
+    ok: true,
+    status: 'online',
+    timestamp: new Date().toISOString(),
+  });
+});
+
+app.use(express.json({ limit: '1mb' }));
+app.use('/api', apiLimiter);
+
+// V1 Core Routes
+app.use('/api/auth', authRoutes);
+app.use('/api/projects', projectRoutes);
+app.use('/api/blueprints', blueprintRoutes);
+app.use('/api/scans', scanRoutes);
+
+// 404 Handler
+app.use((_req, res) => {
+  res.status(404).json({ error: 'Route not found' });
+});
+
+// Global Error Handler (never leaks stack traces)
+app.use((err, _req, res, _next) => {
+  if (err.type === 'entity.parse.failed') {
+    return res.status(400).json({ error: 'Malformed JSON payload' });
+  }
+  if (err.message === 'Not allowed by CORS') {
+    return res.status(403).json({ error: 'Origin not allowed by CORS policy' });
+  }
+
+  console.error('Unhandled server error:', err);
+  return res.status(500).json({ error: 'Internal server error' });
+});
+
+export default app;

@@ -1,0 +1,641 @@
+import { useEffect, useState } from 'react';
+import {
+  ShieldCheck,
+  ShieldAlert,
+  ShieldX,
+  Play,
+  Globe,
+  GitBranch,
+  Upload,
+  Copy,
+  Check,
+  CheckCircle2,
+  AlertTriangle,
+  Loader2,
+  Plus,
+  Clock,
+} from 'lucide-react';
+import { apiRequest } from '../lib/api';
+
+const SEVERITY_STYLES = {
+  critical: 'bg-red-950/80 text-red-300 border-red-700',
+  high: 'bg-orange-950/80 text-orange-300 border-orange-700',
+  medium: 'bg-amber-950/80 text-amber-300 border-amber-700',
+  low: 'bg-sky-950/80 text-sky-300 border-sky-700',
+  info: 'bg-zinc-800 text-zinc-300 border-zinc-700',
+};
+
+export default function AuditWorkspace() {
+  const [projects, setProjects] = useState([]);
+  const [selectedProjectId, setSelectedProjectId] = useState('');
+  const [showNewProject, setShowNewProject] = useState(false);
+
+  // New project form state
+  const [newProjName, setNewProjName] = useState('');
+  const [newProjRepo, setNewProjRepo] = useState('');
+  const [newProjUrl, setNewProjUrl] = useState('');
+  const [creatingProj, setCreatingProj] = useState(false);
+
+  // Ad-hoc / override scan inputs
+  const [projectName, setProjectName] = useState('');
+  const [repoUrl, setRepoUrl] = useState('');
+  const [liveUrl, setLiveUrl] = useState('');
+  const [zipFile, setZipFile] = useState(null);
+
+  // Domain verification state
+  const [verifyInfo, setVerifyInfo] = useState(null);
+  const [verifyingDomain, setVerifyingDomain] = useState(false);
+
+  // Scan execution & reports
+  const [scanning, setScanning] = useState(false);
+  const [scans, setScans] = useState([]);
+  const [activeScan, setActiveScan] = useState(null);
+  const [severityFilter, setSeverityFilter] = useState('all');
+  const [copiedIdx, setCopiedIdx] = useState(null);
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    let active = true;
+
+    Promise.all([apiRequest('/api/projects'), apiRequest('/api/scans')])
+      .then(async ([projData, scanData]) => {
+        if (!active) return;
+
+        const projList = projData.projects || [];
+        const scanList = scanData.scans || [];
+        setProjects(projList);
+        setScans(scanList);
+
+        if (projList.length > 0) {
+          const first = projList[0];
+          setSelectedProjectId(first.id);
+          setProjectName(first.name || '');
+          setRepoUrl(first.repo_url || '');
+          setLiveUrl(first.live_url || '');
+        }
+
+        if (scanList.length > 0) {
+          const detail = await apiRequest(`/api/scans/${scanList[0].id}`);
+          if (active) setActiveScan(detail.scan);
+        }
+      })
+      .catch((err) => {
+        if (active) setError(err.message);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  function handleSelectProject(id) {
+    setSelectedProjectId(id);
+    setVerifyInfo(null);
+    setError('');
+    const found = projects.find((p) => p.id === id);
+    if (found) {
+      setProjectName(found.name || '');
+      setRepoUrl(found.repo_url || '');
+      setLiveUrl(found.live_url || '');
+    } else {
+      setProjectName('');
+      setRepoUrl('');
+      setLiveUrl('');
+    }
+  }
+
+  async function handleCreateProject(e) {
+    e.preventDefault();
+    setCreatingProj(true);
+    setError('');
+
+    try {
+      const payload = { name: newProjName.trim() };
+      if (newProjRepo.trim()) payload.repo_url = newProjRepo.trim();
+      if (newProjUrl.trim()) payload.live_url = newProjUrl.trim();
+
+      const data = await apiRequest('/api/projects', {
+        method: 'POST',
+        body: payload,
+      });
+
+      const created = data.project;
+      setProjects((prev) => [created, ...prev]);
+      setSelectedProjectId(created.id);
+      setProjectName(created.name || '');
+      setRepoUrl(created.repo_url || '');
+      setLiveUrl(created.live_url || '');
+      setNewProjName('');
+      setNewProjRepo('');
+      setNewProjUrl('');
+      setShowNewProject(false);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setCreatingProj(false);
+    }
+  }
+
+  async function handleVerifyDomain() {
+    if (!selectedProjectId) return;
+    setVerifyingDomain(true);
+    setError('');
+
+    try {
+      const res = await apiRequest(`/api/scans/verify-domain/${selectedProjectId}`, {
+        method: 'POST',
+      });
+      setVerifyInfo(res);
+      if (res.verified) {
+        setProjects((prev) =>
+          prev.map((p) => (p.id === selectedProjectId ? { ...p, is_verified: true } : p))
+        );
+      }
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setVerifyingDomain(false);
+    }
+  }
+
+  async function handleRunScan(e) {
+    e.preventDefault();
+    setScanning(true);
+    setError('');
+
+    try {
+      let data;
+      if (zipFile) {
+        const formData = new FormData();
+        formData.append('project_zip', zipFile);
+        if (selectedProjectId) formData.append('project_id', selectedProjectId);
+        if (projectName.trim()) formData.append('project_name', projectName.trim());
+        if (repoUrl.trim()) formData.append('repo_url', repoUrl.trim());
+        if (liveUrl.trim()) formData.append('live_url', liveUrl.trim());
+
+        data = await apiRequest('/api/scans/run', {
+          method: 'POST',
+          body: formData,
+          isFormData: true,
+        });
+      } else {
+        const payload = {};
+        if (selectedProjectId) payload.project_id = selectedProjectId;
+        if (projectName.trim()) payload.project_name = projectName.trim();
+        if (repoUrl.trim()) payload.repo_url = repoUrl.trim();
+        if (liveUrl.trim()) payload.live_url = liveUrl.trim();
+
+        data = await apiRequest('/api/scans/run', {
+          method: 'POST',
+          body: payload,
+        });
+      }
+
+      setActiveScan(data.scan);
+      setSeverityFilter('all');
+      setZipFile(null);
+
+      const scanListData = await apiRequest('/api/scans');
+      setScans(scanListData.scans || []);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setScanning(false);
+    }
+  }
+
+  async function handleOpenPastScan(scanId) {
+    setError('');
+    try {
+      const data = await apiRequest(`/api/scans/${scanId}`);
+      setActiveScan(data.scan);
+      setSeverityFilter('all');
+    } catch (err) {
+      setError(err.message);
+    }
+  }
+
+  function handleCopyPrompt(promptText, idx) {
+    navigator.clipboard.writeText(promptText);
+    setCopiedIdx(idx);
+    setTimeout(() => setCopiedIdx(null), 2000);
+  }
+
+  const selectedProject = projects.find((p) => p.id === selectedProjectId);
+  const report = activeScan?.report_json || {};
+  const findings = Array.isArray(report.findings) ? report.findings : [];
+  const filteredFindings =
+    severityFilter === 'all'
+      ? findings
+      : findings.filter((f) => f.severity === severityFilter);
+
+  const verdictBadge = {
+    ready_to_ship: {
+      label: 'READY TO SHIP',
+      classes: 'bg-emerald-950 text-emerald-300 border-emerald-700',
+      Icon: ShieldCheck,
+    },
+    needs_fixes: {
+      label: 'NEEDS FIXES',
+      classes: 'bg-amber-950 text-amber-300 border-amber-700',
+      Icon: ShieldAlert,
+    },
+    blocked: {
+      label: 'RELEASE BLOCKED',
+      classes: 'bg-red-950 text-red-300 border-red-700',
+      Icon: ShieldX,
+    },
+  }[activeScan?.verdict || 'needs_fixes'];
+
+  return (
+    <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+      {/* Left Column: Project Selector, Domain Verify & Scan Runner */}
+      <div className="lg:col-span-5 space-y-6">
+        {/* Saved Project Selector */}
+        <div className="bg-zinc-900 border border-zinc-800 rounded-xl p-5 space-y-3">
+          <div className="flex items-center justify-between">
+            <h2 className="text-sm font-semibold text-zinc-100">Saved Projects</h2>
+            <button
+              type="button"
+              onClick={() => setShowNewProject((v) => !v)}
+              className="flex items-center gap-1 text-xs text-emerald-400 hover:text-emerald-300 font-medium cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              {showNewProject ? 'Cancel' : 'New Project'}
+            </button>
+          </div>
+
+          {showNewProject ? (
+            <form onSubmit={handleCreateProject} className="space-y-2.5 pt-1">
+              <input
+                type="text"
+                required
+                placeholder="Project Name (e.g., Secure Voting System)"
+                value={newProjName}
+                onChange={(e) => setNewProjName(e.target.value)}
+                className="w-full rounded-lg bg-zinc-950 border border-zinc-800 px-3 py-2 text-xs text-zinc-100"
+              />
+              <input
+                type="url"
+                placeholder="GitHub Repo URL (https://github.com/user/repo)"
+                value={newProjRepo}
+                onChange={(e) => setNewProjRepo(e.target.value)}
+                className="w-full rounded-lg bg-zinc-950 border border-zinc-800 px-3 py-2 text-xs text-zinc-100"
+              />
+              <input
+                type="url"
+                placeholder="Live Deployment URL (https://your-app.vercel.app)"
+                value={newProjUrl}
+                onChange={(e) => setNewProjUrl(e.target.value)}
+                className="w-full rounded-lg bg-zinc-950 border border-zinc-800 px-3 py-2 text-xs text-zinc-100"
+              />
+              <button
+                type="submit"
+                disabled={creatingProj}
+                className="w-full py-2 rounded-lg bg-zinc-100 hover:bg-white text-zinc-950 font-semibold text-xs cursor-pointer"
+              >
+                {creatingProj ? 'Saving...' : 'Save Project'}
+              </button>
+            </form>
+          ) : (
+            <select
+              value={selectedProjectId}
+              onChange={(e) => handleSelectProject(e.target.value)}
+              className="w-full rounded-lg bg-zinc-950 border border-zinc-800 px-3 py-2 text-sm text-zinc-100 focus:outline-none focus:border-emerald-500"
+            >
+              <option value="">-- Custom / One-Off Scan --</option>
+              {projects.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name} {p.is_verified ? '(Verified)' : ''}
+                </option>
+              ))}
+            </select>
+          )}
+
+          {/* Domain Ownership Verification Box */}
+          {selectedProject?.live_url && (
+            <div className="rounded-lg bg-zinc-950 border border-zinc-800 p-3 space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-medium text-zinc-300 flex items-center gap-1.5">
+                  {selectedProject.is_verified ? (
+                    <>
+                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
+                      Domain Verified (Deep Probe Enabled)
+                    </>
+                  ) : (
+                    <>
+                      <AlertTriangle className="w-3.5 h-3.5 text-amber-400" />
+                      Domain Unverified (Passive Probe Only)
+                    </>
+                  )}
+                </span>
+
+                <button
+                  type="button"
+                  onClick={handleVerifyDomain}
+                  disabled={verifyingDomain}
+                  className="px-2.5 py-1 rounded bg-zinc-800 hover:bg-zinc-700 text-xs text-zinc-200 cursor-pointer"
+                >
+                  {verifyingDomain ? 'Checking...' : 'Verify Tag'}
+                </button>
+              </div>
+
+              {!selectedProject.is_verified && selectedProject.verification_token && (
+                <code className="block text-[11px] font-mono bg-zinc-900 text-emerald-300 p-2 rounded border border-zinc-800 overflow-x-auto">
+                  {`<meta name="shipcheck-verify" content="${selectedProject.verification_token}" />`}
+                </code>
+              )}
+
+              {verifyInfo && (
+                <p className="text-xs text-zinc-400">
+                  {verifyInfo.verified ? 'Verified successfully!' : verifyInfo.reason}
+                </p>
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* Audit Runner Form */}
+        <form
+          onSubmit={handleRunScan}
+          className="bg-zinc-900 border border-zinc-800 rounded-xl p-5 space-y-4"
+        >
+          <h2 className="text-base font-semibold text-zinc-100 flex items-center gap-2">
+            <ShieldCheck className="w-4 h-4 text-emerald-400" />
+            Run Pre-Launch Security & Readiness Audit
+          </h2>
+
+          <div>
+            <label className="block text-xs font-medium text-zinc-300 mb-1">Project Label</label>
+            <input
+              type="text"
+              placeholder="e.g., Local Dukaan Finder"
+              value={projectName}
+              onChange={(e) => setProjectName(e.target.value)}
+              className="w-full rounded-lg bg-zinc-950 border border-zinc-800 px-3 py-2 text-sm text-zinc-100 placeholder-zinc-600"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-zinc-300 mb-1 flex items-center gap-1.5">
+              <GitBranch className="w-3.5 h-3.5 text-zinc-400" />
+              Public GitHub Repository URL
+            </label>
+            <input
+              type="url"
+              placeholder="https://github.com/username/repository"
+              value={repoUrl}
+              onChange={(e) => setRepoUrl(e.target.value)}
+              className="w-full rounded-lg bg-zinc-950 border border-zinc-800 px-3 py-2 text-sm text-zinc-100 placeholder-zinc-600"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-zinc-300 mb-1 flex items-center gap-1.5">
+              <Globe className="w-3.5 h-3.5 text-zinc-400" />
+              Live Deployment URL
+            </label>
+            <input
+              type="url"
+              placeholder="https://your-app.vercel.app"
+              value={liveUrl}
+              onChange={(e) => setLiveUrl(e.target.value)}
+              className="w-full rounded-lg bg-zinc-950 border border-zinc-800 px-3 py-2 text-sm text-zinc-100 placeholder-zinc-600"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-zinc-300 mb-1 flex items-center gap-1.5">
+              <Upload className="w-3.5 h-3.5 text-zinc-400" />
+              Or Upload Local Project ZIP (Max 15 MB)
+            </label>
+            <input
+              type="file"
+              accept=".zip"
+              onChange={(e) => setZipFile(e.target.files?.[0] || null)}
+              className="w-full text-xs text-zinc-400 file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-semibold file:bg-zinc-800 file:text-zinc-200 hover:file:bg-zinc-700"
+            />
+          </div>
+
+          {error && (
+            <div className="rounded-lg bg-red-950/60 border border-red-800 p-3 text-xs text-red-300">
+              {error}
+            </div>
+          )}
+
+          <button
+            type="submit"
+            disabled={scanning}
+            className="w-full flex items-center justify-center gap-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 disabled:opacity-60 text-zinc-950 font-semibold text-sm py-2.5 px-4 transition cursor-pointer"
+          >
+            {scanning ? (
+              <>
+                <Loader2 className="w-4 h-4 animate-spin" />
+                Scanning Code, Headers & Generating AI Fixes...
+              </>
+            ) : (
+              <>
+                <Play className="w-4 h-4" />
+                Run ShipCheck Audit
+              </>
+            )}
+          </button>
+        </form>
+
+        {/* Recent Scans */}
+        <div className="bg-zinc-900 border border-zinc-800 rounded-xl p-5">
+          <h3 className="text-sm font-semibold text-zinc-200 mb-3 flex items-center gap-1.5">
+            <Clock className="w-4 h-4 text-zinc-400" />
+            Scan History
+          </h3>
+          {scans.length === 0 ? (
+            <p className="text-xs text-zinc-500">No audits run yet.</p>
+          ) : (
+            <div className="space-y-2 max-h-56 overflow-y-auto pr-1">
+              {scans.map((s) => (
+                <button
+                  key={s.id}
+                  type="button"
+                  onClick={() => handleOpenPastScan(s.id)}
+                  className={`w-full flex items-center justify-between p-2.5 rounded-lg border text-left transition cursor-pointer ${
+                    activeScan?.id === s.id
+                      ? 'bg-emerald-950/30 border-emerald-500/60'
+                      : 'bg-zinc-950 border-zinc-800 hover:border-zinc-700'
+                  }`}
+                >
+                  <div className="min-w-0">
+                    <p className="text-xs font-medium text-zinc-100 truncate">{s.project_name}</p>
+                    <p className="text-[11px] text-zinc-500 truncate">
+                      {s.target_url || s.target_repo || 'Project Audit'}
+                    </p>
+                  </div>
+                  <span className="text-xs font-mono font-bold px-2 py-0.5 rounded bg-zinc-800 text-zinc-200">
+                    {s.overall_score}/100
+                  </span>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Right Column: Launch Readiness Report */}
+      <div className="lg:col-span-7">
+        {!activeScan ? (
+          <div className="h-full min-h-[460px] bg-zinc-900/60 border border-dashed border-zinc-800 rounded-xl flex flex-col items-center justify-center p-8 text-center">
+            <ShieldCheck className="w-10 h-10 text-zinc-600 mb-3" />
+            <h3 className="text-base font-medium text-zinc-300">No Audit Report Loaded</h3>
+            <p className="text-xs text-zinc-500 max-w-md mt-1">
+              Enter a GitHub repository URL, a live deployment URL, or upload a project ZIP on the
+              left to run your launch readiness audit.
+            </p>
+          </div>
+        ) : (
+          <div className="space-y-5">
+            {/* Score Summary Card */}
+            <div className="bg-zinc-900 border border-zinc-800 rounded-xl p-5">
+              <div className="flex flex-wrap items-center justify-between gap-4">
+                <div>
+                  <p className="text-xs text-zinc-400">Launch Readiness Report</p>
+                  <h3 className="text-xl font-bold text-zinc-100">{activeScan.project_name}</h3>
+                  <p className="text-xs text-zinc-500 mt-0.5">
+                    {activeScan.target_repo && `Repo: ${activeScan.target_repo} `}
+                    {activeScan.target_url && `• Live: ${activeScan.target_url}`}
+                  </p>
+                </div>
+
+                <div className="flex items-center gap-4">
+                  <div className="text-right">
+                    <div className="text-3xl font-extrabold font-mono text-zinc-100">
+                      {activeScan.overall_score}
+                      <span className="text-sm text-zinc-500">/100</span>
+                    </div>
+                    {verdictBadge && (
+                      <span
+                        className={`inline-flex items-center gap-1 text-[11px] font-mono font-semibold px-2.5 py-0.5 rounded-full border mt-1 ${verdictBadge.classes}`}
+                      >
+                        <verdictBadge.Icon className="w-3 h-3" />
+                        {verdictBadge.label}
+                      </span>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              {/* Sub-scores & Severity Counts */}
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mt-5 pt-4 border-t border-zinc-800">
+                <div className="bg-zinc-950 rounded-lg p-3 border border-zinc-800/80">
+                  <p className="text-[11px] text-zinc-400">Code Security Score</p>
+                  <p className="text-lg font-mono font-bold text-zinc-100">
+                    {activeScan.code_score !== null ? `${activeScan.code_score}/100` : 'N/A'}
+                  </p>
+                </div>
+                <div className="bg-zinc-950 rounded-lg p-3 border border-zinc-800/80">
+                  <p className="text-[11px] text-zinc-400">Live Edge & Trust</p>
+                  <p className="text-lg font-mono font-bold text-zinc-100">
+                    {activeScan.live_score !== null ? `${activeScan.live_score}/100` : 'N/A'}
+                  </p>
+                </div>
+                <div className="bg-zinc-950 rounded-lg p-3 border border-zinc-800/80">
+                  <p className="text-[11px] text-zinc-400">Critical / High</p>
+                  <p className="text-lg font-mono font-bold text-red-400">
+                    {(report.counts?.critical || 0) + (report.counts?.high || 0)}
+                  </p>
+                </div>
+                <div className="bg-zinc-950 rounded-lg p-3 border border-zinc-800/80">
+                  <p className="text-[11px] text-zinc-400">Total Findings</p>
+                  <p className="text-lg font-mono font-bold text-zinc-100">{findings.length}</p>
+                </div>
+              </div>
+            </div>
+
+            {/* Severity Filter Pills */}
+            <div className="flex flex-wrap items-center gap-2">
+              {['all', 'critical', 'high', 'medium', 'low', 'info'].map((sev) => (
+                <button
+                  key={sev}
+                  type="button"
+                  onClick={() => setSeverityFilter(sev)}
+                  className={`px-3 py-1 rounded-full text-xs font-mono uppercase border transition cursor-pointer ${
+                    severityFilter === sev
+                      ? 'bg-emerald-500 text-zinc-950 border-emerald-400 font-semibold'
+                      : 'bg-zinc-900 text-zinc-400 border-zinc-800 hover:text-zinc-200'
+                  }`}
+                >
+                  {sev} {sev === 'all' ? `(${findings.length})` : `(${report.counts?.[sev] || 0})`}
+                </button>
+              ))}
+            </div>
+
+            {/* Findings List with One-Click AI Fix Prompts */}
+            {filteredFindings.length === 0 ? (
+              <div className="bg-zinc-900 border border-zinc-800 rounded-xl p-6 text-center text-xs text-zinc-400">
+                No findings in this severity filter.
+              </div>
+            ) : (
+              <div className="space-y-3">
+                {filteredFindings.map((item, idx) => (
+                  <div
+                    key={`${item.title}-${idx}`}
+                    className="bg-zinc-900 border border-zinc-800 rounded-xl p-4 space-y-2.5"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <span
+                          className={`text-[10px] font-mono uppercase px-2 py-0.5 rounded border font-semibold ${
+                            SEVERITY_STYLES[item.severity] || SEVERITY_STYLES.info
+                          }`}
+                        >
+                          {item.severity}
+                        </span>
+                        <h4 className="text-sm font-semibold text-zinc-100">{item.title}</h4>
+                      </div>
+                      <span className="text-[11px] font-mono text-zinc-500">
+                        {item.target_location}
+                      </span>
+                    </div>
+
+                    <p className="text-xs text-zinc-300 leading-relaxed">{item.description}</p>
+                    <p className="text-xs text-emerald-400/90">
+                      <strong>Fix:</strong> {item.remediation_hint}
+                    </p>
+
+                    {item.ai_fix_prompt && (
+                      <div className="rounded-lg bg-zinc-950 border border-zinc-800 p-3 space-y-2">
+                        <div className="flex items-center justify-between">
+                          <span className="text-[11px] font-mono text-zinc-400">
+                            AI Editor Fix Prompt
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => handleCopyPrompt(item.ai_fix_prompt, idx)}
+                            className="flex items-center gap-1 px-2.5 py-1 rounded bg-zinc-800 hover:bg-zinc-700 text-[11px] font-medium text-zinc-200 cursor-pointer"
+                          >
+                            {copiedIdx === idx ? (
+                              <>
+                                <Check className="w-3 h-3 text-emerald-400" />
+                                Copied Prompt
+                              </>
+                            ) : (
+                              <>
+                                <Copy className="w-3 h-3" />
+                                Copy Fix Prompt
+                              </>
+                            )}
+                          </button>
+                        </div>
+                        <p className="text-xs font-mono text-zinc-300 whitespace-pre-wrap">
+                          {item.ai_fix_prompt}
+                        </p>
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

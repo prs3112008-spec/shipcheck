@@ -1,0 +1,388 @@
+import { useEffect, useState } from 'react';
+import {
+  FileText,
+  Download,
+  Copy,
+  Check,
+  Sparkles,
+  Trash2,
+  FolderArchive,
+  AlertCircle,
+  Loader2,
+} from 'lucide-react';
+import { apiRequest, downloadBlueprintZip } from '../lib/api';
+
+const DOC_TABS = [
+  { key: 'prd', label: 'PRD.md' },
+  { key: 'architecture', label: 'Architecture.md' },
+  { key: 'rules', label: 'Rules.md' },
+  { key: 'phases', label: 'Phases.md' },
+  { key: 'design', label: 'Design.md' },
+  { key: 'memory', label: 'Memory.md' },
+];
+
+export default function BlueprintWorkspace() {
+  const [appName, setAppName] = useState('');
+  const [description, setDescription] = useState('');
+  const [stack, setStack] = useState('React, Vite, Tailwind CSS, Node.js, Express, PostgreSQL');
+  const [featuresText, setFeaturesText] = useState(
+    'JWT Authentication\nRole-based Access Control\nCRUD Dashboard\nRate Limiting & Input Validation'
+  );
+
+  const [blueprints, setBlueprints] = useState([]);
+  const [activeBlueprint, setActiveBlueprint] = useState(null);
+  const [activeDocKey, setActiveDocKey] = useState('prd');
+
+  const [loadingList, setLoadingList] = useState(true);
+  const [generating, setGenerating] = useState(false);
+  const [downloading, setDownloading] = useState(false);
+  const [copiedDoc, setCopiedDoc] = useState('');
+  const [error, setError] = useState('');
+
+  async function loadBlueprints() {
+    try {
+      const data = await apiRequest('/api/blueprints');
+      setBlueprints(data.blueprints || []);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setLoadingList(false);
+    }
+  }
+
+  useEffect(() => {
+    let active = true;
+
+    apiRequest('/api/blueprints')
+      .then((data) => {
+        if (active) setBlueprints(data.blueprints || []);
+      })
+      .catch((err) => {
+        if (active) setError(err.message);
+      })
+      .finally(() => {
+        if (active) setLoadingList(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  async function handleGenerate(e) {
+    e.preventDefault();
+    setError('');
+    setGenerating(true);
+
+    const features = featuresText
+      .split('\n')
+      .map((line) => line.trim())
+      .filter(Boolean);
+
+    try {
+      const data = await apiRequest('/api/blueprints/generate', {
+        method: 'POST',
+        body: {
+          app_name: appName.trim(),
+          description: description.trim(),
+          stack: stack.trim(),
+          features,
+        },
+      });
+
+      setActiveBlueprint(data.blueprint);
+      setActiveDocKey('prd');
+      setLoadingList(true);
+      await loadBlueprints();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setGenerating(false);
+    }
+  }
+
+  async function handleSelectBlueprint(id) {
+    setError('');
+    try {
+      const data = await apiRequest(`/api/blueprints/${id}`);
+      setActiveBlueprint(data.blueprint);
+      setActiveDocKey('prd');
+    } catch (err) {
+      setError(err.message);
+    }
+  }
+
+  async function handleDeleteBlueprint(id, e) {
+    e.stopPropagation();
+    try {
+      await apiRequest(`/api/blueprints/${id}`, { method: 'DELETE' });
+      if (activeBlueprint?.id === id) {
+        setActiveBlueprint(null);
+      }
+      setLoadingList(true);
+      await loadBlueprints();
+    } catch (err) {
+      setError(err.message);
+    }
+  }
+
+  async function handleDownloadZip() {
+    if (!activeBlueprint) return;
+    setDownloading(true);
+    setError('');
+    try {
+      await downloadBlueprintZip(activeBlueprint.id, activeBlueprint.app_name);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setDownloading(false);
+    }
+  }
+
+  function handleCopyCurrentDoc() {
+    if (!activeBlueprint?.docs_json?.[activeDocKey]) return;
+    navigator.clipboard.writeText(activeBlueprint.docs_json[activeDocKey]);
+    setCopiedDoc(activeDocKey);
+    setTimeout(() => setCopiedDoc(''), 2000);
+  }
+
+  return (
+    <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+      {/* Left Column: Generator Form + Saved Blueprints */}
+      <div className="lg:col-span-5 space-y-6">
+        <form
+          onSubmit={handleGenerate}
+          className="bg-zinc-900 border border-zinc-800 rounded-xl p-5 space-y-4"
+        >
+          <div className="flex items-center justify-between">
+            <h2 className="text-base font-semibold text-zinc-100 flex items-center gap-2">
+              <Sparkles className="w-4 h-4 text-emerald-400" />
+              6-Doc Engineering Blueprint
+            </h2>
+            <span className="text-xs font-mono px-2 py-0.5 rounded bg-zinc-800 text-zinc-400">
+              Gemini AI
+            </span>
+          </div>
+
+          <p className="text-xs text-zinc-400 leading-relaxed">
+            Generate PRD, Architecture, Security Rules, Phases, Design, and Memory Markdown files
+            before writing your first prompt in VS Code.
+          </p>
+
+          <div>
+            <label className="block text-xs font-medium text-zinc-300 mb-1">App Name *</label>
+            <input
+              type="text"
+              required
+              minLength={2}
+              maxLength={120}
+              placeholder="e.g., KiranaTrack"
+              value={appName}
+              onChange={(e) => setAppName(e.target.value)}
+              className="w-full rounded-lg bg-zinc-950 border border-zinc-800 px-3 py-2 text-sm text-zinc-100 placeholder-zinc-600 focus:outline-none focus:border-emerald-500"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-zinc-300 mb-1">
+              Product Description & Problem *
+            </label>
+            <textarea
+              required
+              minLength={10}
+              maxLength={2000}
+              rows={3}
+              placeholder="Describe what the app does, target users, and core workflows..."
+              value={description}
+              onChange={(e) => setDescription(e.target.value)}
+              className="w-full rounded-lg bg-zinc-950 border border-zinc-800 px-3 py-2 text-sm text-zinc-100 placeholder-zinc-600 focus:outline-none focus:border-emerald-500"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-zinc-300 mb-1">Tech Stack</label>
+            <input
+              type="text"
+              maxLength={300}
+              value={stack}
+              onChange={(e) => setStack(e.target.value)}
+              className="w-full rounded-lg bg-zinc-950 border border-zinc-800 px-3 py-2 text-sm text-zinc-100 focus:outline-none focus:border-emerald-500"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-zinc-300 mb-1">
+              Key Features (one per line)
+            </label>
+            <textarea
+              rows={4}
+              value={featuresText}
+              onChange={(e) => setFeaturesText(e.target.value)}
+              className="w-full rounded-lg bg-zinc-950 border border-zinc-800 px-3 py-2 text-xs font-mono text-zinc-200 focus:outline-none focus:border-emerald-500"
+            />
+          </div>
+
+          {error && (
+            <div className="flex items-start gap-2 rounded-lg bg-red-950/50 border border-red-800/70 p-3 text-xs text-red-300">
+              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-red-400" />
+              <span>{error}</span>
+            </div>
+          )}
+
+          <button
+            type="submit"
+            disabled={generating}
+            className="w-full flex items-center justify-center gap-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 disabled:opacity-60 text-zinc-950 font-semibold text-sm py-2.5 px-4 transition cursor-pointer"
+          >
+            {generating ? (
+              <>
+                <Loader2 className="w-4 h-4 animate-spin" />
+                Generating 6 Markdown Files (~12s)...
+              </>
+            ) : (
+              <>
+                <Sparkles className="w-4 h-4" />
+                Generate 6-Doc Blueprint
+              </>
+            )}
+          </button>
+        </form>
+
+        {/* Saved Blueprints History */}
+        <div className="bg-zinc-900 border border-zinc-800 rounded-xl p-5">
+          <h3 className="text-sm font-semibold text-zinc-200 mb-3">Saved Blueprints</h3>
+
+          {loadingList ? (
+            <div className="flex items-center gap-2 text-xs text-zinc-400 py-4">
+              <Loader2 className="w-4 h-4 animate-spin" />
+              Loading blueprints...
+            </div>
+          ) : blueprints.length === 0 ? (
+            <p className="text-xs text-zinc-500 py-3">
+              No blueprints yet. Generate your first 6-doc architecture pack above.
+            </p>
+          ) : (
+            <div className="space-y-2 max-h-64 overflow-y-auto pr-1">
+              {blueprints.map((bp) => {
+                const selected = activeBlueprint?.id === bp.id;
+                return (
+                  <div
+                    key={bp.id}
+                    onClick={() => handleSelectBlueprint(bp.id)}
+                    className={`flex items-center justify-between gap-3 p-3 rounded-lg border text-left cursor-pointer transition ${
+                      selected
+                        ? 'bg-emerald-950/30 border-emerald-500/60'
+                        : 'bg-zinc-950 border-zinc-800 hover:border-zinc-700'
+                    }`}
+                  >
+                    <div className="min-w-0">
+                      <p className="text-sm font-medium text-zinc-100 truncate">{bp.app_name}</p>
+                      <p className="text-xs text-zinc-500 truncate">{bp.prompt_summary}</p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={(e) => handleDeleteBlueprint(bp.id, e)}
+                      title="Delete blueprint"
+                      className="p-1.5 text-zinc-500 hover:text-red-400 rounded transition cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Right Column: Interactive 6-File Preview + ZIP Download */}
+      <div className="lg:col-span-7">
+        {!activeBlueprint ? (
+          <div className="h-full min-h-[420px] bg-zinc-900/60 border border-dashed border-zinc-800 rounded-xl flex flex-col items-center justify-center p-8 text-center">
+            <FolderArchive className="w-10 h-10 text-zinc-600 mb-3" />
+            <h3 className="text-base font-medium text-zinc-300">No Blueprint Selected</h3>
+            <p className="text-xs text-zinc-500 max-w-md mt-1">
+              Fill out your app idea on the left or pick a saved blueprint to preview all 6
+              Markdown documents and download the ready-to-use ZIP archive.
+            </p>
+          </div>
+        ) : (
+          <div className="bg-zinc-900 border border-zinc-800 rounded-xl overflow-hidden flex flex-col">
+            {/* Header Bar */}
+            <div className="p-4 border-b border-zinc-800 flex flex-wrap items-center justify-between gap-3 bg-zinc-900">
+              <div>
+                <h3 className="text-base font-semibold text-zinc-100 flex items-center gap-2">
+                  <FileText className="w-4 h-4 text-emerald-400" />
+                  {activeBlueprint.app_name}
+                </h3>
+                <p className="text-xs text-zinc-400">6 Engineering Markdown Docs Ready</p>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleCopyCurrentDoc}
+                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-xs font-medium text-zinc-200 transition cursor-pointer"
+                >
+                  {copiedDoc === activeDocKey ? (
+                    <>
+                      <Check className="w-3.5 h-3.5 text-emerald-400" />
+                      Copied
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="w-3.5 h-3.5" />
+                      Copy File
+                    </>
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleDownloadZip}
+                  disabled={downloading}
+                  className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-xs font-semibold text-zinc-950 transition cursor-pointer"
+                >
+                  {downloading ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Download className="w-3.5 h-3.5" />
+                  )}
+                  Download 6-Doc ZIP
+                </button>
+              </div>
+            </div>
+
+            {/* 6 File Tabs */}
+            <div className="flex overflow-x-auto border-b border-zinc-800 bg-zinc-950 px-2 pt-2 gap-1">
+              {DOC_TABS.map((tab) => {
+                const active = activeDocKey === tab.key;
+                return (
+                  <button
+                    key={tab.key}
+                    type="button"
+                    onClick={() => setActiveDocKey(tab.key)}
+                    className={`px-3 py-2 text-xs font-mono rounded-t-lg border-t border-x transition whitespace-nowrap cursor-pointer ${
+                      active
+                        ? 'bg-zinc-900 text-emerald-400 border-zinc-800 font-semibold'
+                        : 'bg-transparent text-zinc-400 border-transparent hover:text-zinc-200'
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Markdown Content Viewer */}
+            <div className="p-5 bg-zinc-950/70 max-h-[620px] overflow-y-auto">
+              <pre className="text-xs font-mono text-zinc-200 whitespace-pre-wrap leading-relaxed">
+                {activeBlueprint.docs_json?.[activeDocKey] || 'Document empty.'}
+              </pre>
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

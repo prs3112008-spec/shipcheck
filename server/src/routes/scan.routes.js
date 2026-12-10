@@ -1,0 +1,308 @@
+import { Router } from 'express';
+import { z } from 'zod';
+import pool from '../config/db.js';
+import { authenticate } from '../middleware/auth.js';
+import { scanLimiter } from '../middleware/rateLimiter.js';
+import { handleProjectZipUpload } from '../middleware/upload.js';
+import { createTempWorkspace, cleanupTempWorkspace } from '../utils/tempCleaner.js';
+import { validatePublicUrl } from '../middleware/ssrfGuard.js';
+import { clonePublicRepo, extractZipSafely } from '../modules/codeAudit/gitFetcher.js';
+import { scanSecrets } from '../modules/codeAudit/secretScanner.js';
+import { scanDependencies } from '../modules/codeAudit/depScanner.js';
+import { scanSchemaAndHygiene } from '../modules/codeAudit/schemaHygiene.js';
+import { verifyDomainOwnership } from '../modules/liveProbe/domainVerify.js';
+import { auditEdgeAndHeaders } from '../modules/liveProbe/edgeAndHeaders.js';
+import { auditTrustAndLegal } from '../modules/liveProbe/trustAndLegal.js';
+import { auditErrorLeaksAndRateLimit } from '../modules/liveProbe/errorLeak.js';
+import { calculateReadinessScore, attachAiFixPrompts } from '../modules/reportGen/scoringAndFixes.js';
+
+const router = Router();
+
+const uuidSchema = z.string().uuid('Invalid UUID format');
+
+const runScanSchema = z.object({
+  project_id: z.string().uuid().optional(),
+  project_name: z.string().trim().min(1).max(120).optional(),
+  repo_url: z.string().trim().url().optional().or(z.literal('')),
+  live_url: z.string().trim().url().optional().or(z.literal('')),
+});
+
+let tablesEnsured = false;
+async function ensureScanTables() {
+  if (tablesEnsured) return;
+
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS scan_runs (
+      id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+      user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      project_id UUID REFERENCES projects(id) ON DELETE SET NULL,
+      project_name TEXT NOT NULL DEFAULT 'Untitled Project',
+      target_repo TEXT,
+      target_url TEXT,
+      overall_score INTEGER NOT NULL,
+      code_score INTEGER,
+      live_score INTEGER,
+      verdict TEXT NOT NULL,
+      report_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+  `);
+
+  await pool.query(`
+    ALTER TABLE scan_runs
+      ADD COLUMN IF NOT EXISTS project_name TEXT NOT NULL DEFAULT 'Untitled Project',
+      ADD COLUMN IF NOT EXISTS target_repo TEXT,
+      ADD COLUMN IF NOT EXISTS target_url TEXT,
+      ADD COLUMN IF NOT EXISTS overall_score INTEGER,
+      ADD COLUMN IF NOT EXISTS code_score INTEGER,
+      ADD COLUMN IF NOT EXISTS live_score INTEGER,
+      ADD COLUMN IF NOT EXISTS verdict TEXT,
+      ADD COLUMN IF NOT EXISTS report_json JSONB NOT NULL DEFAULT '{}'::jsonb;
+  `);
+
+  tablesEnsured = true;
+}
+
+router.use(authenticate);
+
+// POST /api/scans/verify-domain/:projectId
+router.post('/verify-domain/:projectId', async (req, res, next) => {
+  const idCheck = uuidSchema.safeParse(req.params.projectId);
+  if (!idCheck.success) {
+    return res.status(400).json({ error: 'Invalid project ID' });
+  }
+
+  try {
+    const { rows } = await pool.query(
+      `SELECT id, live_url, verification_token, is_verified
+       FROM projects
+       WHERE id = $1 AND user_id = $2`,
+      [idCheck.data, req.user.id]
+    );
+
+    const project = rows[0];
+    if (!project) {
+      return res.status(404).json({ error: 'Project not found' });
+    }
+    if (!project.live_url) {
+      return res.status(400).json({ error: 'Project has no live_url configured' });
+    }
+
+    try {
+      await validatePublicUrl(project.live_url);
+    } catch (err) {
+      return res.status(400).json({ error: err.message });
+    }
+
+    const check = await verifyDomainOwnership(project.live_url, project.verification_token);
+
+    if (check.verified && !project.is_verified) {
+      await pool.query(
+        `UPDATE projects SET is_verified = true WHERE id = $1 AND user_id = $2`,
+        [project.id, req.user.id]
+      );
+    }
+
+    return res.status(200).json({
+      project_id: project.id,
+      verified: check.verified,
+      status_code: check.statusCode,
+      reason: check.reason,
+      expected_meta_tag: `<meta name="shipcheck-verify" content="${project.verification_token}" />`,
+    });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// POST /api/scans/run (supports JSON or multipart/form-data with project_zip)
+router.post('/run', scanLimiter, handleProjectZipUpload, async (req, res, next) => {
+  const parsed = runScanSchema.safeParse(req.body || {});
+  if (!parsed.success) {
+    return res.status(400).json({
+      error: 'Validation failed',
+      details: parsed.error.issues.map((i) => ({ field: i.path.join('.'), message: i.message })),
+    });
+  }
+
+  try {
+    await ensureScanTables();
+
+    let project = null;
+    if (parsed.data.project_id) {
+      const { rows } = await pool.query(
+        `SELECT id, name, repo_url, live_url, is_verified
+         FROM projects
+         WHERE id = $1 AND user_id = $2`,
+        [parsed.data.project_id, req.user.id]
+      );
+      if (!rows[0]) {
+        return res.status(404).json({ error: 'Project not found' });
+      }
+      project = rows[0];
+    }
+
+    const projectName = parsed.data.project_name || project?.name || 'Untitled Project';
+    const repoUrl = (parsed.data.repo_url || project?.repo_url || '').trim() || null;
+    const liveUrl = (parsed.data.live_url || project?.live_url || '').trim() || null;
+    const isVerified = Boolean(project?.is_verified && liveUrl && liveUrl === project.live_url);
+    const hasZip = Boolean(req.file?.buffer);
+
+    if (!repoUrl && !liveUrl && !hasZip) {
+      return res.status(400).json({
+        error: 'Provide at least one scan target: repo_url, live_url, or a project_zip file',
+      });
+    }
+
+    if (liveUrl) {
+      try {
+        await validatePublicUrl(liveUrl);
+      } catch (ssrfErr) {
+        return res.status(400).json({ error: ssrfErr.message });
+      }
+    }
+
+    // 1. Run Code Audit (ZIP upload takes priority over repo_url if both supplied)
+    let codeAudit = null;
+    if (hasZip || repoUrl) {
+      const workspaceDir = await createTempWorkspace();
+      try {
+        const fetched = hasZip
+          ? await extractZipSafely(req.file.buffer, workspaceDir)
+          : await clonePublicRepo(repoUrl, workspaceDir);
+
+        const [secretRes, depRes, hygieneRes] = await Promise.all([
+          scanSecrets(fetched.projectRoot),
+          scanDependencies(fetched.projectRoot),
+          scanSchemaAndHygiene(fetched.projectRoot),
+        ]);
+
+        codeAudit = {
+          sourceType: hasZip ? 'zip' : 'github',
+          secretRes,
+          depRes,
+          hygieneRes,
+        };
+      } finally {
+        await cleanupTempWorkspace(workspaceDir);
+      }
+    }
+
+    // 2. Run Live Probe
+    let liveProbe = null;
+    if (liveUrl) {
+      const [edgeRes, trustRes, errorRes] = await Promise.all([
+        auditEdgeAndHeaders(liveUrl),
+        auditTrustAndLegal(liveUrl),
+        auditErrorLeaksAndRateLimit(liveUrl, { isVerified }),
+      ]);
+
+      liveProbe = {
+        isVerified,
+        edgeRes,
+        trustRes,
+        errorRes,
+      };
+    }
+
+    // 3. Calculate Launch Readiness Score & Generate Copy-Paste AI Fix Prompts
+    const scored = calculateReadinessScore({ codeAudit, liveProbe });
+    const findingsWithPrompts = await attachAiFixPrompts(
+      scored.findings,
+      `${projectName} (${[repoUrl, liveUrl].filter(Boolean).join(' | ') || 'ZIP archive'})`
+    );
+
+    const reportPayload = {
+      overall_score: scored.overallScore,
+      code_score: scored.codeScore,
+      live_score: scored.liveScore,
+      verdict: scored.verdict,
+      counts: scored.counts,
+      is_domain_verified: isVerified,
+      meta: {
+        files_scanned: codeAudit?.secretRes?.filesScanned ?? 0,
+        packages_checked: codeAudit?.depRes?.packagesChecked ?? 0,
+        headers_summary: liveProbe?.edgeRes?.headersSummary ?? null,
+        trust_checks: liveProbe?.trustRes?.checks ?? null,
+      },
+      findings: findingsWithPrompts,
+    };
+
+    const { rows } = await pool.query(
+      `INSERT INTO scan_runs (
+        user_id, project_id, project_name, target_repo, target_url,
+        overall_score, code_score, live_score, verdict, report_json
+      )
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb)
+      RETURNING id, user_id, project_id, project_name, target_repo, target_url,
+                overall_score, code_score, live_score, verdict, report_json, created_at`,
+      [
+        req.user.id,
+        project?.id || null,
+        projectName,
+        hasZip ? `zip:${req.file.originalname}` : repoUrl,
+        liveUrl,
+        scored.overallScore,
+        scored.codeScore,
+        scored.liveScore,
+        scored.verdict,
+        JSON.stringify(reportPayload),
+      ]
+    );
+
+    return res.status(201).json({
+      scan: rows[0],
+    });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// GET /api/scans
+router.get('/', async (req, res, next) => {
+  try {
+    await ensureScanTables();
+    const { rows } = await pool.query(
+      `SELECT id, project_id, project_name, target_repo, target_url,
+              overall_score, code_score, live_score, verdict, created_at
+       FROM scan_runs
+       WHERE user_id = $1
+       ORDER BY created_at DESC
+       LIMIT 50`,
+      [req.user.id]
+    );
+
+    return res.status(200).json({ scans: rows });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// GET /api/scans/:id
+router.get('/:id', async (req, res, next) => {
+  const idCheck = uuidSchema.safeParse(req.params.id);
+  if (!idCheck.success) {
+    return res.status(400).json({ error: 'Invalid scan ID' });
+  }
+
+  try {
+    await ensureScanTables();
+    const { rows } = await pool.query(
+      `SELECT id, user_id, project_id, project_name, target_repo, target_url,
+              overall_score, code_score, live_score, verdict, report_json, created_at
+       FROM scan_runs
+       WHERE id = $1 AND user_id = $2`,
+      [idCheck.data, req.user.id]
+    );
+
+    if (!rows[0]) {
+      return res.status(404).json({ error: 'Scan report not found' });
+    }
+
+    return res.status(200).json({ scan: rows[0] });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+export default router;

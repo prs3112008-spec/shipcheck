@@ -1,0 +1,239 @@
+import { Router } from 'express';
+import { z } from 'zod';
+import pool from '../config/db.js';
+import { authenticate } from '../middleware/auth.js';
+import { ssrfGuard } from '../middleware/ssrfGuard.js';
+
+const router = Router();
+
+const githubRepoRegex = /^https:\/\/github\.com\/[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+(\.git)?\/?$/;
+
+const uuidParamSchema = z.string().uuid('Invalid project ID format');
+
+const createProjectSchema = z
+  .object({
+    name: z.string().trim().min(2, 'Project name must be 2–120 characters').max(120),
+    repo_url: z
+      .string()
+      .trim()
+      .regex(githubRepoRegex, 'Must be a valid public GitHub repository URL (https://github.com/owner/repo)')
+      .optional()
+      .nullable(),
+    live_url: z
+      .string()
+      .trim()
+      .url('Must be a valid http/https URL')
+      .max(500)
+      .optional()
+      .nullable(),
+  })
+  .strict();
+
+const updateProjectSchema = z
+  .object({
+    name: z.string().trim().min(2).max(120).optional(),
+    repo_url: z
+      .string()
+      .trim()
+      .regex(githubRepoRegex, 'Must be a valid GitHub repository URL')
+      .optional()
+      .nullable(),
+    live_url: z
+      .string()
+      .trim()
+      .url('Must be a valid http/https URL')
+      .max(500)
+      .optional()
+      .nullable(),
+  })
+  .strict()
+  .refine((data) => Object.keys(data).length > 0, {
+    message: 'At least one field must be provided for update',
+  });
+
+function formatProjectResponse(project) {
+  return {
+    ...project,
+    verification_meta_tag: `<meta name="shipcheck-verify" content="${project.verification_token}" />`,
+  };
+}
+
+// All project routes require a valid JWT
+router.use(authenticate);
+
+// POST /api/projects
+router.post('/', ssrfGuard, async (req, res, next) => {
+  const parsed = createProjectSchema.safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({
+      error: 'Validation failed',
+      details: parsed.error.issues.map((i) => ({ field: i.path.join('.'), message: i.message })),
+    });
+  }
+
+  const { name, repo_url = null, live_url = null } = parsed.data;
+
+  try {
+    const { rows } = await pool.query(
+      `INSERT INTO projects (user_id, name, repo_url, live_url)
+       VALUES ($1, $2, $3, $4)
+       RETURNING id, user_id, name, repo_url, live_url, verification_token, is_verified, verified_at, created_at`,
+      [req.user.id, name, repo_url, live_url]
+    );
+
+    return res.status(201).json({
+      project: formatProjectResponse(rows[0]),
+    });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// GET /api/projects
+router.get('/', async (req, res, next) => {
+  try {
+    const { rows } = await pool.query(
+      `SELECT
+         p.id,
+         p.name,
+         p.repo_url,
+         p.live_url,
+         p.verification_token,
+         p.is_verified,
+         p.verified_at,
+         p.created_at,
+         s.id AS latest_scan_id,
+         s.readiness_score AS latest_score,
+         s.status AS latest_scan_status,
+         s.completed_at AS last_scanned_at
+       FROM projects p
+       LEFT JOIN LATERAL (
+         SELECT id, readiness_score, status, completed_at
+         FROM scans
+         WHERE project_id = p.id
+         ORDER BY created_at DESC
+         LIMIT 1
+       ) s ON TRUE
+       WHERE p.user_id = $1
+       ORDER BY p.created_at DESC`,
+      [req.user.id]
+    );
+
+    return res.status(200).json({
+      projects: rows.map(formatProjectResponse),
+    });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// GET /api/projects/:id
+router.get('/:id', async (req, res, next) => {
+  const idCheck = uuidParamSchema.safeParse(req.params.id);
+  if (!idCheck.success) {
+    return res.status(400).json({ error: 'Invalid project ID' });
+  }
+
+  try {
+    const { rows } = await pool.query(
+      `SELECT id, user_id, name, repo_url, live_url, verification_token, is_verified, verified_at, created_at
+       FROM projects
+       WHERE id = $1 AND user_id = $2`,
+      [idCheck.data, req.user.id]
+    );
+
+    if (!rows[0]) {
+      return res.status(404).json({ error: 'Project not found' });
+    }
+
+    return res.status(200).json({
+      project: formatProjectResponse(rows[0]),
+    });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// PATCH /api/projects/:id
+router.patch('/:id', ssrfGuard, async (req, res, next) => {
+  const idCheck = uuidParamSchema.safeParse(req.params.id);
+  if (!idCheck.success) {
+    return res.status(400).json({ error: 'Invalid project ID' });
+  }
+
+  const parsed = updateProjectSchema.safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({
+      error: 'Validation failed',
+      details: parsed.error.issues.map((i) => ({ field: i.path.join('.'), message: i.message })),
+    });
+  }
+
+  try {
+    const existingRes = await pool.query(
+      `SELECT id, name, repo_url, live_url, is_verified, verified_at
+       FROM projects
+       WHERE id = $1 AND user_id = $2`,
+      [idCheck.data, req.user.id]
+    );
+
+    const existing = existingRes.rows[0];
+    if (!existing) {
+      return res.status(404).json({ error: 'Project not found' });
+    }
+
+    const nextName = parsed.data.name ?? existing.name;
+    const nextRepoUrl = parsed.data.repo_url !== undefined ? parsed.data.repo_url : existing.repo_url;
+    const nextLiveUrl = parsed.data.live_url !== undefined ? parsed.data.live_url : existing.live_url;
+
+    // Reset ownership verification if live_url changed
+    const liveUrlChanged =
+      parsed.data.live_url !== undefined && parsed.data.live_url !== existing.live_url;
+    const nextIsVerified = liveUrlChanged ? false : existing.is_verified;
+    const nextVerifiedAt = liveUrlChanged ? null : existing.verified_at;
+
+    const { rows } = await pool.query(
+      `UPDATE projects
+       SET name = $1,
+           repo_url = $2,
+           live_url = $3,
+           is_verified = $4,
+           verified_at = $5
+       WHERE id = $6 AND user_id = $7
+       RETURNING id, user_id, name, repo_url, live_url, verification_token, is_verified, verified_at, created_at`,
+      [nextName, nextRepoUrl, nextLiveUrl, nextIsVerified, nextVerifiedAt, idCheck.data, req.user.id]
+    );
+
+    return res.status(200).json({
+      project: formatProjectResponse(rows[0]),
+    });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// DELETE /api/projects/:id
+router.delete('/:id', async (req, res, next) => {
+  const idCheck = uuidParamSchema.safeParse(req.params.id);
+  if (!idCheck.success) {
+    return res.status(400).json({ error: 'Invalid project ID' });
+  }
+
+  try {
+    const { rowCount } = await pool.query(
+      `DELETE FROM projects
+       WHERE id = $1 AND user_id = $2`,
+      [idCheck.data, req.user.id]
+    );
+
+    if (rowCount === 0) {
+      return res.status(404).json({ error: 'Project not found' });
+    }
+
+    return res.status(200).json({ message: 'Project deleted successfully' });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+export default router;
