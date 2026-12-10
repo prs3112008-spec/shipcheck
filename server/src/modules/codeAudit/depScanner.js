@@ -1,5 +1,6 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import semver from 'semver';
 
 const IGNORED_DIRS = new Set([
   '.git',
@@ -46,6 +47,45 @@ function normalizeSemver(range) {
   const cleaned = range.trim().replace(/^[\^~>=<\s]+/, '');
   const match = cleaned.match(/^(\d+\.\d+\.\d+)/);
   return match ? match[1] : null;
+}
+
+export function getLowestPatchedVersion(installedVersion, advisory) {
+  const installed = semver.valid(installedVersion);
+  if (!installed || !advisory || typeof advisory !== 'object') return null;
+
+  const candidates = [];
+  const addCandidate = (candidate) => {
+    if (
+      candidate &&
+      semver.gt(candidate, installed) &&
+      (!advisory.vulnerable_versions ||
+        !semver.satisfies(candidate, advisory.vulnerable_versions))
+    ) {
+      candidates.push(candidate.version);
+    }
+  };
+
+  if (typeof advisory.patched_versions === 'string' && advisory.patched_versions.trim()) {
+    const patchedRange = new semver.Range(advisory.patched_versions);
+    for (const comparatorSet of patchedRange.set) {
+      const range = [...comparatorSet.map((comparator) => comparator.value), `>${installed}`].join(' ');
+      addCandidate(semver.minVersion(range));
+    }
+  }
+
+  if (typeof advisory.vulnerable_versions === 'string' && advisory.vulnerable_versions.trim()) {
+    const vulnerableRange = new semver.Range(advisory.vulnerable_versions);
+    for (const comparatorSet of vulnerableRange.set) {
+      for (const comparator of comparatorSet) {
+        if (!['<', '<=', ''].includes(comparator.operator)) continue;
+
+        const operator = comparator.operator === '<' ? '>=' : '>';
+        addCandidate(semver.minVersion(`${operator}${comparator.semver.version}`));
+      }
+    }
+  }
+
+  return candidates.sort(semver.compare)[0] || null;
 }
 
 function mapSeverity(npmSeverity) {
@@ -167,13 +207,16 @@ export async function scanDependencies(projectRoot) {
 
       for (const adv of advisories) {
         const sev = mapSeverity(adv.severity);
+        const patchedVersion = getLowestPatchedVersion(resolvedVersions[pkgName], adv);
         findings.push({
           module: 'codeAudit',
           severity: sev,
           title: `Vulnerable dependency: ${pkgName} (${adv.title || 'Security Advisory'})`,
           description: `"${pkgName}@${resolvedVersions[pkgName]}" in ${manifest.relPath} has a known ${sev} vulnerability (${adv.vulnerable_versions || 'affected range'}).`,
           target_location: manifest.relPath,
-          remediation_hint: `Run "npm update ${pkgName}" or upgrade ${pkgName} outside vulnerable range (${adv.vulnerable_versions || 'latest patched version'}).`,
+          remediation_hint: patchedVersion
+            ? `Upgrade "${pkgName}" to >=${patchedVersion}, the lowest patched version greater than installed ${resolvedVersions[pkgName]}.`
+            : `Run "npm update ${pkgName}" or upgrade ${pkgName} outside vulnerable range (${adv.vulnerable_versions || 'latest patched version'}).`,
         });
       }
     }
