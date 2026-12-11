@@ -15,12 +15,75 @@ import { verifyDomainOwnership } from '../modules/liveProbe/domainVerify.js';
 import { auditEdgeAndHeaders } from '../modules/liveProbe/edgeAndHeaders.js';
 import { auditTrustAndLegal } from '../modules/liveProbe/trustAndLegal.js';
 import { auditErrorLeaksAndRateLimit } from '../modules/liveProbe/errorLeak.js';
+import { runAuthenticatedProbe } from '../modules/liveProbe/authProbe.js';
 import { calculateReadinessScore, attachAiFixPrompts } from '../modules/reportGen/scoringAndFixes.js';
 import { computeScanDiff } from '../modules/reportGen/diffEngine.js';
 
 const router = Router();
 
 const uuidSchema = z.string().uuid('Invalid UUID format');
+
+function parseProtectedPathsInput(raw) {
+  if (!raw) return [];
+  if (Array.isArray(raw)) {
+    return raw
+      .map((item) => String(item || '').trim())
+      .filter(Boolean)
+      .slice(0, 5);
+  }
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed) return [];
+    if (trimmed.startsWith('[')) {
+      try {
+        const parsed = JSON.parse(trimmed);
+        if (Array.isArray(parsed)) {
+          return parsed
+            .map((item) => String(item || '').trim())
+            .filter(Boolean)
+            .slice(0, 5);
+        }
+      } catch {
+        // Fall through to delimiter split
+      }
+    }
+    return trimmed
+      .split(/[\r\n,]+/)
+      .map((item) => item.trim())
+      .filter(Boolean)
+      .slice(0, 5);
+  }
+  return [];
+}
+
+function redactProbeInputsFromFinding(finding, protectedPaths, bearerToken) {
+  const paths = protectedPaths
+    .map((path) => (path.startsWith('/') ? path : `/${path}`))
+    .sort((a, b) => b.length - a.length);
+  const redact = (value) => {
+    let sanitized = String(value || '');
+
+    for (const path of paths) {
+      sanitized =
+        path === '/'
+          ? sanitized.replace(/(^|[\s(])\/(?=$|[\s),.;])/g, '$1[protected route]')
+          : sanitized.split(path).join('[protected route]');
+    }
+    if (bearerToken) {
+      sanitized = sanitized.split(bearerToken).join('[redacted]');
+    }
+    return sanitized;
+  };
+
+  return {
+    ...finding,
+    title: redact(finding.title),
+    description: redact(finding.description),
+    target_location: redact(finding.target_location),
+    remediation_hint: redact(finding.remediation_hint),
+    ai_fix_prompt: finding.ai_fix_prompt ? redact(finding.ai_fix_prompt) : finding.ai_fix_prompt,
+  };
+}
 
 const runScanSchema = z.object({
   project_id: z.string().uuid().optional(),
@@ -149,8 +212,19 @@ router.post('/run', scanLimiter, handleProjectZipUpload, async (req, res, next) 
     const projectName = parsed.data.project_name || project?.name || 'Untitled Project';
     const repoUrl = (parsed.data.repo_url || project?.repo_url || '').trim() || null;
     const liveUrl = (parsed.data.live_url || project?.live_url || '').trim() || null;
+    const protectedPaths = parseProtectedPathsInput(req.body?.protected_paths);
+    const ephemeralBearerToken =
+      typeof req.body?.probe_bearer_token === 'string'
+        ? req.body.probe_bearer_token.trim()
+        : '';
     const isVerified = Boolean(project?.is_verified && liveUrl && liveUrl === project.live_url);
     const hasZip = Boolean(req.file?.buffer);
+
+    if (protectedPaths.length > 0 && !liveUrl) {
+      return res.status(400).json({
+        error: 'A Live Deployment URL is required when probing protected routes.',
+      });
+    }
 
     if (!repoUrl && !liveUrl && !hasZip) {
       return res.status(400).json({
@@ -207,6 +281,34 @@ router.post('/run', scanLimiter, handleProjectZipUpload, async (req, res, next) 
         trustRes,
         errorRes,
       };
+    }
+
+    let authProbeResult = {
+      findings: [],
+      meta: { probed_paths_count: 0, authenticated_probe_ran: false },
+    };
+
+    if (liveUrl && protectedPaths.length > 0) {
+      authProbeResult = await runAuthenticatedProbe({
+        baseUrl: liveUrl,
+        isDomainVerified: isVerified,
+        protectedPaths,
+        bearerToken: ephemeralBearerToken,
+      });
+
+      const safeAuthProbeFindings = authProbeResult.findings.map((finding) =>
+        redactProbeInputsFromFinding(finding, protectedPaths, ephemeralBearerToken)
+      );
+      let authProbePenalty = 0;
+      for (const finding of safeAuthProbeFindings) {
+        if (finding.severity === 'critical') authProbePenalty += 35;
+        else if (finding.severity === 'high') authProbePenalty += 20;
+        else if (finding.severity === 'medium') authProbePenalty += 10;
+        else if (finding.severity === 'low') authProbePenalty += 5;
+      }
+
+      liveProbe.edgeRes.score = Math.max(0, liveProbe.edgeRes.score - authProbePenalty);
+      liveProbe.edgeRes.findings.push(...safeAuthProbeFindings);
     }
 
     // 3. Calculate Launch Readiness Score & Generate Copy-Paste AI Fix Prompts
@@ -269,6 +371,7 @@ router.post('/run', scanLimiter, handleProjectZipUpload, async (req, res, next) 
       verdict: scored.verdict,
       counts: scored.counts,
       is_domain_verified: isVerified,
+      auth_probe: authProbeResult.meta,
       diff: diffSummary,
       meta: {
         files_scanned: codeAudit?.secretRes?.filesScanned ?? 0,

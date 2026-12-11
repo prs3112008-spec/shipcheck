@@ -21,6 +21,7 @@ import {
   Link2,
   ExternalLink,
   Download,
+  Lock,
 } from 'lucide-react';
 import { apiRequest } from '../lib/api';
 
@@ -206,6 +207,8 @@ export default function AuditWorkspace() {
   const [repoUrl, setRepoUrl] = useState('');
   const [liveUrl, setLiveUrl] = useState('');
   const [zipFile, setZipFile] = useState(null);
+  const [protectedPathsInput, setProtectedPathsInput] = useState('');
+  const [probeBearerToken, setProbeBearerToken] = useState('');
 
   // Domain verification state
   const [verifyInfo, setVerifyInfo] = useState(null);
@@ -343,6 +346,12 @@ export default function AuditWorkspace() {
         if (projectName.trim()) formData.append('project_name', projectName.trim());
         if (repoUrl.trim()) formData.append('repo_url', repoUrl.trim());
         if (liveUrl.trim()) formData.append('live_url', liveUrl.trim());
+        if (protectedPathsInput.trim()) {
+          formData.append('protected_paths', protectedPathsInput.trim());
+        }
+        if (probeBearerToken.trim()) {
+          formData.append('probe_bearer_token', probeBearerToken.trim());
+        }
 
         data = await apiRequest('/api/scans/run', {
           method: 'POST',
@@ -355,6 +364,8 @@ export default function AuditWorkspace() {
         if (projectName.trim()) payload.project_name = projectName.trim();
         if (repoUrl.trim()) payload.repo_url = repoUrl.trim();
         if (liveUrl.trim()) payload.live_url = liveUrl.trim();
+        if (protectedPathsInput.trim()) payload.protected_paths = protectedPathsInput.trim();
+        if (probeBearerToken.trim()) payload.probe_bearer_token = probeBearerToken.trim();
 
         data = await apiRequest('/api/scans/run', {
           method: 'POST',
@@ -373,6 +384,7 @@ export default function AuditWorkspace() {
     } finally {
       scanLockRef.current = false;
       setScanning(false);
+      setProbeBearerToken('');
     }
   }
 
@@ -695,6 +707,49 @@ export default function AuditWorkspace() {
               onChange={(e) => setZipFile(e.target.files?.[0] || null)}
               className="w-full text-xs text-zinc-400 file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-semibold file:bg-zinc-800 file:text-zinc-200 hover:file:bg-zinc-700"
             />
+          </div>
+
+          <div className="rounded-xl bg-zinc-950/80 border border-zinc-800 p-3.5 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1.5 text-xs font-medium text-zinc-200">
+                <Lock className="w-3.5 h-3.5 text-emerald-400" />
+                Protected Routes & RBAC Probe (Optional)
+              </span>
+              <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-zinc-900 text-zinc-400 border border-zinc-800">
+                Max 5 routes
+              </span>
+            </div>
+
+            <div>
+              <label className="block text-[11px] font-medium text-zinc-400 mb-1">
+                Protected Endpoints (comma or newline separated)
+              </label>
+              <textarea
+                rows={2}
+                placeholder="/api/admin/users, /api/profile"
+                value={protectedPathsInput}
+                onChange={(e) => setProtectedPathsInput(e.target.value)}
+                className="w-full rounded-lg bg-zinc-900 border border-zinc-800 px-3 py-1.5 text-xs font-mono text-zinc-100 placeholder-zinc-600 focus:outline-none focus:border-emerald-500"
+              />
+            </div>
+
+            <div>
+              <label className="block text-[11px] font-medium text-zinc-400 mb-1">
+                Ephemeral Bearer Token (Verified Domains Only)
+              </label>
+              <input
+                type="password"
+                autoComplete="off"
+                placeholder="eyJhbGciOi... (sent in-memory only, never stored)"
+                value={probeBearerToken}
+                onChange={(e) => setProbeBearerToken(e.target.value)}
+                className="w-full rounded-lg bg-zinc-900 border border-zinc-800 px-3 py-1.5 text-xs font-mono text-zinc-100 placeholder-zinc-600 focus:outline-none focus:border-emerald-500"
+              />
+              <p className="text-[10px] text-zinc-500 mt-1">
+                Anonymous access-control checks run on any Live URL. Bearer tokens are only sent
+                after domain verification and are wiped immediately after the scan.
+              </p>
+            </div>
           </div>
 
           {error && (
