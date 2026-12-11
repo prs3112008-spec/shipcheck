@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   ShieldCheck,
   ShieldAlert,
@@ -14,6 +14,12 @@ import {
   Loader2,
   Plus,
   Clock,
+  TrendingUp,
+  TrendingDown,
+  Minus,
+  Share2,
+  Link2,
+  ExternalLink,
 } from 'lucide-react';
 import { apiRequest } from '../lib/api';
 
@@ -24,6 +30,59 @@ const SEVERITY_STYLES = {
   low: 'bg-sky-950/80 text-sky-300 border-sky-700',
   info: 'bg-zinc-800 text-zinc-300 border-zinc-700',
 };
+
+const FINDING_STATUS_STYLES = {
+  FIXED: 'bg-emerald-950/80 text-emerald-300 border-emerald-700/80',
+  NEW: 'bg-red-950/80 text-red-300 border-red-700/80',
+  UNCHANGED: 'bg-zinc-800 text-zinc-300 border-zinc-700',
+};
+
+function findingKey(finding) {
+  return JSON.stringify([
+    finding?.module || '',
+    finding?.title || '',
+    finding?.target_location || '',
+  ]);
+}
+
+function formatDeltaBadge(delta) {
+  if (delta === null || delta === undefined || Number.isNaN(Number(delta))) return null;
+  const value = Number(delta);
+  if (value > 0) {
+    return {
+      text: `+${value}`,
+      classes: 'bg-emerald-950/80 text-emerald-300 border-emerald-700/80',
+      Icon: TrendingUp,
+    };
+  }
+  if (value < 0) {
+    return {
+      text: `${value}`,
+      classes: 'bg-red-950/80 text-red-300 border-red-700/80',
+      Icon: TrendingDown,
+    };
+  }
+  return {
+    text: '0',
+    classes: 'bg-zinc-800 text-zinc-300 border-zinc-700',
+    Icon: Minus,
+  };
+}
+
+function formatScoreComparison(previousScore, currentScore, delta) {
+  if (
+    previousScore === null ||
+    previousScore === undefined ||
+    delta === null ||
+    delta === undefined ||
+    Number.isNaN(Number(delta))
+  ) {
+    return null;
+  }
+
+  const numericDelta = Number(delta);
+  return `${previousScore} -> ${currentScore} (${numericDelta > 0 ? '+' : ''}${numericDelta})`;
+}
 
 export default function AuditWorkspace() {
   const [projects, setProjects] = useState([]);
@@ -48,10 +107,14 @@ export default function AuditWorkspace() {
 
   // Scan execution & reports
   const [scanning, setScanning] = useState(false);
+  const scanLockRef = useRef(false);
   const [scans, setScans] = useState([]);
   const [activeScan, setActiveScan] = useState(null);
   const [severityFilter, setSeverityFilter] = useState('all');
   const [copiedIdx, setCopiedIdx] = useState(null);
+  const [sharingScan, setSharingScan] = useState(false);
+  const sharingLockRef = useRef(false);
+  const [copiedShareType, setCopiedShareType] = useState('');
   const [error, setError] = useState('');
 
   useEffect(() => {
@@ -160,6 +223,8 @@ export default function AuditWorkspace() {
 
   async function handleRunScan(e) {
     e.preventDefault();
+    if (scanning || scanLockRef.current) return;
+    scanLockRef.current = true;
     setScanning(true);
     setError('');
 
@@ -200,6 +265,7 @@ export default function AuditWorkspace() {
     } catch (err) {
       setError(err.message);
     } finally {
+      scanLockRef.current = false;
       setScanning(false);
     }
   }
@@ -221,9 +287,80 @@ export default function AuditWorkspace() {
     setTimeout(() => setCopiedIdx(null), 2000);
   }
 
+  async function handleToggleShare() {
+    if (!activeScan?.id || sharingLockRef.current) return;
+    const scanId = activeScan.id;
+    sharingLockRef.current = true;
+    setSharingScan(true);
+    setError('');
+
+    try {
+      const nextPublic = !activeScan.is_public;
+      const data = await apiRequest(`/api/scans/${scanId}/share`, {
+        method: 'PATCH',
+        body: { is_public: nextPublic },
+      });
+
+      const updatedShare = data.share;
+      setActiveScan((prev) =>
+        prev?.id === scanId
+          ? {
+              ...prev,
+              is_public: updatedShare.is_public,
+              public_slug: updatedShare.public_slug,
+            }
+          : prev
+      );
+      setScans((prev) =>
+        prev.map((scan) =>
+          scan.id === scanId
+            ? {
+                ...scan,
+                is_public: updatedShare.is_public,
+                public_slug: updatedShare.public_slug,
+              }
+            : scan
+        )
+      );
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      sharingLockRef.current = false;
+      setSharingScan(false);
+    }
+  }
+
+  function handleCopyShareText(text, type) {
+    navigator.clipboard.writeText(text);
+    setCopiedShareType(type);
+    setTimeout(() => setCopiedShareType(''), 2000);
+  }
+
   const selectedProject = projects.find((p) => p.id === selectedProjectId);
   const report = activeScan?.report_json || {};
-  const findings = Array.isArray(report.findings) ? report.findings : [];
+  const diff = report.diff || null;
+  const hasPreviousDiff = Boolean(
+    diff && (diff.has_previous ?? (diff.previous_score !== null && diff.previous_score !== undefined))
+  );
+  const activeDeltaBadge = hasPreviousDiff ? formatDeltaBadge(diff.score_delta) : null;
+  const activeScoreComparison = hasPreviousDiff
+    ? formatScoreComparison(diff.previous_score, activeScan?.overall_score, diff.score_delta)
+    : null;
+  const fixedFindings = diff?.fixed_findings || diff?.resolved_findings || [];
+  const newFindings = diff?.new_findings || [];
+  const newFindingKeys = new Set(newFindings.map(findingKey));
+  const findings = (Array.isArray(report.findings) ? report.findings : []).map((finding) => ({
+    ...finding,
+    status:
+      finding.status ||
+      (hasPreviousDiff && !newFindingKeys.has(findingKey(finding)) ? 'UNCHANGED' : 'NEW'),
+  }));
+  const unchangedCount =
+    diff?.summary?.unchanged_count ??
+    diff?.unchanged_findings?.length ??
+    findings.filter((finding) => finding.status === 'UNCHANGED').length;
+  const fixedCount = diff?.summary?.fixed_count ?? fixedFindings.length;
+  const newCount = diff?.summary?.new_count ?? newFindings.length;
   const filteredFindings =
     severityFilter === 'all'
       ? findings
@@ -246,6 +383,23 @@ export default function AuditWorkspace() {
       Icon: ShieldX,
     },
   }[activeScan?.verdict || 'needs_fixes'];
+
+  const apiBaseUrl = (import.meta.env.VITE_API_URL || 'http://localhost:5000').replace(
+    /\/+$/,
+    ''
+  );
+  const publicReportUrl =
+    activeScan?.is_public && activeScan?.public_slug && typeof window !== 'undefined'
+      ? `${window.location.origin}/report/${activeScan.public_slug}`
+      : '';
+  const publicBadgeUrl =
+    activeScan?.is_public && activeScan?.public_slug
+      ? `${apiBaseUrl}/api/public/badge/${activeScan.public_slug}.svg`
+      : '';
+  const readmeBadgeMarkdown =
+    publicReportUrl && publicBadgeUrl
+      ? `[![ShipCheck Readiness](${publicBadgeUrl})](${publicReportUrl})`
+      : '';
 
   return (
     <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
@@ -426,7 +580,8 @@ export default function AuditWorkspace() {
           <button
             type="submit"
             disabled={scanning}
-            className="w-full flex items-center justify-center gap-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 disabled:opacity-60 text-zinc-950 font-semibold text-sm py-2.5 px-4 transition cursor-pointer"
+            aria-busy={scanning}
+            className="w-full flex items-center justify-center gap-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 disabled:opacity-60 disabled:cursor-not-allowed text-zinc-950 font-semibold text-sm py-2.5 px-4 transition cursor-pointer"
           >
             {scanning ? (
               <>
@@ -452,28 +607,50 @@ export default function AuditWorkspace() {
             <p className="text-xs text-zinc-500">No audits run yet.</p>
           ) : (
             <div className="space-y-2 max-h-56 overflow-y-auto pr-1">
-              {scans.map((s) => (
-                <button
-                  key={s.id}
-                  type="button"
-                  onClick={() => handleOpenPastScan(s.id)}
-                  className={`w-full flex items-center justify-between p-2.5 rounded-lg border text-left transition cursor-pointer ${
-                    activeScan?.id === s.id
-                      ? 'bg-emerald-950/30 border-emerald-500/60'
-                      : 'bg-zinc-950 border-zinc-800 hover:border-zinc-700'
-                  }`}
-                >
-                  <div className="min-w-0">
-                    <p className="text-xs font-medium text-zinc-100 truncate">{s.project_name}</p>
-                    <p className="text-[11px] text-zinc-500 truncate">
-                      {s.target_url || s.target_repo || 'Project Audit'}
-                    </p>
-                  </div>
-                  <span className="text-xs font-mono font-bold px-2 py-0.5 rounded bg-zinc-800 text-zinc-200">
-                    {s.overall_score}/100
-                  </span>
-                </button>
-              ))}
+              {scans.map((s) => {
+                const deltaBadge = formatDeltaBadge(s.score_delta);
+                const scoreComparison = formatScoreComparison(
+                  s.previous_score,
+                  s.overall_score,
+                  s.score_delta
+                );
+                return (
+                  <button
+                    key={s.id}
+                    type="button"
+                    onClick={() => handleOpenPastScan(s.id)}
+                    className={`w-full flex items-center justify-between gap-2 p-2.5 rounded-lg border text-left transition cursor-pointer ${
+                      activeScan?.id === s.id
+                        ? 'bg-emerald-950/30 border-emerald-500/60'
+                        : 'bg-zinc-950 border-zinc-800 hover:border-zinc-700'
+                    }`}
+                  >
+                    <div className="min-w-0">
+                      <p className="text-xs font-medium text-zinc-100 truncate">{s.project_name}</p>
+                      <p className="text-[11px] text-zinc-500 truncate">
+                        {s.target_url || s.target_repo || 'Project Audit'}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <div className="text-right">
+                        {scoreComparison && (
+                          <p className="text-[10px] font-mono text-zinc-400">{scoreComparison}</p>
+                        )}
+                        {deltaBadge && (
+                          <span
+                            className={`text-[10px] font-mono px-1.5 py-0.5 rounded border ${deltaBadge.classes}`}
+                          >
+                            {deltaBadge.text}
+                          </span>
+                        )}
+                      </div>
+                      <span className="text-xs font-mono font-bold px-2 py-0.5 rounded bg-zinc-800 text-zinc-200">
+                        {s.overall_score}/100
+                      </span>
+                    </div>
+                  </button>
+                );
+              })}
             </div>
           )}
         </div>
@@ -506,9 +683,19 @@ export default function AuditWorkspace() {
 
                 <div className="flex items-center gap-4">
                   <div className="text-right">
-                    <div className="text-3xl font-extrabold font-mono text-zinc-100">
-                      {activeScan.overall_score}
-                      <span className="text-sm text-zinc-500">/100</span>
+                    <div className="flex items-center justify-end gap-2">
+                      {activeDeltaBadge && (
+                        <span
+                          className={`inline-flex items-center gap-1 text-xs font-mono font-semibold px-2 py-0.5 rounded border ${activeDeltaBadge.classes}`}
+                        >
+                          <activeDeltaBadge.Icon className="w-3 h-3" />
+                          {activeScoreComparison}
+                        </span>
+                      )}
+                      <div className="text-3xl font-extrabold font-mono text-zinc-100">
+                        {activeScan.overall_score}
+                        <span className="text-sm text-zinc-500">/100</span>
+                      </div>
                     </div>
                     {verdictBadge && (
                       <span
@@ -547,7 +734,152 @@ export default function AuditWorkspace() {
                   <p className="text-lg font-mono font-bold text-zinc-100">{findings.length}</p>
                 </div>
               </div>
+
+              <div className="mt-4 pt-4 border-t border-zinc-800 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Share2 className="w-3.5 h-3.5 text-emerald-400" />
+                    <span className="text-xs font-medium text-zinc-200">
+                      Public Report & GitHub README Badge
+                    </span>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={handleToggleShare}
+                    disabled={sharingScan}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-semibold border transition cursor-pointer disabled:opacity-60 ${
+                      activeScan.is_public
+                        ? 'bg-emerald-950/70 text-emerald-300 border-emerald-700 hover:bg-emerald-950'
+                        : 'bg-zinc-800 text-zinc-200 border-zinc-700 hover:bg-zinc-700'
+                    }`}
+                  >
+                    {sharingScan ? <Loader2 className="w-3 h-3 animate-spin" /> : null}
+                    {activeScan.is_public
+                      ? 'Public Link Enabled (Click to Disable)'
+                      : 'Enable Public Share Link'}
+                  </button>
+                </div>
+
+                {activeScan.is_public && publicReportUrl && (
+                  <div className="rounded-lg bg-zinc-950 border border-zinc-800 p-3 space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-[11px] font-mono text-zinc-400 truncate max-w-md">
+                        {publicReportUrl}
+                      </span>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => handleCopyShareText(publicReportUrl, 'link')}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-zinc-800 hover:bg-zinc-700 text-[11px] font-medium text-zinc-200 cursor-pointer"
+                        >
+                          {copiedShareType === 'link' ? (
+                            <>
+                              <Check className="w-3 h-3 text-emerald-400" />
+                              Copied URL
+                            </>
+                          ) : (
+                            <>
+                              <Link2 className="w-3 h-3" />
+                              Copy URL
+                            </>
+                          )}
+                        </button>
+                        <a
+                          href={publicReportUrl}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-zinc-800 hover:bg-zinc-700 text-[11px] font-medium text-zinc-200"
+                        >
+                          Open
+                          <ExternalLink className="w-3 h-3" />
+                        </a>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-zinc-800/80">
+                      <img src={publicBadgeUrl} alt="ShipCheck Readiness Badge" className="h-5" />
+                      <button
+                        type="button"
+                        onClick={() => handleCopyShareText(readmeBadgeMarkdown, 'badge')}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-zinc-800 hover:bg-zinc-700 text-[11px] font-medium text-zinc-200 cursor-pointer"
+                      >
+                        {copiedShareType === 'badge' ? (
+                          <>
+                            <Check className="w-3 h-3 text-emerald-400" />
+                            Copied README Badge
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="w-3 h-3" />
+                            Copy README Badge
+                          </>
+                        )}
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
             </div>
+
+            {hasPreviousDiff && (
+              <div className="bg-zinc-900 border border-zinc-800 rounded-xl p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h4 className="text-xs font-semibold uppercase tracking-wider text-zinc-300">
+                    Scan Comparison
+                  </h4>
+                  <div className="flex items-center gap-2 text-[11px] font-mono">
+                    <span className="px-2 py-0.5 rounded bg-emerald-950/70 text-emerald-300 border border-emerald-800">
+                      Fixed: {fixedCount}
+                    </span>
+                    <span className="px-2 py-0.5 rounded bg-red-950/70 text-red-300 border border-red-800">
+                      New: {newCount}
+                    </span>
+                    <span className="px-2 py-0.5 rounded bg-zinc-800 text-zinc-300 border border-zinc-700">
+                      Unchanged: {unchangedCount}
+                    </span>
+                  </div>
+                </div>
+
+                {fixedFindings.length > 0 && (
+                  <div className="rounded-lg bg-emerald-950/20 border border-emerald-900/60 p-3 space-y-1">
+                    <p className="text-[11px] font-semibold text-emerald-300">
+                      Resolved Since Last Scan:
+                    </p>
+                    <ul className="text-xs text-emerald-200/90 space-y-1 list-disc list-inside">
+                      {fixedFindings.map((finding, index) => (
+                        <li key={`resolved-${index}`}>
+                          <span className="mr-1.5 text-[10px] font-mono font-semibold">FIXED</span>
+                          {finding.title}{' '}
+                          <span className="text-emerald-400/70 font-mono text-[11px]">
+                            ({finding.target_location})
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+
+                {newFindings.length > 0 && (
+                  <div className="rounded-lg bg-red-950/20 border border-red-900/60 p-3 space-y-1">
+                    <p className="text-[11px] font-semibold text-red-300">
+                      New Regressions Detected:
+                    </p>
+                    <ul className="text-xs text-red-200/90 space-y-1 list-disc list-inside">
+                      {newFindings.map((finding, index) => (
+                        <li key={`new-${index}`}>
+                          <span className="mr-1.5 text-[10px] font-mono font-semibold">NEW</span>
+                          {finding.title}{' '}
+                          <span className="text-red-400/70 font-mono text-[11px]">
+                            ({finding.target_location})
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+              </div>
+            )}
 
             {/* Severity Filter Pills */}
             <div className="flex flex-wrap items-center gap-2">
@@ -587,6 +919,13 @@ export default function AuditWorkspace() {
                           }`}
                         >
                           {item.severity}
+                        </span>
+                        <span
+                          className={`text-[10px] font-mono uppercase px-2 py-0.5 rounded border font-semibold ${
+                            FINDING_STATUS_STYLES[item.status] || FINDING_STATUS_STYLES.NEW
+                          }`}
+                        >
+                          {item.status}
                         </span>
                         <h4 className="text-sm font-semibold text-zinc-100">{item.title}</h4>
                       </div>

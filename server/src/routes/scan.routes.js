@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { Router } from 'express';
 import { z } from 'zod';
 import pool from '../config/db.js';
@@ -15,6 +16,7 @@ import { auditEdgeAndHeaders } from '../modules/liveProbe/edgeAndHeaders.js';
 import { auditTrustAndLegal } from '../modules/liveProbe/trustAndLegal.js';
 import { auditErrorLeaksAndRateLimit } from '../modules/liveProbe/errorLeak.js';
 import { calculateReadinessScore, attachAiFixPrompts } from '../modules/reportGen/scoringAndFixes.js';
+import { computeScanDiff } from '../modules/reportGen/diffEngine.js';
 
 const router = Router();
 
@@ -57,6 +59,8 @@ async function ensureScanTables() {
       ADD COLUMN IF NOT EXISTS code_score INTEGER,
       ADD COLUMN IF NOT EXISTS live_score INTEGER,
       ADD COLUMN IF NOT EXISTS verdict TEXT,
+      ADD COLUMN IF NOT EXISTS public_slug TEXT UNIQUE,
+      ADD COLUMN IF NOT EXISTS is_public BOOLEAN NOT NULL DEFAULT FALSE,
       ADD COLUMN IF NOT EXISTS report_json JSONB NOT NULL DEFAULT '{}'::jsonb;
   `);
 
@@ -212,6 +216,52 @@ router.post('/run', scanLimiter, handleProjectZipUpload, async (req, res, next) 
       `${projectName} (${[repoUrl, liveUrl].filter(Boolean).join(' | ') || 'ZIP archive'})`
     );
 
+    const resolvedTargetRepo = hasZip ? `zip:${req.file.originalname}` : repoUrl;
+
+    const prevQuery = project?.id
+      ? await pool.query(
+          `SELECT id, overall_score, code_score, live_score, report_json
+           FROM scan_runs
+           WHERE user_id = $1 AND project_id = $2
+           ORDER BY created_at DESC
+           LIMIT 1`,
+          [req.user.id, project.id]
+        )
+      : await pool.query(
+          `SELECT id, overall_score, code_score, live_score, report_json
+           FROM scan_runs
+           WHERE user_id = $1
+             AND (
+               ($2::text IS NOT NULL AND target_url = $2)
+               OR ($3::text IS NOT NULL AND target_repo = $3)
+             )
+           ORDER BY created_at DESC
+           LIMIT 1`,
+          [req.user.id, liveUrl, resolvedTargetRepo]
+        );
+
+    const prevRow = prevQuery.rows[0] || null;
+    const diffResult = computeScanDiff(
+      {
+        overall_score: scored.overallScore,
+        code_score: scored.codeScore,
+        live_score: scored.liveScore,
+        verdict: scored.verdict,
+        findings: findingsWithPrompts,
+      },
+      prevRow
+        ? {
+            id: prevRow.id,
+            overall_score: prevRow.overall_score,
+            code_score: prevRow.code_score,
+            live_score: prevRow.live_score,
+            verdict: prevRow.report_json?.verdict || prevRow.verdict,
+            findings: prevRow.report_json?.findings || [],
+          }
+        : null
+    );
+    const { tagged_findings: taggedFindings, ...diffSummary } = diffResult;
+
     const reportPayload = {
       overall_score: scored.overallScore,
       code_score: scored.codeScore,
@@ -219,13 +269,14 @@ router.post('/run', scanLimiter, handleProjectZipUpload, async (req, res, next) 
       verdict: scored.verdict,
       counts: scored.counts,
       is_domain_verified: isVerified,
+      diff: diffSummary,
       meta: {
         files_scanned: codeAudit?.secretRes?.filesScanned ?? 0,
         packages_checked: codeAudit?.depRes?.packagesChecked ?? 0,
         headers_summary: liveProbe?.edgeRes?.headersSummary ?? null,
         trust_checks: liveProbe?.trustRes?.checks ?? null,
       },
-      findings: findingsWithPrompts,
+      findings: taggedFindings,
     };
 
     const { rows } = await pool.query(
@@ -235,7 +286,8 @@ router.post('/run', scanLimiter, handleProjectZipUpload, async (req, res, next) 
       )
       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb)
       RETURNING id, user_id, project_id, project_name, target_repo, target_url,
-                overall_score, code_score, live_score, verdict, report_json, created_at`,
+                overall_score, code_score, live_score, verdict,
+                public_slug, is_public, report_json, created_at`,
       [
         req.user.id,
         project?.id || null,
@@ -264,7 +316,12 @@ router.get('/', async (req, res, next) => {
     await ensureScanTables();
     const { rows } = await pool.query(
       `SELECT id, project_id, project_name, target_repo, target_url,
-              overall_score, code_score, live_score, verdict, created_at
+              overall_score, code_score, live_score, verdict,
+              public_slug, is_public,
+              (report_json->'diff'->>'score_delta')::int AS score_delta,
+              (report_json->'diff'->>'previous_score')::int AS previous_score,
+              report_json->'diff'->>'trend' AS trend,
+              created_at
        FROM scan_runs
        WHERE user_id = $1
        ORDER BY created_at DESC
@@ -289,7 +346,8 @@ router.get('/:id', async (req, res, next) => {
     await ensureScanTables();
     const { rows } = await pool.query(
       `SELECT id, user_id, project_id, project_name, target_repo, target_url,
-              overall_score, code_score, live_score, verdict, report_json, created_at
+              overall_score, code_score, live_score, verdict,
+              public_slug, is_public, report_json, created_at
        FROM scan_runs
        WHERE id = $1 AND user_id = $2`,
       [idCheck.data, req.user.id]
@@ -300,6 +358,56 @@ router.get('/:id', async (req, res, next) => {
     }
 
     return res.status(200).json({ scan: rows[0] });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+const shareScanSchema = z.object({
+  is_public: z.boolean(),
+});
+
+// PATCH /api/scans/:id/share
+router.patch('/:id/share', async (req, res, next) => {
+  const idCheck = uuidSchema.safeParse(req.params.id);
+  if (!idCheck.success) {
+    return res.status(400).json({ error: 'Invalid scan ID' });
+  }
+
+  const bodyCheck = shareScanSchema.safeParse(req.body || {});
+  if (!bodyCheck.success) {
+    return res.status(400).json({ error: 'is_public boolean is required' });
+  }
+
+  try {
+    await ensureScanTables();
+
+    const existing = await pool.query(
+      `SELECT id, public_slug, is_public
+       FROM scan_runs
+       WHERE id = $1 AND user_id = $2`,
+      [idCheck.data, req.user.id]
+    );
+
+    const scan = existing.rows[0];
+    if (!scan) {
+      return res.status(404).json({ error: 'Scan report not found' });
+    }
+
+    const nextPublic = bodyCheck.data.is_public;
+    const slug = nextPublic
+      ? scan.public_slug || crypto.randomBytes(16).toString('hex')
+      : scan.public_slug;
+
+    const { rows } = await pool.query(
+      `UPDATE scan_runs
+       SET is_public = $1, public_slug = $2
+       WHERE id = $3 AND user_id = $4
+       RETURNING id, public_slug, is_public`,
+      [nextPublic, slug, scan.id, req.user.id]
+    );
+
+    return res.status(200).json({ share: rows[0] });
   } catch (err) {
     return next(err);
   }

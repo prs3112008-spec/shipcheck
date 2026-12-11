@@ -6,6 +6,7 @@ import authRoutes from './routes/auth.routes.js';
 import projectRoutes from './routes/project.routes.js';
 import blueprintRoutes from './routes/blueprint.routes.js';
 import scanRoutes from './routes/scan.routes.js';
+import publicRoutes from './routes/public.routes.js';
 
 const app = express();
 
@@ -49,6 +50,7 @@ app.use('/api/auth', authRoutes);
 app.use('/api/projects', projectRoutes);
 app.use('/api/blueprints', blueprintRoutes);
 app.use('/api/scans', scanRoutes);
+app.use('/api/public', publicRoutes);
 
 // 404 Handler
 app.use((_req, res) => {

@@ -12,10 +12,18 @@ import {
 import { apiRequest, getStoredToken, setStoredToken } from './lib/api';
 import BlueprintWorkspace from './components/BlueprintWorkspace';
 import AuditWorkspace from './components/AuditWorkspace';
+import PublicReportView from './components/PublicReportView';
+
+function getPublicReportSlug() {
+  if (typeof window === 'undefined') return null;
+  const match = window.location.pathname.match(/^\/report\/([a-z0-9]{10,32})\/?$/i);
+  return match ? match[1].toLowerCase() : null;
+}
 
 export default function App() {
+  const publicSlug = getPublicReportSlug();
   const [user, setUser] = useState(null);
-  const [checkingSession, setCheckingSession] = useState(true);
+  const [checkingSession, setCheckingSession] = useState(!publicSlug);
   const [activeTab, setActiveTab] = useState('audit'); // 'audit' | 'blueprint'
   const [serverStatus, setServerStatus] = useState('waking');
 
@@ -28,6 +36,7 @@ export default function App() {
   const [authError, setAuthError] = useState('');
 
   useEffect(() => {
+    if (publicSlug) return;
     let active = true;
 
     apiRequest('/api/health')
@@ -41,9 +50,10 @@ export default function App() {
     return () => {
       active = false;
     };
-  }, []);
+  }, [publicSlug]);
 
   useEffect(() => {
+    if (publicSlug) return;
     let active = true;
     const token = getStoredToken();
 
@@ -67,7 +77,11 @@ export default function App() {
     return () => {
       active = false;
     };
-  }, []);
+  }, [publicSlug]);
+
+  if (publicSlug) {
+    return <PublicReportView slug={publicSlug} />;
+  }
 
   async function handleAuthSubmit(e) {
     e.preventDefault();
@@ -254,7 +268,7 @@ export default function App() {
                 Ship<span className="text-emerald-400">Check</span>
               </span>
               <span className="hidden sm:inline-block text-[10px] font-mono px-1.5 py-0.5 rounded bg-zinc-800 text-zinc-400">
-                V1
+                V2
               </span>
               <span
                 aria-live="polite"
@@ -318,7 +332,7 @@ export default function App() {
         </div>
       </header>
 
-      {/* Active V1 Workspace */}
+      {/* Active       V2 Workspace */}
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-6">
         {activeTab === 'audit' ? <AuditWorkspace /> : <BlueprintWorkspace />}
       </main>
