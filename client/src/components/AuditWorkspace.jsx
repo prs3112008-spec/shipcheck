@@ -20,6 +20,7 @@ import {
   Share2,
   Link2,
   ExternalLink,
+  Download,
 } from 'lucide-react';
 import { apiRequest } from '../lib/api';
 
@@ -67,6 +68,111 @@ function formatDeltaBadge(delta) {
     classes: 'bg-zinc-800 text-zinc-300 border-zinc-700',
     Icon: Minus,
   };
+}
+
+function buildMarkdownReport(scan) {
+  const report = scan?.report_json || {};
+  const diff = report.diff || null;
+  const findings = Array.isArray(report.findings) ? report.findings : [];
+  const counts = report.counts || {};
+
+  const verdictLabel =
+    {
+      ready_to_ship: 'READY TO SHIP',
+      needs_fixes: 'NEEDS FIXES',
+      blocked: 'RELEASE BLOCKED',
+    }[scan?.verdict] || 'NEEDS FIXES';
+
+  const lines = [
+    `# ShipCheck Launch Readiness Report — ${scan?.project_name || 'Untitled Project'}`,
+    '',
+    `- **Overall Score:** ${scan?.overall_score ?? 0}/100 (**${verdictLabel}**)`,
+    `- **Code Security Score:** ${
+      scan?.code_score !== null && scan?.code_score !== undefined
+        ? `${scan.code_score}/100`
+        : 'N/A'
+    }`,
+    `- **Live Edge & Trust Score:** ${
+      scan?.live_score !== null && scan?.live_score !== undefined
+        ? `${scan.live_score}/100`
+        : 'N/A'
+    }`,
+    `- **Domain Verified:** ${
+      report.is_domain_verified ? 'Yes (Deep Probe Enabled)' : 'No (Passive Probe Only)'
+    }`,
+  ];
+
+  if (scan?.target_repo) lines.push(`- **Repository / Source:** ${scan.target_repo}`);
+  if (scan?.target_url) lines.push(`- **Live URL:** ${scan.target_url}`);
+  if (scan?.created_at) lines.push(`- **Audited At:** ${new Date(scan.created_at).toISOString()}`);
+
+  lines.push(
+    '',
+    '## Severity Summary',
+    '',
+    '| Critical | High | Medium | Low | Info | Total |',
+    '| :---: | :---: | :---: | :---: | :---: | :---: |',
+    `| ${counts.critical || 0} | ${counts.high || 0} | ${counts.medium || 0} | ${
+      counts.low || 0
+    } | ${counts.info || 0} | ${findings.length} |`
+  );
+
+  if (diff?.has_previous) {
+    const deltaStr = diff.score_delta > 0 ? `+${diff.score_delta}` : `${diff.score_delta ?? 0}`;
+    lines.push(
+      '',
+      '## Re-Scan Comparison vs. Previous Audit',
+      '',
+      `- **Score Change:** ${deltaStr} pts (${diff.trend || 'unchanged'})`,
+      `- **Fixed:** ${diff.summary?.fixed_count ?? 0} | **New:** ${
+        diff.summary?.new_count ?? 0
+      } | **Unchanged:** ${diff.summary?.unchanged_count ?? 0}`
+    );
+
+    if (Array.isArray(diff.fixed_findings) && diff.fixed_findings.length > 0) {
+      lines.push('', '### Resolved Since Last Scan');
+      for (const item of diff.fixed_findings) {
+        lines.push(`- ~~${item.title}~~ (\`${item.target_location || 'general'}\`)`);
+      }
+    }
+
+    if (Array.isArray(diff.new_findings) && diff.new_findings.length > 0) {
+      lines.push('', '### New Regressions');
+      for (const item of diff.new_findings) {
+        lines.push(`- **${item.title}** (\`${item.target_location || 'general'}\`)`);
+      }
+    }
+  }
+
+  lines.push('', '## Detailed Findings & AI Fix Prompts', '');
+
+  if (findings.length === 0) {
+    lines.push('No issues detected. Ready to ship!');
+  } else {
+    findings.forEach((item, idx) => {
+      const severity = String(item.severity || 'info').toUpperCase();
+      const status = item.status ? ` [${String(item.status).toUpperCase()}]` : '';
+      lines.push(
+        `### ${idx + 1}. [${severity}]${status} ${item.title}`,
+        `- **Target:** \`${item.target_location || 'general'}\` (${item.module || 'audit'})`,
+        `- **Details:** ${item.description || ''}`,
+        `- **Recommended Fix:** ${item.remediation_hint || ''}`
+      );
+
+      if (item.ai_fix_prompt) {
+        lines.push(
+          '',
+          '**AI Editor Fix Prompt:**',
+          '````text',
+          item.ai_fix_prompt.trim(),
+          '````'
+        );
+      }
+      lines.push('');
+    });
+  }
+
+  return lines.join('\n');
 }
 
 function formatScoreComparison(previousScore, currentScore, delta) {
@@ -285,6 +391,26 @@ export default function AuditWorkspace() {
     navigator.clipboard.writeText(promptText);
     setCopiedIdx(idx);
     setTimeout(() => setCopiedIdx(null), 2000);
+  }
+
+  function handleDownloadMarkdown() {
+    if (!activeScan) return;
+    const markdown = buildMarkdownReport(activeScan);
+    const blob = new Blob([markdown], { type: 'text/markdown;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const slug =
+      String(activeScan.project_name || 'shipcheck')
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-|-$/g, '') || 'shipcheck';
+
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `${slug}-shipcheck-report.md`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
   async function handleToggleShare() {
@@ -674,7 +800,17 @@ export default function AuditWorkspace() {
               <div className="flex flex-wrap items-center justify-between gap-4">
                 <div>
                   <p className="text-xs text-zinc-400">Launch Readiness Report</p>
-                  <h3 className="text-xl font-bold text-zinc-100">{activeScan.project_name}</h3>
+                  <div className="flex flex-wrap items-center gap-3">
+                    <h3 className="text-xl font-bold text-zinc-100">{activeScan.project_name}</h3>
+                    <button
+                      type="button"
+                      onClick={handleDownloadMarkdown}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 text-xs font-medium text-zinc-200 transition cursor-pointer"
+                    >
+                      <Download className="w-3.5 h-3.5 text-emerald-400" />
+                      Download .md
+                    </button>
+                  </div>
                   <p className="text-xs text-zinc-500 mt-0.5">
                     {activeScan.target_repo && `Repo: ${activeScan.target_repo} `}
                     {activeScan.target_url && `• Live: ${activeScan.target_url}`}
