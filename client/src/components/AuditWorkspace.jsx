@@ -24,6 +24,7 @@ import {
   Lock,
   KeyRound,
   Trash2,
+  Terminal,
 } from 'lucide-react';
 import { apiRequest } from '../lib/api';
 
@@ -178,6 +179,77 @@ function buildMarkdownReport(scan) {
   return lines.join('\n');
 }
 
+function buildGitHubActionsWorkflow({
+  projectName = 'My Project',
+  repoUrl = '',
+  liveUrl = '',
+  minScore = 80,
+  failOnGate = true,
+}) {
+  const configuredApi = String(import.meta.env.VITE_API_URL || '')
+    .trim()
+    .replace(/\/+$/, '');
+  const apiBase =
+    configuredApi && !configuredApi.includes('localhost') && !configuredApi.includes('127.0.0.1')
+      ? configuredApi
+      : 'https://shipcheck-api.onrender.com';
+
+  const payload = {
+    project_name: String(projectName || 'My Project').trim() || 'My Project',
+    min_score: Math.min(100, Math.max(0, Number(minScore) || 0)),
+    fail_on_gate: Boolean(failOnGate),
+  };
+
+  if (String(repoUrl || '').trim()) {
+    payload.repo_url = String(repoUrl).trim();
+  }
+  if (String(liveUrl || '').trim()) {
+    payload.live_url = String(liveUrl).trim();
+  }
+
+  const safeJsonPayload = JSON.stringify(payload).replace(/'/g, "'\\''");
+
+  return [
+    'name: ShipCheck Readiness Gate',
+    '',
+    'on:',
+    '  push:',
+    '    branches: [main]',
+    '  pull_request:',
+    '    branches: [main]',
+    '  workflow_dispatch:',
+    '',
+    'jobs:',
+    '  shipcheck-audit:',
+    '    runs-on: ubuntu-latest',
+    '    steps:',
+    '      - name: Run ShipCheck Pre-Launch Audit',
+    '        env:',
+    '          SHIPCHECK_API_KEY: ${{ secrets.SHIPCHECK_API_KEY }}',
+    '        run: |',
+    '          if [ -z "$SHIPCHECK_API_KEY" ]; then',
+    '            echo "Error: SHIPCHECK_API_KEY repository secret is not set."',
+    '            exit 1',
+    '          fi',
+    '',
+    `          RESPONSE=$(curl -sS -w "\\n%{http_code}" -X POST "${apiBase}/api/scans/run" \\`,
+    '            -H "Authorization: Bearer $SHIPCHECK_API_KEY" \\',
+    '            -H "Content-Type: application/json" \\',
+    `            -d '${safeJsonPayload}')`,
+    '',
+    '          HTTP_STATUS=$(echo "$RESPONSE" | tail -n1)',
+    '          BODY=$(echo "$RESPONSE" | sed \'$d\')',
+    '',
+    '          echo "HTTP Status: $HTTP_STATUS"',
+    '          echo "$BODY"',
+    '',
+    '          if [ "$HTTP_STATUS" -ge 400 ]; then',
+    '            echo "ShipCheck quality gate failed!"',
+    '            exit 1',
+    '          fi',
+  ].join('\n');
+}
+
 function formatScoreComparison(previousScore, currentScore, delta) {
   if (
     previousScore === null ||
@@ -234,6 +306,18 @@ export default function AuditWorkspace() {
   const [newlyCreatedKey, setNewlyCreatedKey] = useState('');
   const [copiedNewKey, setCopiedNewKey] = useState(false);
   const [keyError, setKeyError] = useState('');
+  const [ciMinScore, setCiMinScore] = useState(80);
+  const [ciFailOnGate, setCiFailOnGate] = useState(true);
+  const [copiedWorkflow, setCopiedWorkflow] = useState(false);
+  const [workflowCopyError, setWorkflowCopyError] = useState('');
+
+  const generatedWorkflowYaml = buildGitHubActionsWorkflow({
+    projectName,
+    repoUrl,
+    liveUrl,
+    minScore: ciMinScore,
+    failOnGate: ciFailOnGate,
+  });
 
   useEffect(() => {
     let active = true;
@@ -341,6 +425,29 @@ export default function AuditWorkspace() {
     } catch (err) {
       setKeyError(err.message || 'Failed to copy API key.');
     }
+  }
+
+  async function handleCopyWorkflow() {
+    try {
+      await navigator.clipboard.writeText(generatedWorkflowYaml);
+      setCopiedWorkflow(true);
+      setWorkflowCopyError('');
+      setTimeout(() => setCopiedWorkflow(false), 2000);
+    } catch (err) {
+      setWorkflowCopyError(err.message || 'Failed to copy workflow YAML.');
+    }
+  }
+
+  function handleDownloadWorkflow() {
+    const blob = new Blob([generatedWorkflowYaml], { type: 'text/yaml;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = 'shipcheck.yml';
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
   function handleSelectProject(id) {
@@ -1030,6 +1137,93 @@ export default function AuditWorkspace() {
                 ))}
             </div>
           )}
+        </div>
+
+        <div className="rounded-2xl bg-zinc-900/80 border border-zinc-800 p-5 space-y-4">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Terminal className="w-4 h-4 text-emerald-400" />
+              <h2 className="text-sm font-semibold text-zinc-100">
+                GitHub Actions Quality Gate
+              </h2>
+            </div>
+            <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-zinc-950 text-zinc-400 border border-zinc-800">
+              .github/workflows/shipcheck.yml
+            </span>
+          </div>
+
+          <p className="text-xs text-zinc-400">
+            Add your <code className="text-zinc-200">sc_live_...</code> key as{' '}
+            <code className="text-zinc-200">SHIPCHECK_API_KEY</code> in GitHub repository secrets,
+            then drop this workflow into your repo.
+          </p>
+
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-[11px] font-medium text-zinc-400 mb-1">
+                Minimum Score (0–100)
+              </label>
+              <input
+                type="number"
+                min={0}
+                max={100}
+                value={ciMinScore}
+                onChange={(e) => setCiMinScore(e.target.value)}
+                className="w-full rounded-xl bg-zinc-950 border border-zinc-800 px-3 py-1.5 text-xs font-mono text-zinc-100 focus:outline-none focus:border-emerald-500"
+              />
+            </div>
+
+            <div className="flex flex-col justify-end">
+              <label className="inline-flex items-center gap-2 rounded-xl bg-zinc-950 border border-zinc-800 px-3 py-2 text-xs text-zinc-200 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={ciFailOnGate}
+                  onChange={(e) => setCiFailOnGate(e.target.checked)}
+                  className="rounded border-zinc-700 bg-zinc-900 text-emerald-500 focus:ring-emerald-500"
+                />
+                <span>Block merge on fail</span>
+              </label>
+            </div>
+          </div>
+
+          <pre className="max-h-56 overflow-auto rounded-xl bg-zinc-950 border border-zinc-800 p-3 text-[11px] font-mono text-zinc-300 leading-relaxed">
+            <code>{generatedWorkflowYaml}</code>
+          </pre>
+
+          {workflowCopyError && (
+            <div className="rounded-xl bg-red-500/10 border border-red-500/30 px-3 py-2 text-xs text-red-300">
+              {workflowCopyError}
+            </div>
+          )}
+
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={handleCopyWorkflow}
+              className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-semibold text-xs transition cursor-pointer"
+            >
+              {copiedWorkflow ? (
+                <>
+                  <Check className="w-3.5 h-3.5" />
+                  Copied YAML
+                </>
+              ) : (
+                <>
+                  <Copy className="w-3.5 h-3.5" />
+                  Copy Workflow YAML
+                </>
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={handleDownloadWorkflow}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 text-xs font-medium text-zinc-200 transition cursor-pointer"
+            >
+              <Download className="w-3.5 h-3.5 text-emerald-400" />
+              shipcheck.yml
+            </button>
+          </div>
         </div>
       </div>
 
