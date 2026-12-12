@@ -348,7 +348,7 @@ function formatScoreComparison(previousScore, currentScore, delta) {
   return `${previousScore} -> ${currentScore} (${numericDelta > 0 ? '+' : ''}${numericDelta})`;
 }
 
-export default function AuditWorkspace() {
+export default function AuditWorkspace({ prefillProject = null }) {
   const [projects, setProjects] = useState([]);
   const [selectedProjectId, setSelectedProjectId] = useState('');
   const [showNewProject, setShowNewProject] = useState(false);
@@ -360,9 +360,9 @@ export default function AuditWorkspace() {
   const [creatingProj, setCreatingProj] = useState(false);
 
   // Ad-hoc / override scan inputs
-  const [projectName, setProjectName] = useState('');
-  const [repoUrl, setRepoUrl] = useState('');
-  const [liveUrl, setLiveUrl] = useState('');
+  const [projectName, setProjectName] = useState(prefillProject?.project_name || '');
+  const [repoUrl, setRepoUrl] = useState(prefillProject?.repo_url || '');
+  const [liveUrl, setLiveUrl] = useState(prefillProject?.live_url || '');
   const [zipFile, setZipFile] = useState(null);
   const [protectedPathsInput, setProtectedPathsInput] = useState('');
   const [probeBearerToken, setProbeBearerToken] = useState('');
@@ -430,7 +430,7 @@ export default function AuditWorkspace() {
         setProjects(projList);
         setScans(scanList);
 
-        if (projList.length > 0) {
+        if (projList.length > 0 && !prefillProject?.project_name) {
           const first = projList[0];
           setSelectedProjectId(first.id);
           setProjectName(first.name || '');
@@ -450,7 +450,7 @@ export default function AuditWorkspace() {
     return () => {
       active = false;
     };
-  }, []);
+  }, [prefillProject?.project_name]);
 
   function activateScan(scan) {
     setActiveScan(scan);

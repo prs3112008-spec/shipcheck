@@ -25,6 +25,7 @@ export default function App() {
   const [user, setUser] = useState(null);
   const [checkingSession, setCheckingSession] = useState(!publicSlug);
   const [activeTab, setActiveTab] = useState('audit'); // 'audit' | 'blueprint'
+  const [auditPrefill, setAuditPrefill] = useState(null);
   const [serverStatus, setServerStatus] = useState('waking');
 
   // Auth form state
@@ -113,6 +114,16 @@ export default function App() {
     setPassword('');
     setFullName('');
     setAuthError('');
+  }
+
+  function handleLaunchAuditFromBlueprint(projectData) {
+    setAuditPrefill({
+      project_name: projectData?.project_name || '',
+      repo_url: projectData?.repo_url || '',
+      live_url: projectData?.live_url || '',
+      nonce: Date.now(),
+    });
+    setActiveTab('audit');
   }
 
   if (checkingSession) {
@@ -334,7 +345,14 @@ export default function App() {
 
       {/* Active       V2 Workspace */}
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-6">
-        {activeTab === 'audit' ? <AuditWorkspace /> : <BlueprintWorkspace />}
+        {activeTab === 'audit' ? (
+          <AuditWorkspace
+            key={auditPrefill?.nonce || 'default'}
+            prefillProject={auditPrefill}
+          />
+        ) : (
+          <BlueprintWorkspace onLaunchAudit={handleLaunchAuditFromBlueprint} />
+        )}
       </main>
     </div>
   );

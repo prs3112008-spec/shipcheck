@@ -5,6 +5,7 @@ import {
   Copy,
   Check,
   Sparkles,
+  ShieldCheck,
   Trash2,
   FolderArchive,
   AlertCircle,
@@ -21,7 +22,50 @@ const DOC_TABS = [
   { key: 'memory', label: 'Memory.md' },
 ];
 
-export default function BlueprintWorkspace() {
+function buildBlueprintBundleMarkdown(blueprint) {
+  const title =
+    blueprint?.project_name || blueprint?.app_name || blueprint?.title || 'Untitled Project';
+  const rawDocs = blueprint?.docs_json || blueprint?.documents || blueprint?.docs || {};
+
+  const docEntries = Array.isArray(rawDocs)
+    ? rawDocs.map((doc, idx) => [
+        doc?.title || doc?.name || `Document ${idx + 1}`,
+        doc?.content || doc?.markdown || '',
+      ])
+    : Object.entries(rawDocs).map(([key, value]) => [
+        typeof value === 'object' && value?.title
+          ? value.title
+          : key.replace(/[_-]+/g, ' ').replace(/\b\w/g, (ch) => ch.toUpperCase()),
+        typeof value === 'string' ? value : value?.content || value?.markdown || '',
+      ]);
+
+  const validDocs = docEntries.filter(([, body]) => String(body || '').trim());
+  const generatedAt = blueprint?.created_at || new Date().toISOString();
+
+  const lines = [
+    `# ShipCheck 6-Document Engineering Blueprint — ${title}`,
+    '',
+    `- **Generated At:** ${generatedAt}`,
+    blueprint?.repo_url ? `- **Repository URL:** ${blueprint.repo_url}` : null,
+    blueprint?.live_url ? `- **Live URL:** ${blueprint.live_url}` : null,
+    `- **Included Documents:** ${validDocs.length}`,
+    '',
+    '## Table of Contents',
+    '',
+    ...validDocs.map(([docTitle], idx) => `${idx + 1}. ${docTitle}`),
+    '',
+    '---',
+    '',
+  ].filter((line) => line !== null);
+
+  validDocs.forEach(([docTitle, body], idx) => {
+    lines.push(`## ${idx + 1}. ${docTitle}`, '', String(body).trim(), '', '---', '');
+  });
+
+  return lines.join('\n');
+}
+
+export default function BlueprintWorkspace({ onLaunchAudit }) {
   const [appName, setAppName] = useState('');
   const [description, setDescription] = useState('');
   const [stack, setStack] = useState('React, Vite, Tailwind CSS, Node.js, Express, PostgreSQL');
@@ -137,6 +181,27 @@ export default function BlueprintWorkspace() {
     } finally {
       setDownloading(false);
     }
+  }
+
+  function handleDownloadAllBlueprintDocs() {
+    if (!activeBlueprint) return;
+    const markdown = buildBlueprintBundleMarkdown(activeBlueprint);
+    const slug = String(
+      activeBlueprint.project_name || activeBlueprint.app_name || activeBlueprint.title || 'project'
+    )
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-|-$/g, '') || 'project';
+
+    const blob = new Blob([markdown], { type: 'text/markdown;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `${slug}-shipcheck-6doc-blueprint.md`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
   function handleCopyCurrentDoc() {
@@ -318,7 +383,37 @@ export default function BlueprintWorkspace() {
                 <p className="text-xs text-zinc-400">6 Engineering Markdown Docs Ready</p>
               </div>
 
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleDownloadAllBlueprintDocs}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 text-xs font-medium text-zinc-100 transition cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5 text-emerald-400" />
+                  Download All 6 Docs (.md)
+                </button>
+
+                {typeof onLaunchAudit === 'function' && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onLaunchAudit({
+                        project_name:
+                          activeBlueprint.project_name ||
+                          activeBlueprint.app_name ||
+                          activeBlueprint.title ||
+                          '',
+                        repo_url: activeBlueprint.repo_url || '',
+                        live_url: activeBlueprint.live_url || '',
+                      })
+                    }
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-semibold text-xs transition cursor-pointer"
+                  >
+                    <ShieldCheck className="w-3.5 h-3.5" />
+                    Audit This Project
+                  </button>
+                )}
+
                 <button
                   type="button"
                   onClick={handleCopyCurrentDoc}
