@@ -329,8 +329,13 @@ function computeProjectedReadiness(scan, checkedKeysSet) {
     return Math.min(100, base + reclaimed);
   };
 
-  const codeEntries = annotated.filter((entry) => entry.item?.module === 'codeAudit');
-  const liveEntries = annotated.filter((entry) => entry.item?.module !== 'codeAudit');
+  const LIVE_MODULES = new Set(['liveProbe', 'headerScanner', 'tlsScanner', 'routeProbe']);
+  const isLiveFinding = (item) =>
+    LIVE_MODULES.has(String(item?.module || '')) ||
+    (!item?.file && !['codeAudit', 'depScanner', 'secretScanner'].includes(String(item?.module || '')));
+
+  const codeEntries = annotated.filter((entry) => !isLiveFinding(entry.item));
+  const liveEntries = annotated.filter((entry) => isLiveFinding(entry.item));
 
   const projectedCodeScore = hasCodeScore
     ? projectBucketScore(scan.code_score, codeEntries)
