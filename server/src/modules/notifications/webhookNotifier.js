@@ -1,32 +1,100 @@
 import dns from 'node:dns/promises';
-import https from 'node:https';
 import net from 'node:net';
 
 const WEBHOOK_TIMEOUT_MS = 5000;
+
+function parseIPv6Words(ip) {
+  let address = ip;
+  if (address.includes('%')) return null;
+
+  if (address.includes('.')) {
+    const separator = address.lastIndexOf(':');
+    const ipv4 = address.slice(separator + 1);
+    if (!net.isIPv4(ipv4)) return null;
+    const [a, b, c, d] = ipv4.split('.').map(Number);
+    address = `${address.slice(0, separator)}:${((a << 8) | b).toString(16)}:${(
+      (c << 8) |
+      d
+    ).toString(16)}`;
+  }
+
+  const sections = address.split('::');
+  if (sections.length > 2) return null;
+  const left = sections[0] ? sections[0].split(':') : [];
+  const right = sections.length === 2 && sections[1] ? sections[1].split(':') : [];
+  const zeroCount = 8 - left.length - right.length;
+  if ((sections.length === 1 && zeroCount !== 0) || (sections.length === 2 && zeroCount < 1)) {
+    return null;
+  }
+
+  const words = [
+    ...left,
+    ...Array(zeroCount).fill('0'),
+    ...right,
+  ];
+  if (words.length !== 8 || words.some((word) => !/^[a-f0-9]{1,4}$/i.test(word))) {
+    return null;
+  }
+  return words.map((word) => Number.parseInt(word, 16));
+}
 
 function isPrivateOrReservedIp(ip) {
   const clean = String(ip || '').trim().toLowerCase().replace(/^\[|\]$/g, '');
   const version = net.isIP(clean);
 
   if (version === 4) {
-    const [a, b] = clean.split('.').map(Number);
+    const [a, b, c] = clean.split('.').map(Number);
     if (a === 0 || a === 10 || a === 127) return true;
     if (a === 100 && b >= 64 && b <= 127) return true; // Carrier-grade NAT
     if (a === 169 && b === 254) return true; // Link-local / cloud metadata
     if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 0 && c === 0) return true; // IETF protocol assignments
+    if (a === 192 && b === 0 && c === 2) return true; // Documentation
     if (a === 192 && b === 168) return true;
+    if (a === 192 && b === 88 && c === 99) return true; // Deprecated 6to4 relay
+    if (a === 198 && (b === 18 || b === 19)) return true; // Benchmarking
+    if (a === 198 && b === 51 && c === 100) return true; // Documentation
+    if (a === 203 && b === 0 && c === 113) return true; // Documentation
     if (a >= 224) return true; // Multicast & reserved
     return false;
   }
 
   if (version === 6) {
-    if (clean === '::' || clean === '::1') return true;
-    if (clean.startsWith('::ffff:')) {
-      return isPrivateOrReservedIp(clean.slice(7));
+    const words = parseIPv6Words(clean);
+    if (!words) return true;
+
+    if (words.slice(0, 5).every((word) => word === 0) && words[5] === 0xffff) {
+      const [first, second, third, fourth] = [
+        words[6] >> 8,
+        words[6] & 0xff,
+        words[7] >> 8,
+        words[7] & 0xff,
+      ];
+      return isPrivateOrReservedIp(`${first}.${second}.${third}.${fourth}`);
     }
-    if (clean.startsWith('fc') || clean.startsWith('fd') || clean.startsWith('fe80')) {
-      return true;
+
+    if (words.slice(0, 6).every((word) => word === 0)) return true;
+    if ((words[0] & 0xfe00) === 0xfc00) return true; // Unique local
+    if ((words[0] & 0xffc0) === 0xfe80) return true; // Link-local
+    if ((words[0] & 0xffc0) === 0xfec0) return true; // Site-local
+    if ((words[0] & 0xff00) === 0xff00) return true; // Multicast
+
+    if ((words[0] & 0xe000) !== 0x2000) return true; // Not global unicast
+    if (words[0] === 0x2001 && words[1] === 0x0000) return true; // Teredo
+    if (words[0] === 0x2001 && words[1] === 0x0002) return true; // Benchmarking
+    if (words[0] === 0x2001 && words[1] === 0x0db8) return true; // Documentation
+    if (
+      words[0] === 0x2001 &&
+      ((words[1] & 0xfff0) === 0x0010 || (words[1] & 0xfff0) === 0x0020)
+    ) {
+      return true; // ORCHID
     }
+    if (words[0] === 0x3fff && (words[1] & 0xf000) === 0) return true; // Documentation
+    if (words[0] === 0x2002) {
+      const embeddedIpv4 = `${words[1] >> 8}.${words[1] & 0xff}.${words[2] >> 8}.${words[2] & 0xff}`;
+      if (isPrivateOrReservedIp(embeddedIpv4)) return true;
+    }
+
     return false;
   }
 
@@ -86,7 +154,7 @@ export async function validateWebhookUrl(rawUrl) {
     return { valid: false, error: 'DNS lookup failed for webhook hostname.' };
   }
 
-  return { valid: true, url: parsed.toString(), resolvedAddresses: records };
+  return { valid: true, url: parsed.toString() };
 }
 
 export function maskWebhookUrl(rawUrl) {
@@ -198,51 +266,28 @@ function buildWebhookPayload(provider, event) {
 }
 
 export async function sendReleaseGateWebhook(rawUrl, event = {}) {
-  const validation = await validateWebhookUrl(rawUrl);
-  if (!validation.valid) {
-    return { sent: false, error: validation.error };
-  }
-
-  const parsed = new URL(validation.url);
-  const provider = detectWebhookProvider(parsed);
-  const payload = buildWebhookPayload(provider, event);
-
+  let provider;
   try {
-    const response = await new Promise((resolve, reject) => {
-      const request = https.request(
-        validation.url,
-        {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'User-Agent': 'ShipCheck-Webhook/3.0',
-          },
-          lookup: (_hostname, options, callback) => {
-            const addresses = validation.resolvedAddresses.filter(
-              (record) => !options.family || record.family === options.family
-            );
-            if (options.all) {
-              return callback(null, addresses);
-            }
-            if (addresses.length === 0) {
-              return callback(new Error('No validated webhook address matches the requested family.'));
-            }
-            return callback(null, addresses[0].address, addresses[0].family);
-          },
-          signal: AbortSignal.timeout(WEBHOOK_TIMEOUT_MS),
-        },
-        (incomingResponse) => {
-          incomingResponse.resume();
-          incomingResponse.on('end', () => resolve({ status: incomingResponse.statusCode || 0 }));
-          incomingResponse.on('error', reject);
-        }
-      );
+    const validation = await validateWebhookUrl(rawUrl);
+    if (!validation.valid) {
+      return { sent: false, error: validation.error };
+    }
 
-      request.on('error', reject);
-      request.end(JSON.stringify(payload));
+    const parsed = new URL(validation.url);
+    provider = detectWebhookProvider(parsed);
+    const payload = buildWebhookPayload(provider, event);
+    const response = await fetch(validation.url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'User-Agent': 'ShipCheck-Webhook/3.0',
+      },
+      body: JSON.stringify(payload),
+      redirect: 'error',
+      signal: AbortSignal.timeout(WEBHOOK_TIMEOUT_MS),
     });
 
-    if (response.status < 200 || response.status >= 300) {
+    if (!response.ok) {
       return {
         sent: false,
         provider,
