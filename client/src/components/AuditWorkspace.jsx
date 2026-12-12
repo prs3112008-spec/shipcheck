@@ -28,6 +28,8 @@ import {
   CheckSquare,
   Square,
   RotateCcw,
+  Bell,
+  Send,
 } from 'lucide-react';
 import { apiRequest } from '../lib/api';
 
@@ -391,6 +393,10 @@ export default function AuditWorkspace({ prefillProject = null }) {
   const [newlyCreatedKey, setNewlyCreatedKey] = useState('');
   const [copiedNewKey, setCopiedNewKey] = useState(false);
   const [keyError, setKeyError] = useState('');
+  const [webhookUrlInput, setWebhookUrlInput] = useState('');
+  const [savingWebhook, setSavingWebhook] = useState(false);
+  const [testingWebhook, setTestingWebhook] = useState(false);
+  const [webhookFeedback, setWebhookFeedback] = useState(null);
   const [ciMinScore, setCiMinScore] = useState(80);
   const [ciFailOnGate, setCiFailOnGate] = useState(true);
   const [copiedWorkflow, setCopiedWorkflow] = useState(false);
@@ -545,6 +551,69 @@ export default function AuditWorkspace({ prefillProject = null }) {
     }
   }
 
+  async function handleSaveProjectWebhook(clearExisting = false) {
+    const projectId = selectedProject?.id;
+    if (!projectId || savingWebhook) return;
+
+    setSavingWebhook(true);
+    setWebhookFeedback(null);
+
+    try {
+      const payloadUrl = clearExisting ? '' : webhookUrlInput.trim();
+      const data = await apiRequest(`/api/projects/${projectId}/webhook`, {
+        method: 'PATCH',
+        body: { webhook_url: payloadUrl },
+      });
+
+      if (data?.project) {
+        setProjects((prev) =>
+          prev.map((project) => (project.id === projectId ? { ...project, ...data.project } : project))
+        );
+      }
+      setWebhookUrlInput('');
+      setWebhookFeedback({
+        type: 'success',
+        text: clearExisting ? 'Release gate webhook removed.' : 'Release gate webhook saved.',
+      });
+    } catch (err) {
+      setWebhookFeedback({
+        type: 'error',
+        text: err.message || 'Failed to update webhook.',
+      });
+    } finally {
+      setSavingWebhook(false);
+    }
+  }
+
+  async function handleTestProjectWebhook() {
+    const projectId = selectedProject?.id;
+    if (!projectId || testingWebhook) return;
+
+    setTestingWebhook(true);
+    setWebhookFeedback(null);
+
+    try {
+      const data = await apiRequest(`/api/projects/${projectId}/webhook/test`, {
+        method: 'POST',
+        body: {
+          webhook_url: webhookUrlInput.trim() || undefined,
+        },
+      });
+
+      setWebhookFeedback({
+        type: 'success',
+        text: `Test alert delivered (${data?.provider || 'webhook'}).`,
+      });
+    } catch (err) {
+      setWebhookFeedback({
+        type: 'error',
+        text: err.message || 'Webhook test failed.',
+      });
+    } finally {
+      setTestingWebhook(false);
+    }
+  }
+
   async function handleCopyNewApiKey() {
     if (!newlyCreatedKey) return;
     try {
@@ -583,6 +652,8 @@ export default function AuditWorkspace({ prefillProject = null }) {
     setSelectedProjectId(id);
     setVerifyInfo(null);
     setError('');
+    setWebhookUrlInput('');
+    setWebhookFeedback(null);
     const found = projects.find((p) => p.id === id);
     if (found) {
       setProjectName(found.name || '');
@@ -613,6 +684,8 @@ export default function AuditWorkspace({ prefillProject = null }) {
       const created = data.project;
       setProjects((prev) => [created, ...prev]);
       setSelectedProjectId(created.id);
+      setWebhookUrlInput('');
+      setWebhookFeedback(null);
       setProjectName(created.name || '');
       setRepoUrl(created.repo_url || '');
       setLiveUrl(created.live_url || '');
@@ -690,6 +763,20 @@ export default function AuditWorkspace({ prefillProject = null }) {
           method: 'POST',
           body: payload,
         });
+      }
+
+      if (data?.webhook_alert?.triggered) {
+        setWebhookFeedback(
+          data.webhook_alert.sent
+            ? {
+                type: 'success',
+                text: 'Release gate alert delivered to your configured webhook.',
+              }
+            : {
+                type: 'error',
+                text: 'Release gate alert triggered, but webhook delivery failed.',
+              }
+        );
       }
 
       activateScan(data.scan);
@@ -1357,6 +1444,103 @@ export default function AuditWorkspace({ prefillProject = null }) {
             </button>
           </div>
         </div>
+
+        {selectedProject?.id && (
+          <div className="rounded-2xl bg-zinc-900/80 border border-zinc-800 p-5 space-y-4">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Bell className="w-4 h-4 text-emerald-400" />
+                <h2 className="text-sm font-semibold text-zinc-100">Release Gate Alerts</h2>
+              </div>
+              <span
+                className={`text-[11px] font-mono px-2 py-0.5 rounded border ${
+                  selectedProject.has_alert_webhook
+                    ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30'
+                    : 'bg-zinc-950 text-zinc-400 border-zinc-800'
+                }`}
+              >
+                {selectedProject.has_alert_webhook ? 'Active' : 'Off'}
+              </span>
+            </div>
+
+            <p className="text-xs text-zinc-400">
+              Notify Discord or Slack automatically whenever{' '}
+              <strong className="text-zinc-200">{selectedProject.name}</strong> finishes{' '}
+              <code className="text-zinc-200">BLOCKED</code>, fails a CI score gate, or regresses.
+            </p>
+
+            {selectedProject.has_alert_webhook && (
+              <div className="flex items-center justify-between gap-2 rounded-xl bg-zinc-950 border border-zinc-800 px-3 py-2">
+                <code className="text-[11px] font-mono text-zinc-300 truncate">
+                  {selectedProject.alert_webhook_masked}
+                </code>
+                <button
+                  type="button"
+                  onClick={() => handleSaveProjectWebhook(true)}
+                  disabled={savingWebhook}
+                  className="text-[11px] font-medium text-red-300 hover:text-red-200 cursor-pointer shrink-0 disabled:opacity-50"
+                >
+                  Remove
+                </button>
+              </div>
+            )}
+
+            <div className="space-y-2">
+              <input
+                type="url"
+                placeholder="https://discord.com/api/webhooks/... or https://hooks.slack.com/services/..."
+                value={webhookUrlInput}
+                onChange={(e) => setWebhookUrlInput(e.target.value)}
+                className="w-full rounded-xl bg-zinc-950 border border-zinc-800 px-3 py-2 text-xs font-mono text-zinc-100 placeholder-zinc-600 focus:outline-none focus:border-emerald-500"
+              />
+
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => handleSaveProjectWebhook(false)}
+                  disabled={savingWebhook || !webhookUrlInput.trim()}
+                  className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-zinc-950 font-semibold text-xs transition cursor-pointer"
+                >
+                  {savingWebhook ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Check className="w-3.5 h-3.5" />
+                  )}
+                  Save Webhook
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleTestProjectWebhook}
+                  disabled={
+                    testingWebhook ||
+                    (!webhookUrlInput.trim() && !selectedProject.has_alert_webhook)
+                  }
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 disabled:opacity-50 border border-zinc-700 text-xs font-medium text-zinc-200 transition cursor-pointer"
+                >
+                  {testingWebhook ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Send className="w-3.5 h-3.5 text-emerald-400" />
+                  )}
+                  Test
+                </button>
+              </div>
+            </div>
+
+            {webhookFeedback && (
+              <div
+                className={`rounded-xl px-3 py-2 text-xs border ${
+                  webhookFeedback.type === 'success'
+                    ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+                    : 'bg-red-500/10 border-red-500/30 text-red-300'
+                }`}
+              >
+                {webhookFeedback.text}
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Right Column: Launch Readiness Report */}

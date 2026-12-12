@@ -3,6 +3,11 @@ import { z } from 'zod';
 import pool from '../config/db.js';
 import { authenticate } from '../middleware/auth.js';
 import { ssrfGuard } from '../middleware/ssrfGuard.js';
+import {
+  maskWebhookUrl,
+  sendReleaseGateWebhook,
+  validateWebhookUrl,
+} from '../modules/notifications/webhookNotifier.js';
 
 const router = Router();
 
@@ -52,8 +57,12 @@ const updateProjectSchema = z
   });
 
 function formatProjectResponse(project) {
+  const { alert_webhook_url, ...rest } = project;
+  const hasWebhook = Boolean(alert_webhook_url && String(alert_webhook_url).trim());
   return {
-    ...project,
+    ...rest,
+    has_alert_webhook: hasWebhook,
+    alert_webhook_masked: hasWebhook ? maskWebhookUrl(alert_webhook_url) : '',
     verification_meta_tag: `<meta name="shipcheck-verify" content="${project.verification_token}" />`,
   };
 }
@@ -77,7 +86,8 @@ router.post('/', ssrfGuard, async (req, res, next) => {
     const { rows } = await pool.query(
       `INSERT INTO projects (user_id, name, repo_url, live_url)
        VALUES ($1, $2, $3, $4)
-       RETURNING id, user_id, name, repo_url, live_url, verification_token, is_verified, verified_at, created_at`,
+       RETURNING id, user_id, name, repo_url, live_url, alert_webhook_url,
+                 verification_token, is_verified, verified_at, created_at`,
       [req.user.id, name, repo_url, live_url]
     );
 
@@ -98,6 +108,7 @@ router.get('/', async (req, res, next) => {
          p.name,
          p.repo_url,
          p.live_url,
+         p.alert_webhook_url,
          p.verification_token,
          p.is_verified,
          p.verified_at,
@@ -136,7 +147,8 @@ router.get('/:id', async (req, res, next) => {
 
   try {
     const { rows } = await pool.query(
-      `SELECT id, user_id, name, repo_url, live_url, verification_token, is_verified, verified_at, created_at
+      `SELECT id, user_id, name, repo_url, live_url, alert_webhook_url,
+              verification_token, is_verified, verified_at, created_at
        FROM projects
        WHERE id = $1 AND user_id = $2`,
       [idCheck.data, req.user.id]
@@ -200,12 +212,132 @@ router.patch('/:id', ssrfGuard, async (req, res, next) => {
            is_verified = $4,
            verified_at = $5
        WHERE id = $6 AND user_id = $7
-       RETURNING id, user_id, name, repo_url, live_url, verification_token, is_verified, verified_at, created_at`,
+       RETURNING id, user_id, name, repo_url, live_url, alert_webhook_url,
+                 verification_token, is_verified, verified_at, created_at`,
       [nextName, nextRepoUrl, nextLiveUrl, nextIsVerified, nextVerifiedAt, idCheck.data, req.user.id]
     );
 
     return res.status(200).json({
       project: formatProjectResponse(rows[0]),
+    });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// PATCH /api/projects/:id/webhook
+router.patch('/:id/webhook', async (req, res, next) => {
+  const idCheck = uuidParamSchema.safeParse(req.params.id);
+  if (!idCheck.success) {
+    return res.status(400).json({ error: 'Invalid project ID' });
+  }
+
+  try {
+    const projectId = idCheck.data;
+    const userId = req.user.id;
+    const requestedUrl = req.body?.webhook_url;
+    if (
+      requestedUrl !== undefined &&
+      requestedUrl !== null &&
+      typeof requestedUrl !== 'string'
+    ) {
+      return res.status(400).json({ error: 'webhook_url must be a string or blank.' });
+    }
+    const rawUrl = typeof requestedUrl === 'string' ? requestedUrl.trim() : '';
+
+    const existing = await pool.query(
+      'SELECT id FROM projects WHERE id = $1 AND user_id = $2',
+      [projectId, userId]
+    );
+    if (existing.rowCount === 0) {
+      return res.status(404).json({ error: 'Project not found.' });
+    }
+
+    if (!rawUrl) {
+      const cleared = await pool.query(
+        `UPDATE projects
+         SET alert_webhook_url = NULL
+         WHERE id = $1 AND user_id = $2
+         RETURNING id, user_id, name, repo_url, live_url, alert_webhook_url,
+                   verification_token, is_verified, verified_at, created_at`,
+        [projectId, userId]
+      );
+      if (!cleared.rows[0]) {
+        return res.status(404).json({ error: 'Project not found.' });
+      }
+      return res.json({ project: formatProjectResponse(cleared.rows[0]) });
+    }
+
+    const validation = await validateWebhookUrl(rawUrl);
+    if (!validation.valid) {
+      return res.status(400).json({ error: validation.error });
+    }
+
+    const updated = await pool.query(
+      `UPDATE projects
+       SET alert_webhook_url = $1
+       WHERE id = $2 AND user_id = $3
+       RETURNING id, user_id, name, repo_url, live_url, alert_webhook_url,
+                 verification_token, is_verified, verified_at, created_at`,
+      [validation.url, projectId, userId]
+    );
+    if (!updated.rows[0]) {
+      return res.status(404).json({ error: 'Project not found.' });
+    }
+
+    return res.json({ project: formatProjectResponse(updated.rows[0]) });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// POST /api/projects/:id/webhook/test
+router.post('/:id/webhook/test', async (req, res, next) => {
+  const idCheck = uuidParamSchema.safeParse(req.params.id);
+  if (!idCheck.success) {
+    return res.status(400).json({ error: 'Invalid project ID' });
+  }
+
+  try {
+    const projectResult = await pool.query(
+      'SELECT id, name, alert_webhook_url FROM projects WHERE id = $1 AND user_id = $2',
+      [idCheck.data, req.user.id]
+    );
+    const project = projectResult.rows[0];
+    if (!project) {
+      return res.status(404).json({ error: 'Project not found.' });
+    }
+
+    const candidateUrl =
+      typeof req.body?.webhook_url === 'string' && req.body.webhook_url.trim()
+        ? req.body.webhook_url.trim()
+        : project.alert_webhook_url;
+
+    if (!candidateUrl) {
+      return res.status(400).json({
+        error: 'Enter or save an HTTPS Discord/Slack webhook URL first.',
+      });
+    }
+
+    const delivery = await sendReleaseGateWebhook(candidateUrl, {
+      projectName: project.name,
+      overallScore: 88,
+      verdict: 'ready',
+      criticalCount: 0,
+      highCount: 0,
+      reason: 'Test alert triggered from ShipCheck V3 workspace',
+      isTest: true,
+    });
+
+    if (!delivery.sent) {
+      return res.status(400).json({
+        error: delivery.error || 'Webhook test delivery failed.',
+      });
+    }
+
+    return res.json({
+      delivered: true,
+      provider: delivery.provider || 'generic',
     });
   } catch (err) {
     return next(err);

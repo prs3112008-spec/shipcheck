@@ -18,6 +18,7 @@ import { auditErrorLeaksAndRateLimit } from '../modules/liveProbe/errorLeak.js';
 import { runAuthenticatedProbe } from '../modules/liveProbe/authProbe.js';
 import { calculateReadinessScore, attachAiFixPrompts } from '../modules/reportGen/scoringAndFixes.js';
 import { computeScanDiff } from '../modules/reportGen/diffEngine.js';
+import { sendReleaseGateWebhook } from '../modules/notifications/webhookNotifier.js';
 
 const router = Router();
 
@@ -212,7 +213,7 @@ router.post('/run', scanLimiter, handleProjectZipUpload, async (req, res, next) 
     let project = null;
     if (parsed.data.project_id) {
       const { rows } = await pool.query(
-        `SELECT id, name, repo_url, live_url, is_verified
+        `SELECT id, name, repo_url, live_url, is_verified, alert_webhook_url
          FROM projects
          WHERE id = $1 AND user_id = $2`,
         [parsed.data.project_id, req.user.id]
@@ -443,10 +444,55 @@ router.post('/run', scanLimiter, handleProjectZipUpload, async (req, res, next) 
       reason: gateReason,
     };
 
+    let webhookAlert = { triggered: false, sent: false };
+
+    if (project?.alert_webhook_url) {
+      const prevScore =
+        typeof diffSummary?.previous_score === 'number' ? diffSummary.previous_score : null;
+      const scoreRegressed = prevScore !== null && overallScore < prevScore;
+      const gateFailed = ciGate.enabled && !ciGate.passed;
+      const isBlocked = verdict === 'blocked';
+
+      if (isBlocked || gateFailed || scoreRegressed) {
+        const reasons = [];
+        if (isBlocked) reasons.push('Release blocked by critical findings');
+        if (gateFailed) reasons.push(ciGate.reason);
+        if (scoreRegressed) reasons.push(`Score regressed (${prevScore} -> ${overallScore})`);
+
+        const clientOrigin = String(process.env.CLIENT_URL || 'https://shipcheck-sigma.vercel.app')
+          .split(',')[0]
+          .trim()
+          .replace(/\/+$/, '');
+        const publicReportUrl =
+          savedScan?.is_public && savedScan?.public_slug
+            ? `${clientOrigin}/report/${savedScan.public_slug}`
+            : '';
+
+        const delivery = await sendReleaseGateWebhook(project.alert_webhook_url, {
+          projectName: project.name || projectName,
+          overallScore,
+          verdict,
+          previousScore: prevScore,
+          delta: prevScore !== null ? overallScore - prevScore : null,
+          criticalCount: scored.counts?.critical ?? 0,
+          highCount: scored.counts?.high ?? 0,
+          reason: reasons.join(' | '),
+          reportUrl: publicReportUrl,
+          isTest: false,
+        });
+
+        webhookAlert = {
+          triggered: true,
+          sent: Boolean(delivery.sent),
+        };
+      }
+    }
+
     const statusCode = failOnGate && !gatePassed ? 422 : 201;
     return res.status(statusCode).json({
       scan: savedScan,
       ci_gate: ciGate,
+      webhook_alert: webhookAlert,
     });
   } catch (err) {
     return next(err);

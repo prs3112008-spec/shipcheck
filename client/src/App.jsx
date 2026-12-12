@@ -278,8 +278,8 @@ export default function App() {
               <span className="font-bold text-base tracking-tight text-zinc-100">
                 Ship<span className="text-emerald-400">Check</span>
               </span>
-              <span className="hidden sm:inline-block text-[10px] font-mono px-1.5 py-0.5 rounded bg-zinc-800 text-zinc-400">
-                V2
+              <span className="text-[11px] font-mono px-1.5 py-0.5 rounded bg-zinc-800 text-zinc-400 border border-zinc-700">
+                V3
               </span>
               <span
                 aria-live="polite"
@@ -343,7 +343,7 @@ export default function App() {
         </div>
       </header>
 
-      {/* Active       V2 Workspace */}
+      {/* Active V3 Workspace */}
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-6">
         {activeTab === 'audit' ? (
           <AuditWorkspace
