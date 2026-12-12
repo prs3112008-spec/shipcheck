@@ -25,6 +25,9 @@ import {
   KeyRound,
   Trash2,
   Terminal,
+  CheckSquare,
+  Square,
+  RotateCcw,
 } from 'lucide-react';
 import { apiRequest } from '../lib/api';
 
@@ -250,6 +253,86 @@ function buildGitHubActionsWorkflow({
   ].join('\n');
 }
 
+const SEVERITY_PENALTY = {
+  critical: 25,
+  high: 12,
+  medium: 5,
+  low: 2,
+  info: 0,
+};
+
+function getFindingChecklistKey(finding, index = 0) {
+  return [
+    finding?.module || 'audit',
+    finding?.severity || 'info',
+    finding?.title || 'untitled',
+    finding?.target_location || '',
+    index,
+  ].join('::');
+}
+
+function computeProjectedReadiness(scan, checkedKeysSet) {
+  const findings = Array.isArray(scan?.report_json?.findings) ? scan.report_json.findings : [];
+
+  if (!scan || !(checkedKeysSet instanceof Set) || checkedKeysSet.size === 0) {
+    return null;
+  }
+
+  const remaining = findings.filter(
+    (item, idx) => !checkedKeysSet.has(getFindingChecklistKey(item, idx))
+  );
+
+  const hasCodeScore = scan.code_score !== null && scan.code_score !== undefined;
+  const hasLiveScore = scan.live_score !== null && scan.live_score !== undefined;
+
+  const calcBucketScore = (bucketFindings) => {
+    const penalty = bucketFindings.reduce((sum, item) => {
+      const sev = String(item?.severity || 'info').toLowerCase();
+      return sum + (SEVERITY_PENALTY[sev] ?? 0);
+    }, 0);
+    return Math.min(100, Math.max(0, 100 - penalty));
+  };
+
+  const projectedCodeScore = hasCodeScore
+    ? calcBucketScore(remaining.filter((f) => f.module === 'codeAudit'))
+    : null;
+  const projectedLiveScore = hasLiveScore
+    ? calcBucketScore(remaining.filter((f) => f.module !== 'codeAudit'))
+    : null;
+
+  let projectedOverall = scan.overall_score ?? 0;
+  if (hasCodeScore && hasLiveScore) {
+    projectedOverall = Math.round((projectedCodeScore + projectedLiveScore) / 2);
+  } else if (hasCodeScore) {
+    projectedOverall = projectedCodeScore;
+  } else if (hasLiveScore) {
+    projectedOverall = projectedLiveScore;
+  }
+
+  projectedOverall = Math.max(Number(scan.overall_score ?? 0), projectedOverall);
+
+  const remainingCritical = remaining.filter(
+    (f) => String(f?.severity || '').toLowerCase() === 'critical'
+  ).length;
+
+  const projectedVerdict =
+    remainingCritical > 0
+      ? 'blocked'
+      : projectedOverall >= 80
+        ? 'ready'
+        : 'needs_fixes';
+
+  return {
+    checkedCount: findings.length - remaining.length,
+    totalCount: findings.length,
+    projectedOverall,
+    delta: projectedOverall - Number(scan.overall_score ?? 0),
+    projectedCodeScore,
+    projectedLiveScore,
+    projectedVerdict,
+  };
+}
+
 function formatScoreComparison(previousScore, currentScore, delta) {
   if (
     previousScore === null ||
@@ -293,6 +376,8 @@ export default function AuditWorkspace() {
   const scanLockRef = useRef(false);
   const [scans, setScans] = useState([]);
   const [activeScan, setActiveScan] = useState(null);
+  const [checkedFindingKeys, setCheckedFindingKeys] = useState([]);
+  const [hideCheckedFindings, setHideCheckedFindings] = useState(false);
   const [severityFilter, setSeverityFilter] = useState('all');
   const [copiedIdx, setCopiedIdx] = useState(null);
   const [sharingScan, setSharingScan] = useState(false);
@@ -318,6 +403,9 @@ export default function AuditWorkspace() {
     minScore: ciMinScore,
     failOnGate: ciFailOnGate,
   });
+  const activeScanId = activeScan?.id || '';
+  const checkedKeySet = new Set(checkedFindingKeys);
+  const projectedSummary = computeProjectedReadiness(activeScan, checkedKeySet);
 
   useEffect(() => {
     let active = true;
@@ -352,7 +440,7 @@ export default function AuditWorkspace() {
 
         if (scanList.length > 0) {
           const detail = await apiRequest(`/api/scans/${scanList[0].id}`);
-          if (active) setActiveScan(detail.scan);
+          if (active) activateScan(detail.scan);
         }
       })
       .catch((err) => {
@@ -363,6 +451,47 @@ export default function AuditWorkspace() {
       active = false;
     };
   }, []);
+
+  function activateScan(scan) {
+    setActiveScan(scan);
+    if (!scan?.id) {
+      setCheckedFindingKeys([]);
+      return;
+    }
+
+    try {
+      const raw = localStorage.getItem(`shipcheck_remediation_${scan.id}`);
+      const parsed = raw ? JSON.parse(raw) : [];
+      setCheckedFindingKeys(Array.isArray(parsed) ? parsed : []);
+    } catch {
+      setCheckedFindingKeys([]);
+    }
+  }
+
+  function toggleFindingChecked(findingKey) {
+    if (!activeScanId || !findingKey) return;
+    setCheckedFindingKeys((prev) => {
+      const exists = prev.includes(findingKey);
+      const next = exists ? prev.filter((item) => item !== findingKey) : [...prev, findingKey];
+      try {
+        localStorage.setItem(`shipcheck_remediation_${activeScanId}`, JSON.stringify(next));
+      } catch {
+        // Ignore storage quota errors.
+      }
+      return next;
+    });
+  }
+
+  function resetRemediationChecklist() {
+    if (!activeScanId) return;
+    setCheckedFindingKeys([]);
+    setHideCheckedFindings(false);
+    try {
+      localStorage.removeItem(`shipcheck_remediation_${activeScanId}`);
+    } catch {
+      // Ignore storage errors.
+    }
+  }
 
   async function handleCreateApiKey(e) {
     e.preventDefault();
@@ -563,7 +692,7 @@ export default function AuditWorkspace() {
         });
       }
 
-      setActiveScan(data.scan);
+      activateScan(data.scan);
       setSeverityFilter('all');
       setZipFile(null);
 
@@ -582,7 +711,7 @@ export default function AuditWorkspace() {
     setError('');
     try {
       const data = await apiRequest(`/api/scans/${scanId}`);
-      setActiveScan(data.scan);
+      activateScan(data.scan);
       setSeverityFilter('all');
     } catch (err) {
       setError(err.message);
@@ -677,12 +806,15 @@ export default function AuditWorkspace() {
   const fixedFindings = diff?.fixed_findings || diff?.resolved_findings || [];
   const newFindings = diff?.new_findings || [];
   const newFindingKeys = new Set(newFindings.map(findingKey));
-  const findings = (Array.isArray(report.findings) ? report.findings : []).map((finding) => ({
-    ...finding,
-    status:
-      finding.status ||
-      (hasPreviousDiff && !newFindingKeys.has(findingKey(finding)) ? 'UNCHANGED' : 'NEW'),
-  }));
+  const findings = (Array.isArray(report.findings) ? report.findings : []).map(
+    (finding, index) => ({
+      ...finding,
+      checklistIndex: index,
+      status:
+        finding.status ||
+        (hasPreviousDiff && !newFindingKeys.has(findingKey(finding)) ? 'UNCHANGED' : 'NEW'),
+    })
+  );
   const unchangedCount =
     diff?.summary?.unchanged_count ??
     diff?.unchanged_findings?.length ??
@@ -1316,6 +1448,51 @@ export default function AuditWorkspace() {
                 </div>
               </div>
 
+              {projectedSummary && (
+                <div className="rounded-xl bg-emerald-500/10 border border-emerald-500/30 p-3.5 flex flex-wrap items-center justify-between gap-3 mt-4">
+                  <div className="space-y-0.5">
+                    <div className="flex items-center gap-2">
+                      <span className="text-xs font-semibold text-emerald-300">
+                        Projected Readiness Score: {projectedSummary.projectedOverall}/100
+                      </span>
+                      {projectedSummary.delta > 0 && (
+                        <span className="text-[11px] font-mono px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300">
+                          +{projectedSummary.delta} pts
+                        </span>
+                      )}
+                      <span className="text-[10px] font-mono uppercase px-2 py-0.5 rounded bg-zinc-950 border border-zinc-800 text-zinc-300">
+                        {projectedSummary.projectedVerdict.replace('_', ' ')}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-zinc-400">
+                      {projectedSummary.checkedCount} of {projectedSummary.totalCount} issues marked
+                      fixed locally — run a new audit after pushing fixes to verify.
+                    </p>
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <label className="inline-flex items-center gap-1.5 text-[11px] text-zinc-300 cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={hideCheckedFindings}
+                        onChange={(e) => setHideCheckedFindings(e.target.checked)}
+                        className="rounded border-zinc-700 bg-zinc-900 text-emerald-500 focus:ring-emerald-500"
+                      />
+                      Hide fixed ({projectedSummary.checkedCount})
+                    </label>
+
+                    <button
+                      type="button"
+                      onClick={resetRemediationChecklist}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-[11px] font-medium text-zinc-300 cursor-pointer"
+                    >
+                      <RotateCcw className="w-3 h-3" />
+                      Reset
+                    </button>
+                  </div>
+                </div>
+              )}
+
               <div className="mt-4 pt-4 border-t border-zinc-800 space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
@@ -1487,70 +1664,111 @@ export default function AuditWorkspace() {
               </div>
             ) : (
               <div className="space-y-3">
-                {filteredFindings.map((item, idx) => (
-                  <div
-                    key={`${item.title}-${idx}`}
-                    className="bg-zinc-900 border border-zinc-800 rounded-xl p-4 space-y-2.5"
-                  >
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex items-center gap-2">
-                        <span
-                          className={`text-[10px] font-mono uppercase px-2 py-0.5 rounded border font-semibold ${
-                            SEVERITY_STYLES[item.severity] || SEVERITY_STYLES.info
-                          }`}
-                        >
-                          {item.severity}
-                        </span>
-                        <span
-                          className={`text-[10px] font-mono uppercase px-2 py-0.5 rounded border font-semibold ${
-                            FINDING_STATUS_STYLES[item.status] || FINDING_STATUS_STYLES.NEW
-                          }`}
-                        >
-                          {item.status}
-                        </span>
-                        <h4 className="text-sm font-semibold text-zinc-100">{item.title}</h4>
-                      </div>
-                      <span className="text-[11px] font-mono text-zinc-500">
-                        {item.target_location}
-                      </span>
-                    </div>
-
-                    <p className="text-xs text-zinc-300 leading-relaxed">{item.description}</p>
-                    <p className="text-xs text-emerald-400/90">
-                      <strong>Fix:</strong> {item.remediation_hint}
+                {hideCheckedFindings &&
+                  filteredFindings.every((item, idx) =>
+                    checkedKeySet.has(
+                      getFindingChecklistKey(item, item.checklistIndex ?? idx)
+                    )
+                  ) && (
+                    <p className="rounded-xl bg-zinc-900 border border-zinc-800 p-4 text-xs text-zinc-400">
+                      All findings in this filter are marked fixed locally.
                     </p>
+                  )}
+                {filteredFindings.map((item, idx) => {
+                  const checklistKey = getFindingChecklistKey(item, item.checklistIndex ?? idx);
+                  const isMarkedFixed = checkedKeySet.has(checklistKey);
+                  if (hideCheckedFindings && isMarkedFixed) return null;
 
-                    {item.ai_fix_prompt && (
-                      <div className="rounded-lg bg-zinc-950 border border-zinc-800 p-3 space-y-2">
-                        <div className="flex items-center justify-between">
-                          <span className="text-[11px] font-mono text-zinc-400">
-                            AI Editor Fix Prompt
+                  return (
+                    <div
+                      key={`${item.title}-${idx}`}
+                      className={`bg-zinc-900 border border-zinc-800 rounded-xl p-4 space-y-2.5 ${
+                        isMarkedFixed ? 'opacity-60' : ''
+                      }`}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span
+                            className={`text-[10px] font-mono uppercase px-2 py-0.5 rounded border font-semibold ${
+                              SEVERITY_STYLES[item.severity] || SEVERITY_STYLES.info
+                            }`}
+                          >
+                            {item.severity}
+                          </span>
+                          <span
+                            className={`text-[10px] font-mono uppercase px-2 py-0.5 rounded border font-semibold ${
+                              FINDING_STATUS_STYLES[item.status] || FINDING_STATUS_STYLES.NEW
+                            }`}
+                          >
+                            {item.status}
+                          </span>
+                          <h4 className="text-sm font-semibold text-zinc-100">{item.title}</h4>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <span className="text-[11px] font-mono text-zinc-500">
+                            {item.target_location}
                           </span>
                           <button
                             type="button"
-                            onClick={() => handleCopyPrompt(item.ai_fix_prompt, idx)}
-                            className="flex items-center gap-1 px-2.5 py-1 rounded bg-zinc-800 hover:bg-zinc-700 text-[11px] font-medium text-zinc-200 cursor-pointer"
+                            onClick={() => toggleFindingChecked(checklistKey)}
+                            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-medium transition cursor-pointer shrink-0 ${
+                              isMarkedFixed
+                                ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                                : 'bg-zinc-950 hover:bg-zinc-800 border-zinc-800 text-zinc-400 hover:text-zinc-200'
+                            }`}
                           >
-                            {copiedIdx === idx ? (
+                            {isMarkedFixed ? (
                               <>
-                                <Check className="w-3 h-3 text-emerald-400" />
-                                Copied Prompt
+                                <CheckSquare className="w-3.5 h-3.5 text-emerald-400" />
+                                Fixed Locally
                               </>
                             ) : (
                               <>
-                                <Copy className="w-3 h-3" />
-                                Copy Fix Prompt
+                                <Square className="w-3.5 h-3.5" />
+                                Mark Fixed
                               </>
                             )}
                           </button>
                         </div>
-                        <p className="text-xs font-mono text-zinc-300 whitespace-pre-wrap">
-                          {item.ai_fix_prompt}
-                        </p>
                       </div>
-                    )}
-                  </div>
-                ))}
+
+                      <p className="text-xs text-zinc-300 leading-relaxed">{item.description}</p>
+                      <p className="text-xs text-emerald-400/90">
+                        <strong>Fix:</strong> {item.remediation_hint}
+                      </p>
+
+                      {item.ai_fix_prompt && (
+                        <div className="rounded-lg bg-zinc-950 border border-zinc-800 p-3 space-y-2">
+                          <div className="flex items-center justify-between">
+                            <span className="text-[11px] font-mono text-zinc-400">
+                              AI Editor Fix Prompt
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => handleCopyPrompt(item.ai_fix_prompt, idx)}
+                              className="flex items-center gap-1 px-2.5 py-1 rounded bg-zinc-800 hover:bg-zinc-700 text-[11px] font-medium text-zinc-200 cursor-pointer"
+                            >
+                              {copiedIdx === idx ? (
+                                <>
+                                  <Check className="w-3 h-3 text-emerald-400" />
+                                  Copied Prompt
+                                </>
+                              ) : (
+                                <>
+                                  <Copy className="w-3 h-3" />
+                                  Copy Fix Prompt
+                                </>
+                              )}
+                            </button>
+                          </div>
+                          <p className="text-xs font-mono text-zinc-300 whitespace-pre-wrap">
+                            {item.ai_fix_prompt}
+                          </p>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
               </div>
             )}
           </div>
