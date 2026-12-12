@@ -280,29 +280,67 @@ function computeProjectedReadiness(scan, checkedKeysSet) {
     return null;
   }
 
-  const remaining = findings.filter(
-    (item, idx) => !checkedKeysSet.has(getFindingChecklistKey(item, idx))
-  );
+  const annotated = findings.map((item, idx) => ({
+    item,
+    checked: checkedKeysSet.has(getFindingChecklistKey(item, idx)),
+  }));
+
+  const remaining = annotated.filter((entry) => !entry.checked).map((entry) => entry.item);
+
+  const checkedActionableCount = annotated.filter(
+    (entry) =>
+      entry.checked &&
+      (SEVERITY_PENALTY[String(entry.item?.severity || 'info').toLowerCase()] ?? 0) > 0
+  ).length;
 
   const hasCodeScore = scan.code_score !== null && scan.code_score !== undefined;
   const hasLiveScore = scan.live_score !== null && scan.live_score !== undefined;
 
-  const calcBucketScore = (bucketFindings) => {
-    const penalty = bucketFindings.reduce((sum, item) => {
-      const sev = String(item?.severity || 'info').toLowerCase();
-      return sum + (SEVERITY_PENALTY[sev] ?? 0);
-    }, 0);
-    return Math.min(100, Math.max(0, 100 - penalty));
+  const projectBucketScore = (actualScore, bucketEntries) => {
+    const base = Math.min(100, Math.max(0, Number(actualScore ?? 0)));
+    const lostPoints = Math.max(0, 100 - base);
+    if (lostPoints === 0 || bucketEntries.length === 0) {
+      return base;
+    }
+
+    let totalWeight = 0;
+    let checkedWeight = 0;
+
+    for (const entry of bucketEntries) {
+      const sev = String(entry.item?.severity || 'info').toLowerCase();
+      const weight = SEVERITY_PENALTY[sev] ?? 0;
+      totalWeight += weight;
+      if (entry.checked) {
+        checkedWeight += weight;
+      }
+    }
+
+    if (totalWeight === 0 || checkedWeight === 0) {
+      return base;
+    }
+    if (checkedWeight >= totalWeight) {
+      return 100;
+    }
+
+    const reclaimed = Math.min(
+      lostPoints,
+      Math.max(1, Math.round((checkedWeight / totalWeight) * lostPoints))
+    );
+    return Math.min(100, base + reclaimed);
   };
 
+  const codeEntries = annotated.filter((entry) => entry.item?.module === 'codeAudit');
+  const liveEntries = annotated.filter((entry) => entry.item?.module !== 'codeAudit');
+
   const projectedCodeScore = hasCodeScore
-    ? calcBucketScore(remaining.filter((f) => f.module === 'codeAudit'))
+    ? projectBucketScore(scan.code_score, codeEntries)
     : null;
   const projectedLiveScore = hasLiveScore
-    ? calcBucketScore(remaining.filter((f) => f.module !== 'codeAudit'))
+    ? projectBucketScore(scan.live_score, liveEntries)
     : null;
 
-  let projectedOverall = scan.overall_score ?? 0;
+  const actualOverall = Number(scan.overall_score ?? 0);
+  let projectedOverall = actualOverall;
   if (hasCodeScore && hasLiveScore) {
     projectedOverall = Math.round((projectedCodeScore + projectedLiveScore) / 2);
   } else if (hasCodeScore) {
@@ -311,24 +349,23 @@ function computeProjectedReadiness(scan, checkedKeysSet) {
     projectedOverall = projectedLiveScore;
   }
 
-  projectedOverall = Math.max(Number(scan.overall_score ?? 0), projectedOverall);
+  projectedOverall = Math.max(actualOverall, projectedOverall);
+  if (checkedActionableCount > 0 && projectedOverall === actualOverall && actualOverall < 100) {
+    projectedOverall = Math.min(100, actualOverall + 1);
+  }
 
   const remainingCritical = remaining.filter(
     (f) => String(f?.severity || '').toLowerCase() === 'critical'
   ).length;
 
   const projectedVerdict =
-    remainingCritical > 0
-      ? 'blocked'
-      : projectedOverall >= 80
-        ? 'ready'
-        : 'needs_fixes';
+    remainingCritical > 0 ? 'blocked' : projectedOverall >= 80 ? 'ready' : 'needs_fixes';
 
   return {
-    checkedCount: findings.length - remaining.length,
-    totalCount: findings.length,
+    checkedCount: annotated.length - remaining.length,
+    totalCount: annotated.length,
     projectedOverall,
-    delta: projectedOverall - Number(scan.overall_score ?? 0),
+    delta: projectedOverall - actualOverall,
     projectedCodeScore,
     projectedLiveScore,
     projectedVerdict,
