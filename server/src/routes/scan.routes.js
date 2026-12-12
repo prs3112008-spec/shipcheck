@@ -192,6 +192,20 @@ router.post('/run', scanLimiter, handleProjectZipUpload, async (req, res, next) 
     });
   }
 
+  const rawMinScore = req.body?.min_score;
+  let minScore = null;
+  if (rawMinScore !== undefined && rawMinScore !== null && String(rawMinScore).trim() !== '') {
+    const parsedMinScore = Number(rawMinScore);
+    if (!Number.isFinite(parsedMinScore) || parsedMinScore < 0 || parsedMinScore > 100) {
+      return res.status(400).json({ error: 'min_score must be a number between 0 and 100.' });
+    }
+    minScore = Math.round(parsedMinScore);
+  }
+
+  const failOnGate =
+    req.body?.fail_on_gate === true ||
+    String(req.body?.fail_on_gate || '').toLowerCase() === 'true';
+
   try {
     await ensureScanTables();
 
@@ -405,8 +419,34 @@ router.post('/run', scanLimiter, handleProjectZipUpload, async (req, res, next) 
       ]
     );
 
-    return res.status(201).json({
-      scan: rows[0],
+    const savedScan = rows[0];
+    const overallScore = scored.overallScore;
+    const verdict = scored.verdict;
+    const gateEnabled = minScore !== null;
+    const gatePassed = verdict !== 'blocked' && (!gateEnabled || overallScore >= minScore);
+
+    let gateReason = 'Ready to ship';
+    if (verdict === 'blocked') {
+      gateReason = 'Release blocked due to critical security findings.';
+    } else if (gateEnabled && overallScore < minScore) {
+      gateReason = `Readiness score ${overallScore}/100 is below required min_score ${minScore}/100.`;
+    } else if (gateEnabled) {
+      gateReason = `Passed quality gate (${overallScore}/100 >= ${minScore}/100).`;
+    }
+
+    const ciGate = {
+      enabled: gateEnabled,
+      min_score: minScore,
+      actual_score: overallScore,
+      verdict,
+      passed: gatePassed,
+      reason: gateReason,
+    };
+
+    const statusCode = failOnGate && !gatePassed ? 422 : 201;
+    return res.status(statusCode).json({
+      scan: savedScan,
+      ci_gate: ciGate,
     });
   } catch (err) {
     return next(err);

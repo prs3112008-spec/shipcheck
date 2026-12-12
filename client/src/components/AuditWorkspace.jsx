@@ -22,6 +22,8 @@ import {
   ExternalLink,
   Download,
   Lock,
+  KeyRound,
+  Trash2,
 } from 'lucide-react';
 import { apiRequest } from '../lib/api';
 
@@ -225,9 +227,27 @@ export default function AuditWorkspace() {
   const sharingLockRef = useRef(false);
   const [copiedShareType, setCopiedShareType] = useState('');
   const [error, setError] = useState('');
+  const [apiKeys, setApiKeys] = useState([]);
+  const [newKeyName, setNewKeyName] = useState('');
+  const [creatingKey, setCreatingKey] = useState(false);
+  const [revokingKeyId, setRevokingKeyId] = useState(null);
+  const [newlyCreatedKey, setNewlyCreatedKey] = useState('');
+  const [copiedNewKey, setCopiedNewKey] = useState(false);
+  const [keyError, setKeyError] = useState('');
 
   useEffect(() => {
     let active = true;
+
+    async function loadApiKeys() {
+      try {
+        const data = await apiRequest('/api/keys');
+        if (active) setApiKeys(Array.isArray(data?.keys) ? data.keys : []);
+      } catch (err) {
+        if (active) setKeyError(err.message || 'Failed to load API keys.');
+      }
+    }
+
+    loadApiKeys();
 
     Promise.all([apiRequest('/api/projects'), apiRequest('/api/scans')])
       .then(async ([projData, scanData]) => {
@@ -259,6 +279,69 @@ export default function AuditWorkspace() {
       active = false;
     };
   }, []);
+
+  async function handleCreateApiKey(e) {
+    e.preventDefault();
+    if (creatingKey) return;
+    setCreatingKey(true);
+    setKeyError('');
+    setNewlyCreatedKey('');
+    setCopiedNewKey(false);
+
+    try {
+      const data = await apiRequest('/api/keys', {
+        method: 'POST',
+        body: {
+          name: newKeyName.trim() || 'GitHub Actions CI',
+        },
+      });
+      if (data?.plaintext_key) {
+        setNewlyCreatedKey(data.plaintext_key);
+      }
+      if (data?.key) {
+        setApiKeys((prev) => [data.key, ...prev]);
+      }
+      setNewKeyName('');
+    } catch (err) {
+      setKeyError(err.message || 'Failed to generate API key.');
+    } finally {
+      setCreatingKey(false);
+    }
+  }
+
+  async function handleRevokeApiKey(keyId) {
+    if (!keyId || revokingKeyId) return;
+    setRevokingKeyId(keyId);
+    setKeyError('');
+
+    try {
+      const data = await apiRequest(`/api/keys/${keyId}`, {
+        method: 'DELETE',
+      });
+      setApiKeys((prev) =>
+        prev.map((item) =>
+          item.id === keyId
+            ? { ...item, revoked_at: data?.key?.revoked_at || new Date().toISOString() }
+            : item
+        )
+      );
+    } catch (err) {
+      setKeyError(err.message || 'Failed to revoke API key.');
+    } finally {
+      setRevokingKeyId(null);
+    }
+  }
+
+  async function handleCopyNewApiKey() {
+    if (!newlyCreatedKey) return;
+    try {
+      await navigator.clipboard.writeText(newlyCreatedKey);
+      setCopiedNewKey(true);
+      setTimeout(() => setCopiedNewKey(false), 2000);
+    } catch (err) {
+      setKeyError(err.message || 'Failed to copy API key.');
+    }
+  }
 
   function handleSelectProject(id) {
     setSelectedProjectId(id);
@@ -832,6 +915,119 @@ export default function AuditWorkspace() {
                   </button>
                 );
               })}
+            </div>
+          )}
+        </div>
+
+        <div className="rounded-2xl bg-zinc-900/80 border border-zinc-800 p-5 space-y-4">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <KeyRound className="w-4 h-4 text-emerald-400" />
+              <h2 className="text-sm font-semibold text-zinc-100">CI/CD API Keys</h2>
+            </div>
+            <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-zinc-950 text-zinc-400 border border-zinc-800">
+              {apiKeys.filter((key) => !key.revoked_at).length}/5 active
+            </span>
+          </div>
+
+          <p className="text-xs text-zinc-400">
+            Generate scoped <code className="text-zinc-200">sc_live_...</code> keys to trigger
+            headless quality-gate audits from GitHub Actions.
+          </p>
+
+          <form onSubmit={handleCreateApiKey} className="flex gap-2">
+            <input
+              type="text"
+              maxLength={80}
+              placeholder="Key label (e.g. GitHub Actions CI)"
+              value={newKeyName}
+              onChange={(e) => setNewKeyName(e.target.value)}
+              className="flex-1 min-w-0 rounded-xl bg-zinc-950 border border-zinc-800 px-3 py-2 text-xs text-zinc-100 placeholder-zinc-600 focus:outline-none focus:border-emerald-500"
+            />
+            <button
+              type="submit"
+              disabled={creatingKey}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-zinc-950 font-semibold text-xs transition cursor-pointer shrink-0"
+            >
+              {creatingKey ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Plus className="w-3.5 h-3.5" />
+              )}
+              Generate
+            </button>
+          </form>
+
+          {keyError && (
+            <div className="rounded-xl bg-red-500/10 border border-red-500/30 px-3 py-2 text-xs text-red-300">
+              {keyError}
+            </div>
+          )}
+
+          {newlyCreatedKey && (
+            <div className="rounded-xl bg-emerald-500/10 border border-emerald-500/30 p-3 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-semibold text-emerald-300">
+                  Copy your new API key now (shown once):
+                </span>
+                <button
+                  type="button"
+                  onClick={handleCopyNewApiKey}
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-[11px] font-medium text-zinc-200 cursor-pointer"
+                >
+                  {copiedNewKey ? (
+                    <>
+                      <Check className="w-3 h-3 text-emerald-400" />
+                      Copied
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="w-3 h-3" />
+                      Copy Key
+                    </>
+                  )}
+                </button>
+              </div>
+              <code className="block w-full overflow-x-auto rounded-lg bg-zinc-950 px-2.5 py-1.5 text-[11px] font-mono text-emerald-300 border border-zinc-800">
+                {newlyCreatedKey}
+              </code>
+            </div>
+          )}
+
+          {apiKeys.some((key) => !key.revoked_at) && (
+            <div className="space-y-2">
+              {apiKeys
+                .filter((key) => !key.revoked_at)
+                .map((item) => (
+                  <div
+                    key={item.id}
+                    className="flex items-center justify-between gap-2 rounded-xl bg-zinc-950 border border-zinc-800 px-3 py-2"
+                  >
+                    <div className="min-w-0">
+                      <div className="text-xs font-medium text-zinc-200 truncate">{item.name}</div>
+                      <div className="text-[11px] font-mono text-zinc-500">
+                        {item.key_prefix} ·{' '}
+                        {item.last_used_at
+                          ? `Used ${new Date(item.last_used_at).toLocaleDateString()}`
+                          : 'Never used'}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleRevokeApiKey(item.id)}
+                      disabled={revokingKeyId === item.id}
+                      title="Revoke API key"
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-zinc-900 hover:bg-red-500/15 border border-zinc-800 hover:border-red-500/40 text-[11px] font-medium text-zinc-400 hover:text-red-300 transition cursor-pointer shrink-0"
+                    >
+                      {revokingKeyId === item.id ? (
+                        <Loader2 className="w-3 h-3 animate-spin" />
+                      ) : (
+                        <Trash2 className="w-3 h-3" />
+                      )}
+                      Revoke
+                    </button>
+                  </div>
+                ))}
             </div>
           )}
         </div>
