@@ -4,6 +4,12 @@ import pool from '../config/db.js';
 import { authenticate } from '../middleware/auth.js';
 import { ssrfGuard } from '../middleware/ssrfGuard.js';
 import {
+  acquireLoadLock,
+  releaseLoadLock,
+  validateLoadTarget,
+} from '../modules/load/loadGuard.js';
+import { runLoadTest } from '../modules/load/loadRunner.js';
+import {
   maskWebhookUrl,
   sendReleaseGateWebhook,
   validateWebhookUrl,
@@ -163,6 +169,100 @@ router.get('/:id', async (req, res, next) => {
     });
   } catch (err) {
     return next(err);
+  }
+});
+
+// POST /api/projects/:id/load-test
+router.post('/:id/load-test', async (req, res, next) => {
+  const idCheck = uuidParamSchema.safeParse(req.params.id);
+  if (!idCheck.success) {
+    return res.status(400).json({ error: 'Invalid project ID' });
+  }
+
+  let loadLockAcquired = false;
+  try {
+    const projectResult = await pool.query(
+      `SELECT id, live_url, is_verified
+       FROM projects
+       WHERE id = $1 AND user_id = $2`,
+      [idCheck.data, req.user.id]
+    );
+    const project = projectResult.rows[0];
+    if (!project) {
+      return res.status(404).json({ error: 'Project not found' });
+    }
+
+    const validatedTarget = await validateLoadTarget({
+      project,
+      targetUrl: req.body?.targetUrl || project.live_url,
+      connections: req.body?.connections,
+      duration: req.body?.duration,
+    });
+
+    if (!acquireLoadLock()) {
+      return res.status(429).json({ error: 'A load test is already running. Try again shortly.' });
+    }
+    loadLockAcquired = true;
+
+    const runResult = await runLoadTest({
+      targetUrl: validatedTarget.targetUrl,
+      connections: validatedTarget.connections,
+      duration: validatedTarget.duration,
+    });
+    const { findings, ...metrics } = runResult;
+    const loadTest = {
+      metrics,
+      config: {
+        connections: validatedTarget.connections,
+        duration: validatedTarget.duration,
+      },
+      ranAt: new Date().toISOString(),
+    };
+
+    const tableCheck = await pool.query(`SELECT to_regclass('scan_runs') AS table_name`);
+    if (tableCheck.rows[0]?.table_name) {
+      const latestScanResult = await pool.query(
+        `SELECT id, report_json
+         FROM scan_runs
+         WHERE user_id = $1 AND project_id = $2
+         ORDER BY created_at DESC
+         LIMIT 1`,
+        [req.user.id, project.id]
+      );
+      const latestScan = latestScanResult.rows[0];
+
+      if (latestScan) {
+        const report =
+          latestScan.report_json && typeof latestScan.report_json === 'object'
+            ? latestScan.report_json
+            : {};
+        const previousFindings = Array.isArray(report.findings) ? report.findings : [];
+        const mergedReport = {
+          ...report,
+          loadTest,
+          findings: [
+            ...previousFindings.filter((finding) => finding?.module !== 'loadTester'),
+            ...findings,
+          ],
+        };
+
+        await pool.query(
+          `UPDATE scan_runs
+           SET report_json = $1::jsonb
+           WHERE id = $2 AND user_id = $3`,
+          [JSON.stringify(mergedReport), latestScan.id, req.user.id]
+        );
+      }
+    }
+
+    return res.status(200).json({ ok: true, loadTest, findings });
+  } catch (err) {
+    if (err.statusCode) {
+      return res.status(err.statusCode).json({ error: err.message });
+    }
+    return next(err);
+  } finally {
+    if (loadLockAcquired) releaseLoadLock();
   }
 });
 

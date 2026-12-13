@@ -30,8 +30,15 @@ import {
   RotateCcw,
   Bell,
   Send,
+  Activity,
 } from 'lucide-react';
 import { apiRequest } from '../lib/api';
+
+const LOAD_TEST_PRESETS = [
+  { name: 'Light', connections: 10, duration: 5 },
+  { name: 'Standard', connections: 25, duration: 10 },
+  { name: 'Peak Burst', connections: 50, duration: 15 },
+];
 
 const SEVERITY_STYLES = {
   critical: 'bg-red-950/80 text-red-300 border-red-700',
@@ -392,6 +399,12 @@ function formatScoreComparison(previousScore, currentScore, delta) {
   return `${previousScore} -> ${currentScore} (${numericDelta > 0 ? '+' : ''}${numericDelta})`;
 }
 
+function formatLoadMetric(value, fractionDigits = 0) {
+  const numeric = Number(value);
+  if (!Number.isFinite(numeric)) return '—';
+  return fractionDigits > 0 ? numeric.toFixed(fractionDigits) : Math.round(numeric).toLocaleString();
+}
+
 export default function AuditWorkspace({ prefillProject = null }) {
   const [projects, setProjects] = useState([]);
   const [selectedProjectId, setSelectedProjectId] = useState('');
@@ -414,6 +427,12 @@ export default function AuditWorkspace({ prefillProject = null }) {
   // Domain verification state
   const [verifyInfo, setVerifyInfo] = useState(null);
   const [verifyingDomain, setVerifyingDomain] = useState(false);
+  const [loadTestPreset, setLoadTestPreset] = useState(LOAD_TEST_PRESETS[1]);
+  const [loadTestRunning, setLoadTestRunning] = useState(false);
+  const [loadTestResult, setLoadTestResult] = useState(null);
+  const [loadTestFindings, setLoadTestFindings] = useState([]);
+  const [loadTestError, setLoadTestError] = useState('');
+  const [copiedLoadPromptIdx, setCopiedLoadPromptIdx] = useState(null);
 
   // Scan execution & reports
   const [scanning, setScanning] = useState(false);
@@ -694,6 +713,9 @@ export default function AuditWorkspace({ prefillProject = null }) {
     setSelectedProjectId(id);
     setVerifyInfo(null);
     setError('');
+    setLoadTestResult(null);
+    setLoadTestFindings([]);
+    setLoadTestError('');
     setWebhookUrlInput('');
     setWebhookFeedback(null);
     const found = projects.find((p) => p.id === id);
@@ -726,6 +748,9 @@ export default function AuditWorkspace({ prefillProject = null }) {
       const created = data.project;
       setProjects((prev) => [created, ...prev]);
       setSelectedProjectId(created.id);
+      setLoadTestResult(null);
+      setLoadTestFindings([]);
+      setLoadTestError('');
       setWebhookUrlInput('');
       setWebhookFeedback(null);
       setProjectName(created.name || '');
@@ -761,6 +786,42 @@ export default function AuditWorkspace({ prefillProject = null }) {
       setError(err.message);
     } finally {
       setVerifyingDomain(false);
+    }
+  }
+
+  async function handleRunLoadTest() {
+    if (!selectedProject?.id || !selectedProject.is_verified || loadTestRunning) return;
+
+    setLoadTestRunning(true);
+    setLoadTestError('');
+    try {
+      const data = await apiRequest(`/api/projects/${selectedProject.id}/load-test`, {
+        method: 'POST',
+        body: {
+          connections: loadTestPreset.connections,
+          duration: loadTestPreset.duration,
+        },
+      });
+      setLoadTestResult(data.loadTest || null);
+      setLoadTestFindings(
+        Array.isArray(data.findings)
+          ? data.findings.filter((finding) => finding?.module === 'loadTester')
+          : []
+      );
+    } catch (err) {
+      setLoadTestError(err.message || 'Load test failed.');
+    } finally {
+      setLoadTestRunning(false);
+    }
+  }
+
+  async function handleCopyLoadPrompt(prompt, index) {
+    try {
+      await navigator.clipboard.writeText(prompt);
+      setCopiedLoadPromptIdx(index);
+      setTimeout(() => setCopiedLoadPromptIdx(null), 2000);
+    } catch (err) {
+      setLoadTestError(err.message || 'Failed to copy the AI fix prompt.');
     }
   }
 
@@ -923,6 +984,13 @@ export default function AuditWorkspace({ prefillProject = null }) {
   }
 
   const selectedProject = projects.find((p) => p.id === selectedProjectId);
+  const loadTestDisabledReason = !selectedProject
+    ? 'Select a saved project to run a load test.'
+    : !selectedProject.is_verified
+      ? 'Verify domain ownership before running a load test.'
+      : !selectedProject.live_url
+        ? 'Add a live deployment URL to this project before testing.'
+        : '';
   const report = activeScan?.report_json || {};
   const diff = report.diff || null;
   const hasPreviousDiff = Boolean(
@@ -1228,6 +1296,178 @@ export default function AuditWorkspace({ prefillProject = null }) {
             )}
           </button>
         </form>
+
+        {/* Load & Stress Test */}
+        <section className="bg-zinc-900 border border-zinc-800 rounded-xl p-5 space-y-4">
+          <div className="flex items-center gap-2">
+            <Activity className="w-4 h-4 text-emerald-400" />
+            <h2 className="text-sm font-semibold text-zinc-100">Load &amp; Stress Test</h2>
+          </div>
+
+          <p className="text-xs text-zinc-400">
+            Run a bounded HTTP load test against the verified deployment origin.
+          </p>
+
+          <div className="grid grid-cols-3 gap-2">
+            {LOAD_TEST_PRESETS.map((preset) => {
+              const isSelected = loadTestPreset.name === preset.name;
+              return (
+                <button
+                  key={preset.name}
+                  type="button"
+                  disabled={loadTestRunning}
+                  onClick={() => setLoadTestPreset(preset)}
+                  className={`rounded-lg border px-2 py-2 text-left transition cursor-pointer disabled:cursor-not-allowed disabled:opacity-60 ${
+                    isSelected
+                      ? 'bg-emerald-500/10 border-emerald-500/50 text-emerald-200'
+                      : 'bg-zinc-950 border-zinc-800 text-zinc-300 hover:border-zinc-700'
+                  }`}
+                >
+                  <span className="block text-xs font-semibold">{preset.name}</span>
+                  <span className="block text-[10px] text-zinc-500">
+                    {preset.connections} connections · {preset.duration}s
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+
+          {loadTestDisabledReason && (
+            <p
+              role="status"
+              className="rounded-lg bg-amber-950/40 border border-amber-800/70 px-3 py-2 text-xs text-amber-200"
+            >
+              <AlertTriangle className="inline w-3.5 h-3.5 mr-1.5 align-[-2px]" />
+              {loadTestDisabledReason}
+            </p>
+          )}
+
+          {loadTestError && (
+            <div role="alert" className="rounded-lg bg-red-950/60 border border-red-800 p-3 text-xs text-red-300">
+              {loadTestError}
+            </div>
+          )}
+
+          <button
+            type="button"
+            onClick={handleRunLoadTest}
+            disabled={
+              !selectedProject?.id ||
+              !selectedProject.is_verified ||
+              !selectedProject.live_url ||
+              loadTestRunning
+            }
+            aria-busy={loadTestRunning}
+            className="w-full flex items-center justify-center gap-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 disabled:cursor-not-allowed text-zinc-950 font-semibold text-sm py-2.5 px-4 transition cursor-pointer"
+          >
+            {loadTestRunning ? (
+              <>
+                <Loader2 className="w-4 h-4 animate-spin" />
+                Running {loadTestPreset.duration}s {loadTestPreset.name} test...
+              </>
+            ) : (
+              <>
+                <Play className="w-4 h-4" />
+                Run Load Test
+              </>
+            )}
+          </button>
+
+          {loadTestResult && (
+            <div className="space-y-4 border-t border-zinc-800 pt-4">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-xs font-semibold text-zinc-200">Load Test Metrics</h3>
+                {loadTestResult.ranAt && (
+                  <span className="text-[10px] text-zinc-500">
+                    {new Date(loadTestResult.ranAt).toLocaleString()}
+                  </span>
+                )}
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                {[
+                  ['Cold Start', `${formatLoadMetric(loadTestResult.metrics?.coldStartMs)} ms`],
+                  ['Avg Latency', `${formatLoadMetric(loadTestResult.metrics?.latency?.avg, 1)} ms`],
+                  ['p50 Latency', `${formatLoadMetric(loadTestResult.metrics?.latency?.p50, 1)} ms`],
+                  ['p95 Latency', `${formatLoadMetric(loadTestResult.metrics?.latency?.p95, 1)} ms`],
+                  ['p99 Latency', `${formatLoadMetric(loadTestResult.metrics?.latency?.p99, 1)} ms`],
+                  ['Requests/sec', formatLoadMetric(loadTestResult.metrics?.throughputRps, 1)],
+                  ['2xx Responses', formatLoadMetric(loadTestResult.metrics?.status2xx)],
+                  ['429 Rate Limited', formatLoadMetric(loadTestResult.metrics?.status429)],
+                  ['5xx Errors', formatLoadMetric(loadTestResult.metrics?.status5xx)],
+                  ['Total Requests', formatLoadMetric(loadTestResult.metrics?.totalRequests)],
+                ].map(([label, value]) => (
+                  <div key={label} className="rounded-lg bg-zinc-950 border border-zinc-800 p-2.5">
+                    <p className="text-[10px] text-zinc-500">{label}</p>
+                    <p className="mt-1 text-sm font-mono font-semibold text-zinc-100">{value}</p>
+                  </div>
+                ))}
+              </div>
+
+              <div className="space-y-2.5">
+                <h3 className="text-xs font-semibold text-zinc-200">Load Test Findings</h3>
+                {loadTestFindings.length === 0 ? (
+                  <p className="rounded-lg bg-zinc-950 border border-zinc-800 p-3 text-xs text-zinc-400">
+                    No load-related findings detected.
+                  </p>
+                ) : (
+                  loadTestFindings.map((finding, index) => (
+                    <article
+                      key={`${finding.title}-${finding.target_location}-${index}`}
+                      className="rounded-lg bg-zinc-950 border border-zinc-800 p-3 space-y-2"
+                    >
+                      <div className="flex items-center gap-2">
+                        <span
+                          className={`text-[10px] font-mono uppercase px-2 py-0.5 rounded border ${
+                            SEVERITY_STYLES[finding.severity] || SEVERITY_STYLES.info
+                          }`}
+                        >
+                          {finding.severity}
+                        </span>
+                        <h4 className="text-xs font-semibold text-zinc-100">{finding.title}</h4>
+                      </div>
+                      <p className="text-xs text-zinc-300">{finding.description}</p>
+                      {finding.remediation_hint && (
+                        <p className="text-xs text-emerald-400/90">
+                          <strong>Fix:</strong> {finding.remediation_hint}
+                        </p>
+                      )}
+                      {finding.ai_fix_prompt && (
+                        <div className="rounded-lg bg-zinc-900 border border-zinc-800 p-2.5 space-y-2">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[10px] font-mono text-zinc-400">
+                              AI Editor Fix Prompt
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => handleCopyLoadPrompt(finding.ai_fix_prompt, index)}
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded bg-zinc-800 hover:bg-zinc-700 text-[10px] font-medium text-zinc-200 cursor-pointer"
+                            >
+                              {copiedLoadPromptIdx === index ? (
+                                <>
+                                  <Check className="w-3 h-3 text-emerald-400" />
+                                  Copied
+                                </>
+                              ) : (
+                                <>
+                                  <Copy className="w-3 h-3" />
+                                  Copy Prompt
+                                </>
+                              )}
+                            </button>
+                          </div>
+                          <p className="text-[11px] font-mono text-zinc-300 whitespace-pre-wrap">
+                            {finding.ai_fix_prompt}
+                          </p>
+                        </div>
+                      )}
+                    </article>
+                  ))
+                )}
+              </div>
+            </div>
+          )}
+        </section>
 
         {/* Recent Scans */}
         <div className="bg-zinc-900 border border-zinc-800 rounded-xl p-5">

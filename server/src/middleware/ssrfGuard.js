@@ -25,26 +25,72 @@ function isPrivateIPv4(ip) {
   if (a === 169 && b === 254) return true;           // 169.254.0.0/16 (Cloud metadata / Link-local)
   if (a === 172 && b >= 16 && b <= 31) return true;  // 172.16.0.0/12 (Private LAN)
   if (a === 192 && b === 0 && c === 0) return true;  // 192.0.0.0/24 (IETF Protocol)
+  if (a === 192 && b === 0 && c === 2) return true;  // 192.0.2.0/24 (Documentation)
   if (a === 192 && b === 168) return true;           // 192.168.0.0/16 (Private LAN)
+  if (a === 192 && b === 88 && c === 99) return true; // 192.88.99.0/24 (Deprecated relay)
   if (a === 198 && (b === 18 || b === 19)) return true; // 198.18.0.0/15 (Benchmarking)
+  if (a === 198 && b === 51 && c === 100) return true; // 198.51.100.0/24 (Documentation)
+  if (a === 203 && b === 0 && c === 113) return true; // 203.0.113.0/24 (Documentation)
   if (a >= 224) return true;                         // 224.0.0.0/4 (Multicast & Reserved)
 
   return false;
 }
 
 function isPrivateIPv6(ip) {
-  const normalized = ip.toLowerCase();
+  let normalized = ip.toLowerCase();
 
-  if (normalized === '::1' || normalized === '::') return true;
-  if (normalized.startsWith('fe80:')) return true; // Link-local
-  if (normalized.startsWith('fc') || normalized.startsWith('fd')) return true; // Unique local (fc00::/7)
+  if (normalized.includes('.')) {
+    const lastColon = normalized.lastIndexOf(':');
+    const mappedV4 = normalized.slice(lastColon + 1);
+    if (!net.isIPv4(mappedV4)) return true;
 
-  // Handle IPv4-mapped IPv6 addresses (e.g., ::ffff:127.0.0.1)
-  if (normalized.startsWith('::ffff:')) {
-    const mappedV4 = normalized.slice(7);
-    if (net.isIPv4(mappedV4)) {
-      return isPrivateIPv4(mappedV4);
-    }
+    const [a, b, c, d] = mappedV4.split('.').map(Number);
+    normalized =
+      `${normalized.slice(0, lastColon + 1)}` +
+      `${((a << 8) | b).toString(16)}:${((c << 8) | d).toString(16)}`;
+  }
+
+  const sections = normalized.split('::');
+  if (sections.length > 2) return true;
+
+  const left = sections[0] ? sections[0].split(':') : [];
+  const right = sections.length === 2 && sections[1] ? sections[1].split(':') : [];
+  const missingGroups = 8 - left.length - right.length;
+  if (
+    (sections.length === 1 && missingGroups !== 0) ||
+    (sections.length === 2 && missingGroups < 1)
+  ) {
+    return true;
+  }
+
+  const groups = [
+    ...left,
+    ...Array(sections.length === 2 ? missingGroups : 0).fill('0'),
+    ...right,
+  ];
+  if (groups.some((group) => !/^[\da-f]{1,4}$/.test(group))) return true;
+
+  const bytes = groups.flatMap((group) => {
+    const value = Number.parseInt(group, 16);
+    return [value >> 8, value & 0xff];
+  });
+  const isZeroPrefix = (length) => bytes.slice(0, length).every((byte) => byte === 0);
+
+  if (isZeroPrefix(16)) return true;
+  if (isZeroPrefix(15) && bytes[15] === 1) return true;
+
+  if (isZeroPrefix(10) && bytes[10] === 0xff && bytes[11] === 0xff) {
+    const mappedV4 = bytes.slice(12).join('.');
+    return isPrivateIPv4(mappedV4);
+  }
+
+  if (isZeroPrefix(12)) return true;
+  if ((bytes[0] & 0xfe) === 0xfc) return true; // Unique local (fc00::/7)
+  if (bytes[0] === 0xfe && (bytes[1] & 0xc0) === 0x80) return true; // Link-local
+  if (bytes[0] === 0xfe && (bytes[1] & 0xc0) === 0xc0) return true; // Site-local
+  if (bytes[0] === 0xff) return true; // Multicast
+  if (bytes[0] === 0x20 && bytes[1] === 0x01 && bytes[2] === 0x0d && bytes[3] === 0xb8) {
+    return true; // Documentation range
   }
 
   return false;
@@ -73,7 +119,7 @@ export async function validatePublicUrl(rawUrl) {
     throw new Error('URLs containing embedded credentials are not allowed');
   }
 
-  const hostname = parsed.hostname.toLowerCase().replace(/\.$/, '');
+  const hostname = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '');
   if (
     BLOCKED_HOSTNAMES.has(hostname) ||
     hostname.endsWith('.localhost') ||
