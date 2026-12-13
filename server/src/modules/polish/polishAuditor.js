@@ -1,8 +1,12 @@
 import { validatePublicUrl } from '../../middleware/ssrfGuard.js';
+import { inspectBrandAttribution, inspectCookieConsent } from '../liveProbe/privacyAndAttribution.js';
 import { fetchPublicHttp } from '../../utils/publicHttp.js';
 
 const MAX_LINKS = 10;
 const LINK_CONCURRENCY = 3;
+const MAX_IMAGES = 10;
+const IMAGE_CONCURRENCY = 4;
+const HEAVY_IMAGE_BYTES = 512_000;
 const PAGE_SIZE_LIMIT = 2 * 1024 * 1024;
 const PSI_TIMEOUT_MS = 10_000;
 
@@ -92,6 +96,78 @@ function collectSameOriginLinks(html, pageUrl) {
   return links;
 }
 
+function collectSameOriginImages(html, pageUrl) {
+  const page = new URL(pageUrl);
+  const images = [];
+  const seen = new Set();
+
+  for (const match of html.matchAll(/<img\b[^>]*>/gi)) {
+    const src = parseAttributes(match[0]).get('src');
+    if (!src) continue;
+
+    try {
+      const image = new URL(src, page);
+      if (
+        (image.protocol !== 'http:' && image.protocol !== 'https:') ||
+        image.origin !== page.origin
+      ) {
+        continue;
+      }
+
+      image.hash = '';
+      if (seen.has(image.href)) continue;
+      seen.add(image.href);
+      images.push(image.href);
+      if (images.length === MAX_IMAGES) break;
+    } catch {
+      // Ignore malformed image URLs; they cannot be requested safely.
+    }
+  }
+
+  return images;
+}
+
+async function checkImageSize(url) {
+  try {
+    const validated = await validatePublicUrl(url);
+    const response = await fetchPublicHttp(validated.url, {
+      method: 'HEAD',
+      maxBytes: 0,
+      timeoutMs: 2000,
+      headers: { Accept: 'image/*' },
+    });
+    if (response.statusCode < 200 || response.statusCode >= 300) return null;
+
+    const rawLength = response.headers['content-length'];
+    const contentLength = Number.parseInt(
+      Array.isArray(rawLength) ? rawLength[0] : rawLength,
+      10
+    );
+    return Number.isFinite(contentLength) ? { url, contentLength } : null;
+  } catch (error) {
+    return { url, error };
+  }
+}
+
+async function checkImageSizes(urls) {
+  const results = [];
+  let nextIndex = 0;
+
+  async function worker() {
+    while (nextIndex < urls.length) {
+      const url = urls[nextIndex];
+      nextIndex += 1;
+      const result = await checkImageSize(url);
+      if (result) results.push(result);
+    }
+  }
+
+  await Promise.all(
+    Array.from({ length: Math.min(IMAGE_CONCURRENCY, urls.length) }, () => worker())
+  );
+  return results;
+}
+
 async function checkLink(url) {
   try {
     let response = await fetchPublicHttp(url, { method: 'HEAD', maxBytes: 1024, timeoutMs: 5000 });
@@ -174,6 +250,8 @@ export async function runPolishAudit(targetUrl) {
   const meta = collectMeta(html);
   const titleMatch = html.match(/<title\b[^>]*>([\s\S]*?)<\/title\s*>/i);
   const title = titleMatch ? decodeHtmlEntities(titleMatch[1].replace(/<[^>]*>/g, '')).trim() : '';
+  const cookieConsent = inspectCookieConsent(html, response.headers);
+  const brandAttribution = inspectBrandAttribution(html);
 
   if (!title) {
     addFinding(findings, {
@@ -212,6 +290,8 @@ export async function runPolishAudit(targetUrl) {
     ogTitle: Boolean(meta.get('og:title')),
     ogDescription: Boolean(meta.get('og:description')),
     imageAlt: imagesWithoutAlt === 0,
+    cookieConsent: cookieConsent.passed,
+    brandAttribution: brandAttribution.passed,
   };
   if (imagesWithoutAlt > 0) {
     addFinding(findings, {
@@ -221,6 +301,49 @@ export async function runPolishAudit(targetUrl) {
       target: finalUrl,
       remediation: 'Add concise, descriptive alt text to informative images; use alt="" only for decorative images.',
     });
+  }
+
+  if (!cookieConsent.passed) {
+    addFinding(findings, {
+      severity: cookieConsent.hasTrackingScript ? 'medium' : 'low',
+      title: 'Cookie tracking detected without consent banner',
+      description: 'The page sets cookies or loads analytics/tracking scripts without a detectable cookie consent notice.',
+      target: finalUrl,
+      remediation: 'Add a visible cookie consent banner and preferences flow before initializing non-essential analytics or tracking.',
+    });
+  }
+  if (!brandAttribution.passed) {
+    addFinding(findings, {
+      severity: 'low',
+      title: 'Third-party brand assets used without trademark attribution',
+      description: 'Third-party brand names appear in image or SVG labels, but the page lacks a trademark or affiliation disclaimer.',
+      target: finalUrl,
+      remediation: 'Add an appropriate trademark and affiliation disclaimer to the page footer, or remove brand assets that imply endorsement.',
+    });
+  }
+
+  const imageResults = await checkImageSizes(collectSameOriginImages(html, finalUrl));
+  const heavyImages = imageResults.filter(
+    (result) => result.contentLength > HEAVY_IMAGE_BYTES
+  );
+  for (const image of imageResults) {
+    if (image.error) {
+      addFinding(findings, {
+        severity: 'low',
+        title: 'Unable to verify image asset size',
+        description: `The image size could not be safely checked: ${image.error.message}`,
+        target: image.url,
+        remediation: 'Confirm the image is reachable on the same public origin and returns a Content-Length header.',
+      });
+    } else if (image.contentLength > HEAVY_IMAGE_BYTES) {
+      addFinding(findings, {
+        severity: 'medium',
+        title: 'Heavy image asset exceeds 500 KB',
+        description: `The image reports ${image.contentLength.toLocaleString()} bytes, exceeding the 512,000-byte (500 KB) optimization threshold.`,
+        target: image.url,
+        remediation: 'Convert the image to WebP or AVIF, or compress and resize it to reduce transfer size.',
+      });
+    }
   }
 
   const checkedLinks = await checkLinks(collectSameOriginLinks(html, finalUrl));
@@ -302,6 +425,7 @@ export async function runPolishAudit(targetUrl) {
     htmlBytes,
     checks,
     brokenLinks,
+    heavyImages: heavyImages.map(({ url, contentLength }) => ({ url, contentLength })),
     ...(pageSpeed ? { ...pageSpeed } : {}),
     findings,
   };

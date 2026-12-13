@@ -11,6 +11,7 @@ import { clonePublicRepo, extractZipSafely } from '../modules/codeAudit/gitFetch
 import { scanSecrets } from '../modules/codeAudit/secretScanner.js';
 import { scanDependencies } from '../modules/codeAudit/depScanner.js';
 import { scanSchemaAndHygiene } from '../modules/codeAudit/schemaHygiene.js';
+import { scanUxResilience } from '../modules/codeAudit/uxResilience.js';
 import { verifyDomainOwnership } from '../modules/liveProbe/domainVerify.js';
 import { auditEdgeAndHeaders } from '../modules/liveProbe/edgeAndHeaders.js';
 import { auditTrustAndLegal } from '../modules/liveProbe/trustAndLegal.js';
@@ -264,10 +265,11 @@ router.post('/run', scanLimiter, handleProjectZipUpload, async (req, res, next) 
           ? await extractZipSafely(req.file.buffer, workspaceDir)
           : await clonePublicRepo(repoUrl, workspaceDir);
 
-        const [secretRes, depRes, hygieneRes] = await Promise.all([
+        const [secretRes, depRes, hygieneRes, uxRes] = await Promise.all([
           scanSecrets(fetched.projectRoot),
           scanDependencies(fetched.projectRoot),
           scanSchemaAndHygiene(fetched.projectRoot),
+          scanUxResilience(fetched.projectRoot),
         ]);
 
         codeAudit = {
@@ -275,6 +277,7 @@ router.post('/run', scanLimiter, handleProjectZipUpload, async (req, res, next) 
           secretRes,
           depRes,
           hygieneRes,
+          uxRes,
         };
       } finally {
         await cleanupTempWorkspace(workspaceDir);

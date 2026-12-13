@@ -47,6 +47,8 @@ const POLISH_CHECK_LABELS = {
   ogTitle: 'Open Graph title',
   ogDescription: 'Open Graph description',
   imageAlt: 'Image alt text',
+  cookieConsent: 'Cookie consent',
+  brandAttribution: 'Brand attribution',
 };
 
 const SEVERITY_STYLES = {
@@ -1120,7 +1122,8 @@ export default function AuditWorkspace({ prefillProject = null }) {
       ]
     : [];
   const polishFindings = Array.isArray(polishAudit?.findings) ? polishAudit.findings : [];
-  const polishChecks = polishAudit?.checks || {};
+  const polishChecks =
+    polishAudit?.checks && typeof polishAudit.checks === 'object' ? polishAudit.checks : {};
   const polishAuditDisabledReason = !selectedProject
     ? 'Select a saved project to run a polish audit.'
     : !selectedProject.live_url
@@ -1688,7 +1691,14 @@ export default function AuditWorkspace({ prefillProject = null }) {
                 <h3 className="text-xs font-semibold text-zinc-200">SEO &amp; Accessibility Checks</h3>
                 <div className="flex flex-wrap gap-2">
                   {Object.entries(POLISH_CHECK_LABELS).map(([key, label]) => {
-                    const passed = Boolean(polishChecks[key]);
+                    const checkValue = polishChecks?.[key];
+                    if (
+                      (key === 'cookieConsent' || key === 'brandAttribution') &&
+                      typeof checkValue !== 'boolean'
+                    ) {
+                      return null;
+                    }
+                    const passed = Boolean(checkValue);
                     return (
                       <span
                         key={key}

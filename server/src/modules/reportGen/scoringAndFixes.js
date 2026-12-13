@@ -20,7 +20,8 @@ export function calculateReadinessScore({ codeAudit, liveProbe }) {
     const s = codeAudit.secretRes?.score ?? 100;
     const d = codeAudit.depRes?.score ?? 100;
     const h = codeAudit.hygieneRes?.score ?? 100;
-    codeScore = Math.round(s * 0.45 + d * 0.35 + h * 0.2);
+    const u = codeAudit.uxRes?.score ?? 100;
+    codeScore = Math.round(s * 0.4 + d * 0.3 + h * 0.15 + u * 0.15);
   }
 
   if (liveProbe) {
@@ -43,6 +44,7 @@ export function calculateReadinessScore({ codeAudit, liveProbe }) {
     ...(codeAudit?.secretRes?.findings || []),
     ...(codeAudit?.depRes?.findings || []),
     ...(codeAudit?.hygieneRes?.findings || []),
+    ...(codeAudit?.uxRes?.findings || []),
     ...(liveProbe?.edgeRes?.findings || []),
     ...(liveProbe?.trustRes?.findings || []),
     ...(liveProbe?.errorRes?.findings || []),
@@ -99,7 +101,7 @@ export async function attachAiFixPrompts(findings, projectContext = 'Full-stack 
   const actionable = findings.slice(0, 12);
   const remaining = findings.slice(12).map((f) => ({
     ...f,
-    ai_fix_prompt: buildFallbackPrompt(f),
+    ai_fix_prompt: f.ai_fix_prompt || buildFallbackPrompt(f),
   }));
 
   try {
@@ -137,7 +139,7 @@ Each prompt must reference the exact file path or route, specify the exact code/
     // Never fail an audit scan if AI prompt enrichment hits a transient API limit
     return findings.map((f) => ({
       ...f,
-      ai_fix_prompt: buildFallbackPrompt(f),
+      ai_fix_prompt: f.ai_fix_prompt || buildFallbackPrompt(f),
     }));
   }
 }

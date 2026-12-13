@@ -58,10 +58,99 @@ const fixtures = {
       <a href="https://example.com/">External link</a>
     </body></html>
   `,
+  '/tracking-no-consent': `
+    <!doctype html>
+    <html><head><title>Tracking</title>
+      <meta name="description" content="Tracking page">
+      <meta name="viewport" content="width=device-width, initial-scale=1">
+      <meta property="og:title" content="Tracking">
+      <meta property="og:description" content="Tracking page">
+      <script src="https://www.googletagmanager.com/gtag/js?id=G-TEST123"></script>
+    </head><body><p>Analytics enabled</p></body></html>
+  `,
+  '/set-cookie-no-consent': `
+    <!doctype html>
+    <html><head><title>Cookie Page</title>
+      <meta name="description" content="Cookie page">
+      <meta name="viewport" content="width=device-width, initial-scale=1">
+      <meta property="og:title" content="Cookie Page">
+      <meta property="og:description" content="Cookie page">
+    </head><body><p>Welcome</p></body></html>
+  `,
+  '/tracking-with-consent': `
+    <!doctype html>
+    <html><head><title>Consent</title>
+      <meta name="description" content="Consent page">
+      <meta name="viewport" content="width=device-width, initial-scale=1">
+      <meta property="og:title" content="Consent">
+      <meta property="og:description" content="Consent page">
+      <script>gtag('config', 'G-TEST123');</script>
+    </head><body><button>Accept cookies</button></body></html>
+  `,
+  '/brand-no-disclaimer': `
+    <!doctype html>
+    <html><head><title>Brands</title>
+      <meta name="description" content="Brand page">
+      <meta name="viewport" content="width=device-width, initial-scale=1">
+      <meta property="og:title" content="Brands">
+      <meta property="og:description" content="Brand page">
+    </head><body>
+      <img src="/assets/razorpay_logo.png" alt="Razorpay payments">
+      <svg aria-label="Stripe badge"><title>Stripe</title></svg>
+    </body></html>
+  `,
+  '/brand-with-disclaimer': `
+    <!doctype html>
+    <html><head><title>Brands Attributed</title>
+      <meta name="description" content="Brand page">
+      <meta name="viewport" content="width=device-width, initial-scale=1">
+      <meta property="og:title" content="Brands">
+      <meta property="og:description" content="Brand page">
+    </head><body>
+      <img src="/assets/whatsapp_icon.png" alt="WhatsApp chat">
+      <p>All trademarks are property of their respective owners.</p>
+    </body></html>
+  `,
+  '/heavy-images': `
+    <!doctype html>
+    <html><head><title>Images</title>
+      <meta name="description" content="Heavy image test">
+      <meta name="viewport" content="width=device-width, initial-scale=1">
+      <meta property="og:title" content="Images">
+      <meta property="og:description" content="Heavy image test">
+    </head><body>
+      <img src="https://cdn.example.com/external-huge.png" alt="External">
+      <img src="/images/heavy.png" alt="Heavy hero">
+      <img src="/images/heavy.png" alt="Heavy hero duplicate">
+      <img src="/images/small.png" alt="Small icon">
+      <img src="/images/img-3.png" alt="Image 3">
+      <img src="/images/img-4.png" alt="Image 4">
+      <img src="/images/img-5.png" alt="Image 5">
+      <img src="/images/img-6.png" alt="Image 6">
+      <img src="/images/img-7.png" alt="Image 7">
+      <img src="/images/img-8.png" alt="Image 8">
+      <img src="/images/img-9.png" alt="Image 9">
+      <img src="/images/img-10.png" alt="Image 10">
+      <img src="/images/img-11.png" alt="Image 11">
+      <img src="/images/img-12.png" alt="Image 12">
+    </body></html>
+  `,
 };
+
+const imageHeadRequests = [];
 
 const fixtureServer = http.createServer((request, response) => {
   const pathname = new URL(request.url, 'http://127.0.0.1').pathname;
+  if (pathname.startsWith('/images/') && request.method === 'HEAD') {
+    imageHeadRequests.push(pathname);
+    const contentLength = pathname === '/images/heavy.png' ? 600_000 : 4096;
+    response.writeHead(200, {
+      'Content-Type': 'image/png',
+      'Content-Length': String(contentLength),
+    });
+    response.end();
+    return;
+  }
   if (pathname === '/missing-page') {
     response.writeHead(404);
     response.end();
@@ -83,7 +172,11 @@ const fixtureServer = http.createServer((request, response) => {
     return;
   }
 
-  response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+  const headers = { 'Content-Type': 'text/html; charset=utf-8' };
+  if (pathname === '/set-cookie-no-consent') {
+    headers['Set-Cookie'] = 'session=test123; Path=/; HttpOnly';
+  }
+  response.writeHead(200, headers);
   response.end(fixtures[pathname] || '<!doctype html><title>Fixture</title>');
 });
 
@@ -147,4 +240,63 @@ test('auditPageCopy detects visible placeholders and falls back when Gemini fail
   assert.ok(result.findings.some((finding) => /lorem ipsum/i.test(finding.description)));
   assert.ok(result.findings.some((finding) => /coming soon/i.test(finding.description)));
   assert.ok(result.findings.every((finding) => !/TODO/.test(finding.description)));
+});
+
+test('runPolishAudit flags tracking scripts and Set-Cookie headers lacking cookie consent', async () => {
+  const scriptRes = await runPolishAudit(fixtureUrl('/tracking-no-consent'));
+  assert.equal(scriptRes.checks.cookieConsent, false);
+  const scriptFinding = scriptRes.findings.find(
+    (finding) => finding.title === 'Cookie tracking detected without consent banner'
+  );
+  assert.ok(scriptFinding);
+  assert.equal(scriptFinding.severity, 'medium');
+
+  const cookieRes = await runPolishAudit(fixtureUrl('/set-cookie-no-consent'));
+  assert.equal(cookieRes.checks.cookieConsent, false);
+  const cookieFinding = cookieRes.findings.find(
+    (finding) => finding.title === 'Cookie tracking detected without consent banner'
+  );
+  assert.ok(cookieFinding);
+  assert.equal(cookieFinding.severity, 'low');
+
+  const okRes = await runPolishAudit(fixtureUrl('/tracking-with-consent'));
+  assert.equal(okRes.checks.cookieConsent, true);
+  assert.ok(
+    !okRes.findings.some((finding) => finding.title === 'Cookie tracking detected without consent banner')
+  );
+});
+
+test('runPolishAudit flags third-party brand assets lacking trademark attribution', async () => {
+  const missingDisclaimer = await runPolishAudit(fixtureUrl('/brand-no-disclaimer'));
+  assert.equal(missingDisclaimer.checks.brandAttribution, false);
+  const brandFinding = missingDisclaimer.findings.find(
+    (finding) => finding.title === 'Third-party brand assets used without trademark attribution'
+  );
+  assert.ok(brandFinding);
+  assert.equal(brandFinding.severity, 'low');
+
+  const withDisclaimer = await runPolishAudit(fixtureUrl('/brand-with-disclaimer'));
+  assert.equal(withDisclaimer.checks.brandAttribution, true);
+  assert.ok(
+    !withDisclaimer.findings.some(
+      (finding) => finding.title === 'Third-party brand assets used without trademark attribution'
+    )
+  );
+});
+
+test('runPolishAudit checks up to 10 unique same-origin images and flags >500 KB assets', async () => {
+  imageHeadRequests.length = 0;
+  const result = await runPolishAudit(fixtureUrl('/heavy-images'));
+  const heavyFindings = result.findings.filter(
+    (finding) => finding.title === 'Heavy image asset exceeds 500 KB'
+  );
+
+  assert.equal(imageHeadRequests.length, 10);
+  assert.ok(!imageHeadRequests.includes('/images/img-11.png'));
+  assert.equal(heavyFindings.length, 1);
+  assert.equal(heavyFindings[0].module, 'uiPolish');
+  assert.equal(heavyFindings[0].severity, 'medium');
+  assert.match(heavyFindings[0].target_location, /\/images\/heavy\.png$/);
+  assert.equal(result.heavyImages.length, 1);
+  assert.equal(result.heavyImages[0].contentLength, 600_000);
 });

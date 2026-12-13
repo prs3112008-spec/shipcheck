@@ -36,6 +36,13 @@ ShipCheck helps teams assess whether an application is ready to launch. It combi
 - Detects leftover placeholder copy and uses Gemini to suggest clearer, more natural rewrites.
 - Saves polish results and findings alongside the project's latest scan report.
 
+### v5.1.0 - Privacy, attribution, UX resilience, and heavy asset checks
+
+- Flags `Set-Cookie` headers or analytics scripts (`gtag`, `fbq`, `hotjar`, `clarity`, `mixpanel`, `segment`) without a visible cookie consent notice.
+- Flags third-party brand logos and SVG labels missing a trademark or affiliation disclaimer.
+- Scans extracted frontend code for `fetch`/`axios` calls missing `AbortController`, `signal`, or `timeout`, and `useEffect` requests missing loading or empty-state UI.
+- Flags >500 KB (`512,000`-byte) raster images in both repository audits and bounded live `HEAD` probes.
+
 ## Technology
 
 - **Client:** React, Vite, Tailwind CSS

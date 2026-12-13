@@ -1,4 +1,5 @@
 import { fetchPublicHttp } from '../../utils/publicHttp.js';
+import { inspectBrandAttribution, inspectCookieConsent } from './privacyAndAttribution.js';
 
 function isSuccessful(response) {
   return response.statusCode >= 200 && response.statusCode < 300;
@@ -45,6 +46,8 @@ export async function auditTrustAndLegal(liveUrl) {
     hasPrivacyPolicy: false,
     hasTerms: false,
     hasCustom404: false,
+    cookieConsent: false,
+    brandAttribution: false,
   };
 
   let origin;
@@ -91,6 +94,33 @@ export async function auditTrustAndLegal(liveUrl) {
   }
 
   const html = htmlResponse.body;
+  const cookieConsent = inspectCookieConsent(html, htmlResponse.headers);
+  checks.cookieConsent = cookieConsent.passed;
+  if (!cookieConsent.passed) {
+    findings.push({
+      module: 'liveProbe',
+      severity: cookieConsent.hasTrackingScript ? 'medium' : 'low',
+      title: 'Cookie tracking detected without consent banner',
+      description: 'The page sets cookies or loads analytics/tracking scripts without a detectable cookie consent notice.',
+      target_location: liveUrl,
+      remediation_hint: 'Add a visible cookie consent banner and preferences flow before initializing non-essential analytics or tracking.',
+      ai_fix_prompt: `Add a visible cookie-consent experience to ${liveUrl} and gate non-essential analytics/tracking until consent is granted.`,
+    });
+  }
+
+  const brandAttribution = inspectBrandAttribution(html);
+  checks.brandAttribution = brandAttribution.passed;
+  if (!brandAttribution.passed) {
+    findings.push({
+      module: 'liveProbe',
+      severity: 'low',
+      title: 'Third-party brand assets used without trademark attribution',
+      description: 'Third-party brand names appear in image or SVG labels, but the page lacks a trademark or affiliation disclaimer.',
+      target_location: liveUrl,
+      remediation_hint: 'Add an appropriate trademark and affiliation disclaimer to the page footer, or remove brand assets that imply endorsement.',
+      ai_fix_prompt: `Review third-party brand assets on ${liveUrl} and add a suitable trademark/affiliation disclaimer in the footer without implying endorsement.`,
+    });
+  }
 
   // 1. Page <title> & <meta name="description">
   const titleMatch = html.match(/<title[^>]*>([^<]+)<\/title>/i);
