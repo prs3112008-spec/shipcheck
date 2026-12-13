@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { Component, useEffect, useState } from 'react';
 import {
   ShieldCheck,
   Sparkles,
@@ -18,6 +18,43 @@ function getPublicReportSlug() {
   if (typeof window === 'undefined') return null;
   const match = window.location.pathname.match(/^\/report\/([a-z0-9]{10,32})\/?$/i);
   return match ? match[1].toLowerCase() : null;
+}
+
+class AuditWorkspaceErrorBoundary extends Component {
+  state = { hasError: false };
+
+  static getDerivedStateFromError() {
+    return { hasError: true };
+  }
+
+  componentDidCatch(error, errorInfo) {
+    console.error('AuditWorkspace render failed:', error, errorInfo);
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <section
+          role="alert"
+          className="rounded-xl border border-red-800 bg-red-950/50 p-6 text-zinc-100"
+        >
+          <h2 className="text-base font-semibold">The audit workspace could not be displayed.</h2>
+          <p className="mt-2 text-sm text-zinc-300">
+            Your report is safe. Reload the workspace to try again.
+          </p>
+          <button
+            type="button"
+            onClick={() => window.location.reload()}
+            className="mt-4 rounded-lg bg-zinc-800 px-3 py-2 text-sm text-zinc-100 hover:bg-zinc-700"
+          >
+            Reload workspace
+          </button>
+        </section>
+      );
+    }
+
+    return this.props.children;
+  }
 }
 
 export default function App() {
@@ -346,10 +383,9 @@ export default function App() {
       {/* Active V3 Workspace */}
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-6">
         {activeTab === 'audit' ? (
-          <AuditWorkspace
-            key={auditPrefill?.nonce || 'default'}
-            prefillProject={auditPrefill}
-          />
+          <AuditWorkspaceErrorBoundary key={auditPrefill?.nonce || 'default'}>
+            <AuditWorkspace prefillProject={auditPrefill} />
+          </AuditWorkspaceErrorBoundary>
         ) : (
           <BlueprintWorkspace onLaunchAudit={handleLaunchAuditFromBlueprint} />
         )}

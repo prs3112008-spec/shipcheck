@@ -415,12 +415,13 @@ function formatLoadMetric(value, fractionDigits = 0) {
 }
 
 function getSavedPolishAudit(scan) {
-  const uiPolish = scan?.report_json?.uiPolish;
+  const uiPolish = scan?.report_json?.uiPolish ?? null;
   if (!uiPolish) return null;
 
-  const findings = Array.isArray(scan.report_json.findings)
-    ? scan.report_json.findings.filter((finding) => finding?.module === 'uiPolish')
+  const reportFindings = Array.isArray(scan?.report_json?.findings)
+    ? scan.report_json.findings
     : [];
+  const findings = reportFindings.filter((finding) => finding?.module === 'uiPolish');
   return { ...uiPolish, findings };
 }
 
@@ -860,8 +861,12 @@ export default function AuditWorkspace({ prefillProject = null }) {
         method: 'POST',
         body: { targetUrl: selectedProject.live_url },
       });
-      const findings = Array.isArray(data.findings) ? data.findings : [];
-      const uiPolish = { ...data.uiPolish, findings };
+      const responseUiPolish = data?.uiPolish ?? null;
+      if (!responseUiPolish) {
+        throw new Error('The server returned no polish audit result.');
+      }
+      const findings = Array.isArray(data?.findings) ? data.findings : [];
+      const uiPolish = { ...responseUiPolish, findings };
       setPolishAuditResult({ projectId: selectedProject.id, uiPolish });
 
       const latestProjectScan = scans.find((scan) => scan.project_id === selectedProject.id);
@@ -872,7 +877,7 @@ export default function AuditWorkspace({ prefillProject = null }) {
                 ...previous,
                 report_json: {
                   ...(previous.report_json || {}),
-                  uiPolish: data.uiPolish,
+                  uiPolish: data?.uiPolish ?? null,
                   findings: [
                     ...(Array.isArray(previous.report_json?.findings)
                       ? previous.report_json.findings.filter(
@@ -1089,9 +1094,10 @@ export default function AuditWorkspace({ prefillProject = null }) {
 
   const activeScanPolish =
     activeScan?.id === latestProjectScan?.id ? getSavedPolishAudit(activeScan) : null;
-  const polishAudit = polishAuditResult?.projectId === selectedProject?.id
-    ? polishAuditResult.uiPolish
-    : activeScanPolish;
+  const polishAudit =
+    polishAuditResult?.projectId === selectedProject?.id
+      ? polishAuditResult?.uiPolish ?? null
+      : activeScanPolish ?? null;
   const polishMetrics = polishAudit?.metrics || {};
   const polishSummaryCards = polishAudit
     ? [
