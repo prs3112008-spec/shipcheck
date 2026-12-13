@@ -1,6 +1,7 @@
 import http from 'node:http';
 import https from 'node:https';
 import net from 'node:net';
+import { performance } from 'node:perf_hooks';
 import { validatePublicUrl } from '../middleware/ssrfGuard.js';
 
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
@@ -8,6 +9,7 @@ const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 function requestOnce(parsedUrl, resolvedIp, { body, headers, maxBytes, method, timeoutMs }) {
   return new Promise((resolve, reject) => {
     const transport = parsedUrl.protocol === 'https:' ? https : http;
+    const requestStartedAt = performance.now();
     let settled = false;
 
     const finish = (error, result) => {
@@ -43,6 +45,7 @@ function requestOnce(parsedUrl, resolvedIp, { body, headers, maxBytes, method, t
         signal: AbortSignal.timeout(timeoutMs),
       },
       (response) => {
+        const ttfbMs = Math.round(performance.now() - requestStartedAt);
         const chunks = [];
         let bytesRead = 0;
 
@@ -60,6 +63,8 @@ function requestOnce(parsedUrl, resolvedIp, { body, headers, maxBytes, method, t
               headers: response.headers,
               location: response.headers.location,
               body: Buffer.concat(chunks).toString('utf8'),
+              ttfbMs,
+              truncated: true,
             };
             finish(null, result);
             response.destroy();
@@ -72,6 +77,7 @@ function requestOnce(parsedUrl, resolvedIp, { body, headers, maxBytes, method, t
             headers: response.headers,
             location: response.headers.location,
             body: Buffer.concat(chunks).toString('utf8'),
+            ttfbMs,
           });
         });
 

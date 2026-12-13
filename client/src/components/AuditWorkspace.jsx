@@ -40,6 +40,15 @@ const LOAD_TEST_PRESETS = [
   { name: 'Peak Burst', connections: 50, duration: 15 },
 ];
 
+const POLISH_CHECK_LABELS = {
+  title: 'Page title',
+  description: 'Meta description',
+  viewport: 'Viewport',
+  ogTitle: 'Open Graph title',
+  ogDescription: 'Open Graph description',
+  imageAlt: 'Image alt text',
+};
+
 const SEVERITY_STYLES = {
   critical: 'bg-red-950/80 text-red-300 border-red-700',
   high: 'bg-orange-950/80 text-orange-300 border-orange-700',
@@ -405,6 +414,16 @@ function formatLoadMetric(value, fractionDigits = 0) {
   return fractionDigits > 0 ? numeric.toFixed(fractionDigits) : Math.round(numeric).toLocaleString();
 }
 
+function getSavedPolishAudit(scan) {
+  const uiPolish = scan?.report_json?.uiPolish;
+  if (!uiPolish) return null;
+
+  const findings = Array.isArray(scan.report_json.findings)
+    ? scan.report_json.findings.filter((finding) => finding?.module === 'uiPolish')
+    : [];
+  return { ...uiPolish, findings };
+}
+
 export default function AuditWorkspace({ prefillProject = null }) {
   const [projects, setProjects] = useState([]);
   const [selectedProjectId, setSelectedProjectId] = useState('');
@@ -433,6 +452,10 @@ export default function AuditWorkspace({ prefillProject = null }) {
   const [loadTestFindings, setLoadTestFindings] = useState([]);
   const [loadTestError, setLoadTestError] = useState('');
   const [copiedLoadPromptIdx, setCopiedLoadPromptIdx] = useState(null);
+  const [polishAuditRunning, setPolishAuditRunning] = useState(false);
+  const [polishAuditError, setPolishAuditError] = useState('');
+  const [polishAuditResult, setPolishAuditResult] = useState(null);
+  const [copiedPolishItem, setCopiedPolishItem] = useState('');
 
   // Scan execution & reports
   const [scanning, setScanning] = useState(false);
@@ -713,6 +736,7 @@ export default function AuditWorkspace({ prefillProject = null }) {
     setSelectedProjectId(id);
     setVerifyInfo(null);
     setError('');
+    setPolishAuditError('');
     setLoadTestResult(null);
     setLoadTestFindings([]);
     setLoadTestError('');
@@ -760,6 +784,7 @@ export default function AuditWorkspace({ prefillProject = null }) {
       setNewProjRepo('');
       setNewProjUrl('');
       setShowNewProject(false);
+      setPolishAuditError('');
     } catch (err) {
       setError(err.message);
     } finally {
@@ -822,6 +847,59 @@ export default function AuditWorkspace({ prefillProject = null }) {
       setTimeout(() => setCopiedLoadPromptIdx(null), 2000);
     } catch (err) {
       setLoadTestError(err.message || 'Failed to copy the AI fix prompt.');
+    }
+  }
+
+  async function handleRunPolishAudit() {
+    if (!selectedProject?.id || !selectedProject.live_url || polishAuditRunning) return;
+
+    setPolishAuditRunning(true);
+    setPolishAuditError('');
+    try {
+      const data = await apiRequest(`/api/projects/${selectedProject.id}/polish-audit`, {
+        method: 'POST',
+        body: { targetUrl: selectedProject.live_url },
+      });
+      const findings = Array.isArray(data.findings) ? data.findings : [];
+      const uiPolish = { ...data.uiPolish, findings };
+      setPolishAuditResult({ projectId: selectedProject.id, uiPolish });
+
+      const latestProjectScan = scans.find((scan) => scan.project_id === selectedProject.id);
+      if (latestProjectScan && activeScan?.id === latestProjectScan.id) {
+        setActiveScan((previous) =>
+          previous?.id === latestProjectScan.id
+            ? {
+                ...previous,
+                report_json: {
+                  ...(previous.report_json || {}),
+                  uiPolish: data.uiPolish,
+                  findings: [
+                    ...(Array.isArray(previous.report_json?.findings)
+                      ? previous.report_json.findings.filter(
+                          (finding) => finding?.module !== 'uiPolish'
+                        )
+                      : []),
+                    ...findings,
+                  ],
+                },
+              }
+            : previous
+        );
+      }
+    } catch (err) {
+      setPolishAuditError(err.message || 'Polish and copy audit failed.');
+    } finally {
+      setPolishAuditRunning(false);
+    }
+  }
+
+  async function handleCopyPolishText(text, key) {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedPolishItem(key);
+      setTimeout(() => setCopiedPolishItem(''), 2000);
+    } catch (err) {
+      setPolishAuditError(err.message || 'Failed to copy the requested text.');
     }
   }
 
@@ -984,6 +1062,64 @@ export default function AuditWorkspace({ prefillProject = null }) {
   }
 
   const selectedProject = projects.find((p) => p.id === selectedProjectId);
+  const latestProjectScan = scans.find((scan) => scan.project_id === selectedProjectId);
+  useEffect(() => {
+    let active = true;
+    if (!latestProjectScan || activeScan?.id === latestProjectScan.id) return undefined;
+
+    apiRequest(`/api/scans/${latestProjectScan.id}`)
+      .then(({ scan }) => {
+        if (active) {
+          setPolishAuditResult({
+            projectId: selectedProjectId,
+            uiPolish: getSavedPolishAudit(scan),
+          });
+        }
+      })
+      .catch((err) => {
+        if (active) {
+          setPolishAuditError(`Could not load the saved polish audit: ${err.message}`);
+        }
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [selectedProjectId, scans, latestProjectScan, activeScan]);
+
+  const activeScanPolish =
+    activeScan?.id === latestProjectScan?.id ? getSavedPolishAudit(activeScan) : null;
+  const polishAudit = polishAuditResult?.projectId === selectedProject?.id
+    ? polishAuditResult.uiPolish
+    : activeScanPolish;
+  const polishMetrics = polishAudit?.metrics || {};
+  const polishSummaryCards = polishAudit
+    ? [
+        ['TTFB', `${formatLoadMetric(polishMetrics.ttfbMs)} ms`],
+        [
+          'HTML Size',
+          `${formatLoadMetric(Number(polishMetrics.htmlBytes) / 1024, 1)} KB`,
+        ],
+        ['Copy Score', `${formatLoadMetric(polishAudit.copyScore)}/100`],
+        ['Broken Links', formatLoadMetric(polishAudit.brokenLinks?.length)],
+        ...(polishMetrics.performanceScore !== undefined
+          ? [['Mobile PageSpeed', `${formatLoadMetric(polishMetrics.performanceScore)}/100`]]
+          : []),
+        ...(polishMetrics.lcpMs !== undefined
+          ? [['Mobile LCP', `${formatLoadMetric(polishMetrics.lcpMs)} ms`]]
+          : []),
+        ...(polishMetrics.cls !== undefined
+          ? [['Mobile CLS', formatLoadMetric(polishMetrics.cls, 3)]]
+          : []),
+      ]
+    : [];
+  const polishFindings = Array.isArray(polishAudit?.findings) ? polishAudit.findings : [];
+  const polishChecks = polishAudit?.checks || {};
+  const polishAuditDisabledReason = !selectedProject
+    ? 'Select a saved project to run a polish audit.'
+    : !selectedProject.live_url
+      ? 'Add a live deployment URL to this project before running the audit.'
+      : '';
   const loadTestDisabledReason = !selectedProject
     ? 'Select a saved project to run a load test.'
     : !selectedProject.is_verified
@@ -1466,6 +1602,253 @@ export default function AuditWorkspace({ prefillProject = null }) {
                 )}
               </div>
             </div>
+          )}
+        </section>
+
+        {/* UI, Performance & Copy Polish */}
+        <section className="bg-zinc-900 border border-zinc-800 rounded-xl p-5 space-y-4">
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2">
+              <Activity className="w-4 h-4 text-emerald-400" />
+              <h2 className="text-sm font-semibold text-zinc-100">
+                UI, Performance &amp; Copy Polish
+              </h2>
+            </div>
+            {polishAudit?.ranAt && (
+              <span className="text-[10px] text-zinc-500">
+                {new Date(polishAudit.ranAt).toLocaleString()}
+              </span>
+            )}
+          </div>
+
+          <p className="text-xs text-zinc-400">
+            Check launch SEO signals, internal links, mobile performance, and page copy.
+          </p>
+
+          {polishAuditDisabledReason && (
+            <p
+              role="status"
+              className="rounded-lg bg-amber-950/40 border border-amber-800/70 px-3 py-2 text-xs text-amber-200"
+            >
+              <AlertTriangle className="inline w-3.5 h-3.5 mr-1.5 align-[-2px]" />
+              {polishAuditDisabledReason}
+            </p>
+          )}
+
+          {polishAuditError && (
+            <div
+              role="alert"
+              className="rounded-lg bg-red-950/60 border border-red-800 p-3 text-xs text-red-300"
+            >
+              {polishAuditError}
+            </div>
+          )}
+
+          <button
+            type="button"
+            onClick={handleRunPolishAudit}
+            disabled={!selectedProject?.id || !selectedProject.live_url || polishAuditRunning}
+            aria-busy={polishAuditRunning}
+            className="w-full flex items-center justify-center gap-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 disabled:cursor-not-allowed text-zinc-950 font-semibold text-sm py-2.5 px-4 transition cursor-pointer"
+          >
+            {polishAuditRunning ? (
+              <>
+                <Loader2 className="w-4 h-4 animate-spin" />
+                Running Polish &amp; Copy Audit...
+              </>
+            ) : (
+              <>
+                <Play className="w-4 h-4" />
+                Run Polish &amp; Copy Audit
+              </>
+            )}
+          </button>
+
+          {polishAudit ? (
+            <div className="space-y-4 border-t border-zinc-800 pt-4">
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2">
+                {polishSummaryCards.map(([label, value]) => (
+                  <div
+                    key={label}
+                    className="rounded-lg bg-zinc-950 border border-zinc-800 p-2.5"
+                  >
+                    <p className="text-[10px] text-zinc-500">{label}</p>
+                    <p className="mt-1 text-sm font-mono font-semibold text-zinc-100">{value}</p>
+                  </div>
+                ))}
+              </div>
+
+              <div className="space-y-2">
+                <h3 className="text-xs font-semibold text-zinc-200">SEO &amp; Accessibility Checks</h3>
+                <div className="flex flex-wrap gap-2">
+                  {Object.entries(POLISH_CHECK_LABELS).map(([key, label]) => {
+                    const passed = Boolean(polishChecks[key]);
+                    return (
+                      <span
+                        key={key}
+                        className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[10px] font-medium ${
+                          passed
+                            ? 'bg-emerald-950/50 border-emerald-800 text-emerald-300'
+                            : 'bg-amber-950/40 border-amber-800 text-amber-200'
+                        }`}
+                      >
+                        {passed ? (
+                          <CheckCircle2 className="w-3 h-3" />
+                        ) : (
+                          <AlertTriangle className="w-3 h-3" />
+                        )}
+                        {label}
+                      </span>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {polishAudit.brokenLinks?.length > 0 && (
+                <div className="space-y-2">
+                  <h3 className="text-xs font-semibold text-zinc-200">Broken Internal Links</h3>
+                  <div className="space-y-1.5">
+                    {polishAudit.brokenLinks.map((link, index) => (
+                      <p
+                        key={`${link.url}-${index}`}
+                        className="rounded-lg bg-zinc-950 border border-zinc-800 px-3 py-2 text-[11px] text-amber-200 break-all"
+                      >
+                        HTTP {link.statusCode} · {link.url}
+                      </p>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              <div className="space-y-2">
+                <h3 className="text-xs font-semibold text-zinc-200">
+                  Original Copy <span className="text-zinc-500">→</span> Humanized Rewrite
+                </h3>
+                {polishAudit.rewrites?.length ? (
+                  <div className="space-y-2">
+                    {polishAudit.rewrites.map((rewrite, index) => (
+                      <article
+                        key={`${rewrite.original}-${index}`}
+                        className="grid gap-2 md:grid-cols-2 rounded-lg bg-zinc-950 border border-zinc-800 p-3"
+                      >
+                        <div className="min-w-0">
+                          <p className="text-[10px] font-mono uppercase text-zinc-500">
+                            Original Copy
+                          </p>
+                          <p className="mt-1 text-xs text-zinc-300 whitespace-pre-wrap">
+                            {rewrite.original}
+                          </p>
+                        </div>
+                        <div className="min-w-0 rounded-lg bg-emerald-950/20 border border-emerald-900/50 p-2.5">
+                          <div className="flex items-start justify-between gap-2">
+                            <div>
+                              <p className="text-[10px] font-mono uppercase text-emerald-400">
+                                Humanized Rewrite
+                              </p>
+                              <p className="mt-1 text-xs text-zinc-100 whitespace-pre-wrap">
+                                {rewrite.suggested}
+                              </p>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleCopyPolishText(rewrite.suggested, `rewrite-${index}`)
+                              }
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded bg-zinc-800 hover:bg-zinc-700 text-[10px] font-medium text-zinc-200 cursor-pointer shrink-0"
+                            >
+                              {copiedPolishItem === `rewrite-${index}` ? (
+                                <>
+                                  <Check className="w-3 h-3 text-emerald-400" />
+                                  Copied
+                                </>
+                              ) : (
+                                <>
+                                  <Copy className="w-3 h-3" />
+                                  Copy
+                                </>
+                              )}
+                            </button>
+                          </div>
+                        </div>
+                        <p className="text-[11px] text-zinc-500 md:col-span-2">{rewrite.reason}</p>
+                      </article>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="rounded-lg bg-zinc-950 border border-zinc-800 p-3 text-xs text-zinc-400">
+                    No copy rewrites were suggested.
+                  </p>
+                )}
+              </div>
+
+              <div className="space-y-2.5">
+                <h3 className="text-xs font-semibold text-zinc-200">Polish Findings</h3>
+                {polishFindings.length === 0 ? (
+                  <p className="rounded-lg bg-zinc-950 border border-zinc-800 p-3 text-xs text-zinc-400">
+                    No UI polish or copy findings detected.
+                  </p>
+                ) : (
+                  polishFindings.map((finding, index) => (
+                    <article
+                      key={`${finding.title}-${finding.target_location}-${index}`}
+                      className="rounded-lg bg-zinc-950 border border-zinc-800 p-3 space-y-2"
+                    >
+                      <div className="flex items-center gap-2">
+                        <span
+                          className={`text-[10px] font-mono uppercase px-2 py-0.5 rounded border ${
+                            SEVERITY_STYLES[finding.severity] || SEVERITY_STYLES.info
+                          }`}
+                        >
+                          {finding.severity}
+                        </span>
+                        <h4 className="text-xs font-semibold text-zinc-100">{finding.title}</h4>
+                      </div>
+                      <p className="text-xs text-zinc-300">{finding.description}</p>
+                      {finding.remediation_hint && (
+                        <p className="text-xs text-emerald-400/90">
+                          <strong>Fix:</strong> {finding.remediation_hint}
+                        </p>
+                      )}
+                      {finding.ai_fix_prompt && (
+                        <div className="rounded-lg bg-zinc-900 border border-zinc-800 p-2.5 space-y-2">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[10px] font-mono text-zinc-400">
+                              AI Editor Fix Prompt
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleCopyPolishText(finding.ai_fix_prompt, `prompt-${index}`)
+                              }
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded bg-zinc-800 hover:bg-zinc-700 text-[10px] font-medium text-zinc-200 cursor-pointer"
+                            >
+                              {copiedPolishItem === `prompt-${index}` ? (
+                                <>
+                                  <Check className="w-3 h-3 text-emerald-400" />
+                                  Copied
+                                </>
+                              ) : (
+                                <>
+                                  <Copy className="w-3 h-3" />
+                                  Copy Prompt
+                                </>
+                              )}
+                            </button>
+                          </div>
+                          <p className="text-[11px] font-mono text-zinc-300 whitespace-pre-wrap">
+                            {finding.ai_fix_prompt}
+                          </p>
+                        </div>
+                      )}
+                    </article>
+                  ))
+                )}
+              </div>
+            </div>
+          ) : (
+            <p className="rounded-lg bg-zinc-950 border border-zinc-800 p-3 text-xs text-zinc-500">
+              Run the audit to review this project’s saved launch polish results.
+            </p>
           )}
         </section>
 

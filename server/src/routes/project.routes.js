@@ -2,13 +2,15 @@ import { Router } from 'express';
 import { z } from 'zod';
 import pool from '../config/db.js';
 import { authenticate } from '../middleware/auth.js';
-import { ssrfGuard } from '../middleware/ssrfGuard.js';
+import { ssrfGuard, validatePublicUrl } from '../middleware/ssrfGuard.js';
 import {
   acquireLoadLock,
   releaseLoadLock,
   validateLoadTarget,
 } from '../modules/load/loadGuard.js';
 import { runLoadTest } from '../modules/load/loadRunner.js';
+import { auditPageCopy } from '../modules/polish/copyAuditor.js';
+import { runPolishAudit } from '../modules/polish/polishAuditor.js';
 import {
   maskWebhookUrl,
   sendReleaseGateWebhook,
@@ -263,6 +265,102 @@ router.post('/:id/load-test', async (req, res, next) => {
     return next(err);
   } finally {
     if (loadLockAcquired) releaseLoadLock();
+  }
+});
+
+// POST /api/projects/:id/polish-audit
+router.post('/:id/polish-audit', async (req, res, next) => {
+  const idCheck = uuidParamSchema.safeParse(req.params.id);
+  if (!idCheck.success) {
+    return res.status(400).json({ error: 'Invalid project ID' });
+  }
+
+  try {
+    const projectResult = await pool.query(
+      `SELECT id, live_url
+       FROM projects
+       WHERE id = $1 AND user_id = $2`,
+      [idCheck.data, req.user.id]
+    );
+    const project = projectResult.rows[0];
+    if (!project) {
+      return res.status(404).json({ error: 'Project not found' });
+    }
+
+    const targetUrl = req.body?.targetUrl || project.live_url;
+    if (!targetUrl) {
+      return res.status(400).json({ error: 'Add a live deployment URL before running a polish audit.' });
+    }
+
+    let validatedTarget;
+    try {
+      validatedTarget = await validatePublicUrl(targetUrl);
+    } catch (error) {
+      return res.status(400).json({ error: error.message });
+    }
+
+    const polishResult = await runPolishAudit(validatedTarget.url);
+    const copyResult = await auditPageCopy({
+      url: polishResult.url || validatedTarget.url,
+      html: polishResult.html,
+    });
+    const findings = [...polishResult.findings, ...copyResult.findings];
+    const uiPolish = {
+      metrics: {
+        ttfbMs: polishResult.ttfbMs,
+        htmlBytes: polishResult.htmlBytes,
+        ...(polishResult.performanceScore !== undefined
+          ? { performanceScore: polishResult.performanceScore }
+          : {}),
+        ...(polishResult.lcpMs !== undefined ? { lcpMs: polishResult.lcpMs } : {}),
+        ...(polishResult.cls !== undefined ? { cls: polishResult.cls } : {}),
+      },
+      checks: polishResult.checks,
+      brokenLinks: polishResult.brokenLinks,
+      copyScore: copyResult.copyScore,
+      rewrites: copyResult.rewrites,
+      ranAt: new Date().toISOString(),
+    };
+
+    const tableCheck = await pool.query(`SELECT to_regclass('scan_runs') AS table_name`);
+    if (tableCheck.rows[0]?.table_name) {
+      const latestScanResult = await pool.query(
+        `SELECT id, report_json
+         FROM scan_runs
+         WHERE user_id = $1 AND project_id = $2
+         ORDER BY created_at DESC
+         LIMIT 1`,
+        [req.user.id, project.id]
+      );
+      const latestScan = latestScanResult.rows[0];
+
+      if (latestScan) {
+        const report =
+          latestScan.report_json && typeof latestScan.report_json === 'object'
+            ? latestScan.report_json
+            : {};
+        const previousFindings = Array.isArray(report.findings) ? report.findings : [];
+        const mergedReport = {
+          ...report,
+          uiPolish,
+          findings: [
+            ...previousFindings.filter((finding) => finding?.module !== 'uiPolish'),
+            ...findings,
+          ],
+        };
+
+        await pool.query(
+          `UPDATE scan_runs
+           SET report_json = $1::jsonb
+           WHERE id = $2 AND user_id = $3`,
+          [JSON.stringify(mergedReport), latestScan.id, req.user.id]
+        );
+      }
+    }
+
+    return res.status(200).json({ ok: true, uiPolish, findings });
+  } catch (err) {
+    return next(err);
   }
 });
 
