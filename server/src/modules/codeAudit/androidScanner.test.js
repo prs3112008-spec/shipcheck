@@ -114,12 +114,12 @@ describe('androidScanner', () => {
     assert.ok(titles.some((t) => t.includes('Google / Firebase API Key')));
     assert.ok(titles.some((t) => t.includes('cleartext http:// endpoint')));
     assert.ok(titles.some((t) => t.includes('WebView')));
-    assert.ok(titles.some((t) => t.includes('Weak cryptographic')));
+    assert.ok(titles.some((t) => t.includes('legacy crypto/TLS algorithm')));
     assert.ok(titles.some((t) => t.includes('Android Debug certificate')));
     assert.ok(res.findings.every((f) => f.module === 'androidAudit' && f.cweId && f.owaspCategory));
   });
 
-  it('ignores XMP/XML namespace http:// URIs and reports legacy SDK crypto/TLS constants in DEX as INFO', async () => {
+  it('ignores XMP/XML namespace http:// URIs and reports legacy SDK cipher/TLS strings in DEX as INFO', async () => {
     const zip = new AdmZip();
     zip.addFile(
       'AndroidManifest.xml',
@@ -134,7 +134,7 @@ describe('androidScanner', () => {
     zip.addFile(
       'classes2.dex',
       Buffer.from(
-        'okhttp3/internal/cache\0com/android/volley\0ALLOW_ALL_HOSTNAME_VERIFIER\0DESede\0MD5\0SHA-1\0androidx/camera/core\0'
+        'okhttp3/internal/cache\0com/android/volley\0AES/ECB/PKCS5Padding\0ALLOW_ALL_HOSTNAME_VERIFIER\0DESede\0MD5\0SHA-1\0androidx/camera/core\0'
       )
     );
 
@@ -150,12 +150,12 @@ describe('androidScanner', () => {
     assert.equal(dexLegacyFindings[0].severity, 'info');
     assert.match(
       dexLegacyFindings[0].title,
-      /Third-party SDK or bytecode reference to legacy crypto\/TLS constant/
+      /Third-party SDK or bytecode reference to legacy crypto\/TLS algorithm/
     );
     assert.equal(res.score, 100);
   });
 
-  it('flags ALLOW_ALL_HOSTNAME_VERIFIER in app Java/Kotlin source code as HIGH', async () => {
+  it('flags AES/ECB and ALLOW_ALL_HOSTNAME_VERIFIER in app Java/Kotlin source code as HIGH', async () => {
     const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'shipcheck-android-src-tls-'));
     try {
       await fs.mkdir(path.join(tmpDir, 'app/src/main/java/com/vote/app'), { recursive: true });
@@ -171,11 +171,19 @@ describe('androidScanner', () => {
           public Object verifier() { return SSLSocketFactory.ALLOW_ALL_HOSTNAME_VERIFIER; }
         }`
       );
+      await fs.writeFile(
+        path.join(tmpDir, 'app/src/main/java/com/vote/app/WeakCipher.kt'),
+        `package com.vote.app
+        import javax.crypto.Cipher
+        class WeakCipher {
+          fun encrypt(): Cipher = Cipher.getInstance("AES/ECB/PKCS5Padding")
+        }`
+      );
 
       const res = await scanAndroidProject(tmpDir);
-      const tlsFindings = res.findings.filter((f) => f.cweId === 'CWE-327');
-      assert.equal(tlsFindings.length, 1);
-      assert.equal(tlsFindings[0].severity, 'high');
+      const cryptoFindings = res.findings.filter((f) => f.cweId === 'CWE-327');
+      assert.equal(cryptoFindings.length, 2);
+      assert.ok(cryptoFindings.every((f) => f.severity === 'high'));
     } finally {
       await fs.rm(tmpDir, { recursive: true, force: true });
     }

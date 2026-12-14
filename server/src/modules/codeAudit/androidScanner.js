@@ -567,34 +567,20 @@ function scanDexSignals(dexText, targetLocation, findings, seenKeys) {
     });
   }
 
-  // Explicit AES/ECB block cipher mode in bytecode remains HIGH risk
-  if (/AES\/ECB/i.test(dexText)) {
-    addFinding(findings, seenKeys, {
-      severity: 'high',
-      title: 'Weak cryptographic algorithm (AES/ECB) in bytecode',
-      description: `Compiled DEX (${targetLocation}) explicitly uses AES/ECB block cipher mode, which leaks data patterns without an initialization vector.`,
-      target_location: targetLocation,
-      remediation_hint: 'Use AES/GCM/NoPadding with a unique random IV per encryption.',
-      ai_fix_prompt: `Replace AES/ECB usages (compiled into ${targetLocation}) with AES/GCM/NoPadding.`,
-      cweId: 'CWE-327',
-      cweName: 'Use of a Broken or Risky Cryptographic Algorithm',
-      owaspCategory: 'OWASP A02:2021',
-    });
-  }
-
-  // Legacy SDK/framework string constants in DEX often come from bundled Gradle SDKs (Volley, OkHttp, AndroidX)
+  // Bundled SDKs (AndroidX, Google Tink, CameraX, ML Kit, Volley, OkHttp) register JCA cipher/TLS strings in DEX
   if (
+    /AES\/ECB/i.test(dexText) ||
     /\b(?:MD5|SHA-?1|DESede|RC4|ARCFOUR|ALLOW_ALL_HOSTNAME_VERIFIER|AllowAllHostnameVerifier)\b/i.test(
       dexText
     )
   ) {
     addFinding(findings, seenKeys, {
       severity: 'info',
-      title: 'Third-party SDK or bytecode reference to legacy crypto/TLS constant',
-      description: `Compiled DEX (${targetLocation}) contains legacy crypto/TLS string references (e.g., MD5, SHA-1, DESede, RC4, or ALLOW_ALL_HOSTNAME_VERIFIER), commonly bundled in third-party SDKs like Volley, OkHttp, or AndroidX.`,
+      title: 'Third-party SDK or bytecode reference to legacy crypto/TLS algorithm',
+      description: `Compiled DEX (${targetLocation}) contains legacy crypto/TLS string references (e.g., AES/ECB, DESede, RC4, MD5, SHA-1, or ALLOW_ALL_HOSTNAME_VERIFIER), commonly registered by bundled AndroidX, Tink, CameraX, Volley, or OkHttp SDKs.`,
       target_location: targetLocation,
-      remediation_hint: 'Verify these constants belong to non-security SDK compatibility code rather than active app encryption or TLS verification.',
-      ai_fix_prompt: `Audit legacy crypto/TLS string references compiled into ${targetLocation}; ensure your app code uses SHA-256+, AES-GCM, and strict HostnameVerifier.`,
+      remediation_hint: 'Verify these strings belong to third-party SDK JCA registries or non-security cache keys rather than active app encryption.',
+      ai_fix_prompt: `Audit legacy crypto/TLS string references compiled into ${targetLocation}; ensure your app code uses AES/GCM/NoPadding, SHA-256+, and strict HostnameVerifier.`,
       cweId: 'CWE-327',
       cweName: 'Use of a Broken or Risky Cryptographic Algorithm',
       owaspCategory: 'OWASP A02:2021',
