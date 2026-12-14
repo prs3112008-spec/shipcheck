@@ -1313,15 +1313,33 @@ export default function AuditWorkspace({ prefillProject = null }) {
   const fixedFindings = diff?.fixed_findings || diff?.resolved_findings || [];
   const newFindings = diff?.new_findings || [];
   const newFindingKeys = new Set(newFindings.map(findingKey));
-  const findings = (Array.isArray(report.findings) ? report.findings : []).map(
-    (finding, index) => ({
-      ...finding,
-      checklistIndex: index,
-      status:
-        finding.status ||
-        (hasPreviousDiff && !newFindingKeys.has(findingKey(finding)) ? 'UNCHANGED' : 'NEW'),
+  const rawFindings = Array.isArray(report.findings) ? report.findings : [];
+  const findings = rawFindings
+    .map((finding, index) => {
+      const rawSeverity = String(finding?.severity || '').toLowerCase();
+      const severity = ['critical', 'high', 'medium', 'low', 'info'].includes(rawSeverity)
+        ? rawSeverity
+        : 'info';
+      return {
+        ...finding,
+        severity,
+        checklistIndex: index,
+        status:
+          finding.status ||
+          (hasPreviousDiff && !newFindingKeys.has(findingKey(finding)) ? 'UNCHANGED' : 'NEW'),
+      };
     })
+    .filter(
+      (finding) => !['resolved', 'fixed', 'dismissed'].includes(String(finding.status).toLowerCase())
+    );
+  const activeSeverityCounts = findings.reduce(
+    (acc, finding) => {
+      acc[finding.severity] = (acc[finding.severity] || 0) + 1;
+      return acc;
+    },
+    { critical: 0, high: 0, medium: 0, low: 0, info: 0 }
   );
+  const criticalHighCount = activeSeverityCounts.critical + activeSeverityCounts.high;
   const unchangedCount =
     diff?.summary?.unchanged_count ??
     diff?.unchanged_findings?.length ??
@@ -1351,17 +1369,13 @@ export default function AuditWorkspace({ prefillProject = null }) {
     },
   }[activeScan?.verdict || 'needs_fixes'];
 
-  const apiBaseUrl = (import.meta.env.VITE_API_URL || 'http://localhost:5000').replace(
-    /\/+$/,
-    ''
-  );
   const publicReportUrl =
     activeScan?.is_public && activeScan?.public_slug && typeof window !== 'undefined'
       ? `${window.location.origin}/report/${activeScan.public_slug}`
       : '';
   const publicBadgeUrl =
-    activeScan?.is_public && activeScan?.public_slug
-      ? `${apiBaseUrl}/api/public/badge/${activeScan.public_slug}.svg`
+    activeScan?.is_public && activeScan?.public_slug && typeof window !== 'undefined'
+      ? `${window.location.origin}/api/badge/${activeScan.public_slug}.svg`
       : '';
   const readmeBadgeMarkdown =
     publicReportUrl && publicBadgeUrl
@@ -2709,12 +2723,10 @@ export default function AuditWorkspace({ prefillProject = null }) {
                   <p className="text-[11px] text-zinc-400">Critical / High</p>
                   <p
                     className={`text-lg font-mono tabular-nums font-bold ${
-                      (report.counts?.critical || 0) + (report.counts?.high || 0) > 0
-                        ? 'text-red-400'
-                        : 'text-emerald-400'
+                      criticalHighCount > 0 ? 'text-red-400' : 'text-emerald-400'
                     }`}
                   >
-                    {(report.counts?.critical || 0) + (report.counts?.high || 0)}
+                    {criticalHighCount}
                   </p>
                 </div>
                 <div className="bg-zinc-950 rounded-lg p-3 border border-zinc-800/80">
@@ -2955,7 +2967,8 @@ export default function AuditWorkspace({ prefillProject = null }) {
                       : 'bg-zinc-900 text-zinc-400 border-zinc-800 hover:text-zinc-200'
                   }`}
                 >
-                  {sev} {sev === 'all' ? `(${findings.length})` : `(${report.counts?.[sev] || 0})`}
+                  {sev}{' '}
+                  {sev === 'all' ? `(${findings.length})` : `(${activeSeverityCounts[sev] || 0})`}
                 </button>
               ))}
             </div>

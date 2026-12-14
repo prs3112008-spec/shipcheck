@@ -410,8 +410,8 @@ export default function App() {
           <div className="max-w-md w-full space-y-6">
           {/* Brand Header */}
           <div className="text-center space-y-2.5">
-            <div className="inline-flex items-center justify-center w-12 h-12 rounded-2xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 mx-auto">
-              <ShieldCheck className="w-6 h-6" />
+            <div className="inline-flex items-center justify-center w-12 h-12 rounded-2xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 mx-auto">
+              <Terminal className="w-6 h-6" />
             </div>
             <h1 className="text-2xl font-bold tracking-tight text-zinc-100">ShipCheck</h1>
             <p className="text-xs text-zinc-400 max-w-sm mx-auto">
@@ -829,7 +829,7 @@ export default function App() {
                   View Live Sample Report (Local Dukaan Finder)
                 </button>
                 <p className="text-[11px] text-zinc-500">
-                  Explore a real 92/100 pre-launch audit without creating an account
+                  Explore a real pre-launch audit without creating an account
                 </p>
               </div>
             </>

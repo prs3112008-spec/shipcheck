@@ -85,8 +85,36 @@ export function calculateReadinessScore({ codeAudit, liveProbe }) {
   };
 }
 
-function buildFallbackPrompt(finding) {
-  return `Fix this ${finding.severity.toUpperCase()} issue in ${finding.target_location}: "${finding.title}". ${finding.description} Recommended fix: ${finding.remediation_hint}. Preserve existing functionality and verify no secrets or stack traces are exposed.`;
+function stripTrailingPeriods(text) {
+  return String(text || '').trim().replace(/\.+$/, '');
+}
+
+export function buildFallbackPrompt(finding) {
+  const severity = String(finding?.severity || 'info').toUpperCase();
+  const targetLocation = finding?.target_location || 'application code';
+  const title = stripTrailingPeriods(finding?.title || 'Security or readiness issue');
+  const description = stripTrailingPeriods(finding?.description);
+  const remediation = stripTrailingPeriods(finding?.remediation_hint);
+
+  const descLower = description.toLowerCase();
+  const remLower = remediation.toLowerCase();
+  const remediationCoversDescription =
+    !description ||
+    (Boolean(remediation) &&
+      (remLower === descLower ||
+        (remLower.length >= 20 && descLower.includes(remLower)) ||
+        (descLower.length >= 20 && remLower.includes(descLower))));
+
+  const parts = [`Fix this ${severity} issue in ${targetLocation}: "${title}".`];
+  if (!remediationCoversDescription) {
+    parts.push(`${description}.`);
+  }
+  if (remediation) {
+    parts.push(`Recommended fix: ${remediation}.`);
+  }
+  parts.push('Preserve existing functionality and verify no secrets or stack traces are exposed.');
+
+  return parts.join(' ');
 }
 
 /**
