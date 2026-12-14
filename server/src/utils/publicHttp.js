@@ -92,6 +92,22 @@ function requestOnce(parsedUrl, resolvedIp, { body, headers, maxBytes, method, t
   });
 }
 
+export async function resolveSafeRedirectUrl(
+  locationHeader,
+  currentUrl,
+  validator = validatePublicUrl
+) {
+  let nextUrl;
+  try {
+    nextUrl = new URL(String(locationHeader || '').trim(), currentUrl);
+  } catch {
+    throw new Error('Invalid redirect location header');
+  }
+
+  await validator(nextUrl.toString());
+  return nextUrl;
+}
+
 /**
  * Fetches a public HTTP(S) URL with validated, pinned IPv4 connections and safe redirects.
  */
@@ -103,7 +119,7 @@ export async function fetchPublicHttp(
     maxBytes = 250 * 1024,
     method = 'GET',
     timeoutMs = 8000,
-    maxRedirects = 3,
+    maxRedirects = 5,
   } = {}
 ) {
   let currentUrl;
@@ -147,7 +163,7 @@ export async function fetchPublicHttp(
       currentBody = undefined;
     }
 
-    currentUrl = new URL(response.location, currentUrl);
+    currentUrl = await resolveSafeRedirectUrl(response.location, currentUrl);
   }
 
   throw new Error('Could not fetch the public URL');

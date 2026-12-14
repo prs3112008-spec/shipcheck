@@ -7,8 +7,14 @@ import AdmZip from 'adm-zip';
 const execFileAsync = promisify(execFile);
 
 const GITHUB_URL_REGEX = /^https:\/\/github\.com\/([a-zA-Z0-9_.-]+)\/([a-zA-Z0-9_.-]+?)(\.git)?\/?$/;
-const MAX_ZIP_ENTRIES = 1500;
-const MAX_UNCOMPRESSED_BYTES = 50 * 1024 * 1024; // 50 MB zip-bomb ceiling
+export const MAX_ZIP_ENTRIES = 500;
+export const MAX_UNCOMPRESSED_BYTES = 50 * 1024 * 1024; // 50 MB zip-bomb ceiling
+
+function createZipValidationError(message) {
+  const err = new Error(message);
+  err.statusCode = 400;
+  return err;
+}
 
 /**
  * Shallow-clones a public GitHub repository into targetDir with symlinks and submodules disabled.
@@ -67,11 +73,26 @@ export async function extractZipSafely(zipBuffer, targetDir) {
   const entries = zip.getEntries();
 
   if (entries.length === 0) {
-    throw new Error('Uploaded ZIP archive is empty');
+    throw createZipValidationError('Uploaded ZIP archive is empty');
   }
 
   if (entries.length > MAX_ZIP_ENTRIES) {
-    throw new Error(`ZIP archive exceeds maximum allowed file count (${MAX_ZIP_ENTRIES})`);
+    throw createZipValidationError(
+      `ZIP archive exceeds maximum allowed entry count (${MAX_ZIP_ENTRIES})`
+    );
+  }
+
+  // Pre-validate total declared uncompressed bytes before extracting any entry to disk
+  let preflightUncompressed = 0;
+  for (const entry of entries) {
+    const declaredSize = entry?.header?.size ?? 0;
+    if (!Number.isSafeInteger(declaredSize) || declaredSize < 0) {
+      throw createZipValidationError('Invalid ZIP entry size detected');
+    }
+    preflightUncompressed += declaredSize;
+    if (preflightUncompressed > MAX_UNCOMPRESSED_BYTES) {
+      throw createZipValidationError('ZIP archive exceeds 50 MB uncompressed safety limit');
+    }
   }
 
   const resolvedRoot = path.resolve(targetDir);
@@ -99,7 +120,7 @@ export async function extractZipSafely(zipBuffer, targetDir) {
 
     // Block Zip-Slip path traversal (e.g., ../../evil.js)
     if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) {
-      throw new Error(`Blocked unsafe ZIP entry path: ${entry.entryName}`);
+      throw createZipValidationError(`Blocked unsafe ZIP entry path: ${entry.entryName}`);
     }
 
     const declaredSize = entry.header.size;
@@ -108,14 +129,14 @@ export async function extractZipSafely(zipBuffer, targetDir) {
       declaredSize < 0 ||
       totalUncompressed + declaredSize > MAX_UNCOMPRESSED_BYTES
     ) {
-      throw new Error('ZIP archive exceeds 50 MB uncompressed safety limit');
+      throw createZipValidationError('ZIP archive exceeds 50 MB uncompressed safety limit');
     }
 
     const data = entry.getData();
     totalUncompressed += data.length;
 
     if (totalUncompressed > MAX_UNCOMPRESSED_BYTES) {
-      throw new Error('ZIP archive exceeds 50 MB uncompressed safety limit');
+      throw createZipValidationError('ZIP archive exceeds 50 MB uncompressed safety limit');
     }
 
     await fs.mkdir(path.dirname(destinationPath), { recursive: true });
@@ -124,7 +145,7 @@ export async function extractZipSafely(zipBuffer, targetDir) {
   }
 
   if (extractedFiles === 0) {
-    throw new Error('No scannable source files found inside ZIP archive');
+    throw createZipValidationError('No scannable source files found inside ZIP archive');
   }
 
   // If ZIP wraps everything in one top-level folder (like GitHub "Download ZIP"), unwrap it

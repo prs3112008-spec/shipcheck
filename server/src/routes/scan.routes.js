@@ -261,9 +261,17 @@ router.post('/run', scanLimiter, handleProjectZipUpload, async (req, res, next) 
     if (hasZip || repoUrl) {
       const workspaceDir = await createTempWorkspace();
       try {
-        const fetched = hasZip
-          ? await extractZipSafely(req.file.buffer, workspaceDir)
-          : await clonePublicRepo(repoUrl, workspaceDir);
+        let fetched;
+        try {
+          fetched = hasZip
+            ? await extractZipSafely(req.file.buffer, workspaceDir)
+            : await clonePublicRepo(repoUrl, workspaceDir);
+        } catch (fetchErr) {
+          if (fetchErr?.statusCode === 400 || hasZip) {
+            return res.status(400).json({ error: fetchErr.message });
+          }
+          throw fetchErr;
+        }
 
         const [secretRes, depRes, hygieneRes, uxRes] = await Promise.all([
           scanSecrets(fetched.projectRoot),

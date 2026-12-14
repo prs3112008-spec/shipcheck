@@ -14,6 +14,7 @@ import {
   Minus,
 } from 'lucide-react';
 import { apiRequest } from '../lib/api';
+import { mapFindingStandards } from '../lib/standardsMapper';
 
 const SEVERITY_STYLES = {
   critical: 'bg-red-950/80 text-red-300 border-red-700',
@@ -296,7 +297,9 @@ export default function PublicReportView({ slug }) {
               </div>
             ) : (
               <div className="space-y-3">
-                {filteredFindings.map((item, idx) => (
+                {filteredFindings.map((item, idx) => {
+                  const standards = mapFindingStandards(item);
+                  return (
                   <div
                     key={`${item.title}-${idx}`}
                     className="bg-zinc-900 border border-zinc-800 rounded-xl p-4 space-y-2"
@@ -315,6 +318,15 @@ export default function PublicReportView({ slug }) {
                             {item.module}
                           </span>
                         )}
+                        <span
+                          title={standards.cweName}
+                          className="text-[10px] font-mono px-2 py-0.5 rounded border bg-zinc-950 text-zinc-300 border-zinc-700"
+                        >
+                          {standards.cweId}
+                        </span>
+                        <span className="text-[10px] font-mono px-2 py-0.5 rounded border bg-zinc-950 text-emerald-300/90 border-emerald-500/30">
+                          {standards.owaspCategory}
+                        </span>
                         <h2 className="text-sm font-semibold text-zinc-100">{item.title}</h2>
                       </div>
                       {item.target_location && (
@@ -329,7 +341,8 @@ export default function PublicReportView({ slug }) {
                       <strong>Recommended Fix:</strong> {item.remediation_hint}
                     </p>
                   </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </div>

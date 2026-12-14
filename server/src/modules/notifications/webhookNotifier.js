@@ -2,6 +2,23 @@ import dns from 'node:dns/promises';
 import net from 'node:net';
 
 const WEBHOOK_TIMEOUT_MS = 5000;
+const ALLOWED_WEBHOOK_HOSTS = new Set([
+  'discord.com',
+  'discordapp.com',
+  'ptb.discord.com',
+  'canary.discord.com',
+  'hooks.slack.com',
+  'hooks.zapier.com',
+  'hook.eu1.make.com',
+  'hook.eu2.make.com',
+  'hook.us1.make.com',
+  'hook.us2.make.com',
+]);
+
+export function isAllowedWebhookHost(hostname) {
+  const host = String(hostname || '').trim().toLowerCase().replace(/\.$/, '');
+  return ALLOWED_WEBHOOK_HOSTS.has(host);
+}
 
 function parseIPv6Words(ip) {
   let address = ip;
@@ -102,10 +119,9 @@ function isPrivateOrReservedIp(ip) {
 }
 
 /**
- * Validates that a webhook URL is a safe external HTTPS destination
- * (Discord, Slack, or external HTTPS endpoint) with no private/loopback DNS resolution.
+ * Synchronously validates webhook URL syntax, HTTPS requirement, and domain allowlist.
  */
-export async function validateWebhookUrl(rawUrl) {
+export function validateWebhookUrlFormat(rawUrl) {
   const trimmed = String(rawUrl || '').trim();
   if (!trimmed) {
     return { valid: false, error: 'Webhook URL is required.' };
@@ -128,7 +144,7 @@ export async function validateWebhookUrl(rawUrl) {
     return { valid: false, error: 'Webhook URL must not contain embedded credentials.' };
   }
 
-  const host = parsed.hostname.toLowerCase();
+  const host = parsed.hostname.toLowerCase().replace(/\.$/, '');
   if (
     !host ||
     host === 'localhost' ||
@@ -140,6 +156,28 @@ export async function validateWebhookUrl(rawUrl) {
     return { valid: false, error: 'Webhook host must be a public domain name.' };
   }
 
+  if (!isAllowedWebhookHost(host)) {
+    return {
+      valid: false,
+      error:
+        'Webhook host must be an official HTTPS Discord, Slack, Zapier, or Make webhook domain.',
+    };
+  }
+
+  return { valid: true, url: parsed.toString(), host };
+}
+
+/**
+ * Validates that a webhook URL is a safe official HTTPS destination
+ * with no private/loopback DNS resolution.
+ */
+export async function validateWebhookUrl(rawUrl) {
+  const formatCheck = validateWebhookUrlFormat(rawUrl);
+  if (!formatCheck.valid) {
+    return formatCheck;
+  }
+
+  const host = formatCheck.host;
   try {
     const records = await dns.lookup(host, { all: true, verbatim: true });
     if (!Array.isArray(records) || records.length === 0) {
@@ -154,7 +192,7 @@ export async function validateWebhookUrl(rawUrl) {
     return { valid: false, error: 'DNS lookup failed for webhook hostname.' };
   }
 
-  return { valid: true, url: parsed.toString() };
+  return { valid: true, url: formatCheck.url };
 }
 
 export function maskWebhookUrl(rawUrl) {

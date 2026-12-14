@@ -36,9 +36,12 @@ import {
   EyeOff,
   X,
   FileArchive,
+  ChevronDown,
 } from 'lucide-react';
 import { apiRequest } from '../lib/api';
 import { buildMasterFixPlan } from '../lib/masterFixPlan';
+import { mapFindingStandards } from '../lib/standardsMapper';
+import { buildReportJsonExport, buildSarifReport } from '../lib/reportExporters';
 import { LoadLatencyChart, HistoryScoreChart } from './AuditCharts';
 
 const LOAD_TEST_PRESETS = [
@@ -512,12 +515,25 @@ export default function AuditWorkspace({ prefillProject = null, initialSubTab = 
   const [severityFilter, setSeverityFilter] = useState('all');
   const [copiedIdx, setCopiedIdx] = useState(null);
   const [copiedMasterPrompt, setCopiedMasterPrompt] = useState(false);
+  const [showExportMenu, setShowExportMenu] = useState(false);
+  const exportMenuRef = useRef(null);
   const [promptCopyError, setPromptCopyError] = useState('');
   const [sharingScan, setSharingScan] = useState(false);
   const sharingLockRef = useRef(false);
   const [copiedShareType, setCopiedShareType] = useState('');
   const [shareError, setShareError] = useState('');
   const [error, setError] = useState('');
+
+  useEffect(() => {
+    if (!showExportMenu) return undefined;
+    function handleOutsideExportClick(event) {
+      if (exportMenuRef.current && !exportMenuRef.current.contains(event.target)) {
+        setShowExportMenu(false);
+      }
+    }
+    document.addEventListener('mousedown', handleOutsideExportClick);
+    return () => document.removeEventListener('mousedown', handleOutsideExportClick);
+  }, [showExportMenu]);
 
   useEffect(() => {
     if (!verifyInfo?.verified) return;
@@ -1187,24 +1203,51 @@ export default function AuditWorkspace({ prefillProject = null, initialSubTab = 
     }
   }
 
-  function handleDownloadMarkdown() {
-    if (!activeScan) return;
-    const markdown = buildMarkdownReport(activeScan);
-    const blob = new Blob([markdown], { type: 'text/markdown;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const slug =
-      String(activeScan.project_name || 'shipcheck')
+  function getReportSlug() {
+    return (
+      String(activeScan?.project_name || 'shipcheck')
         .toLowerCase()
         .replace(/[^a-z0-9]+/g, '-')
-        .replace(/^-|-$/g, '') || 'shipcheck';
+        .replace(/^-|-$/g, '') || 'shipcheck'
+    );
+  }
 
+  function triggerBlobDownload(content, mimeType, filename) {
+    const blob = new Blob([content], { type: mimeType });
+    const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.download = `${slug}-shipcheck-report.md`;
+    link.download = filename;
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
     setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  function handleDownloadMarkdown() {
+    if (!activeScan) return;
+    const markdown = buildMarkdownReport(activeScan);
+    triggerBlobDownload(markdown, 'text/markdown;charset=utf-8', `${getReportSlug()}-shipcheck-report.md`);
+  }
+
+  function handleDownloadSarif() {
+    if (!activeScan) return;
+    const sarif = buildSarifReport(activeScan);
+    triggerBlobDownload(
+      JSON.stringify(sarif, null, 2),
+      'application/sarif+json;charset=utf-8',
+      `${getReportSlug()}-shipcheck-report.sarif`
+    );
+  }
+
+  function handleDownloadJsonReport() {
+    if (!activeScan) return;
+    const jsonExport = buildReportJsonExport(activeScan);
+    triggerBlobDownload(
+      JSON.stringify(jsonExport, null, 2),
+      'application/json;charset=utf-8',
+      `${getReportSlug()}-shipcheck-report.json`
+    );
   }
 
   async function handleToggleShare() {
@@ -1356,6 +1399,7 @@ export default function AuditWorkspace({ prefillProject = null, initialSubTab = 
         : 'info';
       return {
         ...finding,
+        ...mapFindingStandards(finding),
         severity,
         checklistIndex: index,
         status:
@@ -2806,14 +2850,62 @@ export default function AuditWorkspace({ prefillProject = null, initialSubTab = 
                   <p className="text-xs text-zinc-400">Launch Readiness Report</p>
                   <div className="flex flex-wrap items-center gap-3">
                     <h3 className="text-xl font-bold text-zinc-100">{activeScan.project_name}</h3>
-                    <button
-                      type="button"
-                      onClick={handleDownloadMarkdown}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 text-xs font-medium text-zinc-200 transition cursor-pointer"
-                    >
-                      <Download className="w-3.5 h-3.5 text-emerald-400" />
-                      Download .md
-                    </button>
+                    <div ref={exportMenuRef} className="relative inline-flex items-stretch">
+                      <button
+                        type="button"
+                        onClick={handleDownloadMarkdown}
+                        className="inline-flex items-center gap-1.5 pl-3 pr-2.5 py-1.5 rounded-l-lg bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 text-xs font-medium text-zinc-200 transition cursor-pointer"
+                      >
+                        <Download className="w-3.5 h-3.5 text-emerald-400" />
+                        Download .md
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setShowExportMenu((prev) => !prev)}
+                        aria-label="More report export formats"
+                        aria-expanded={showExportMenu}
+                        className="px-2 py-1.5 rounded-r-lg bg-zinc-800 hover:bg-zinc-700 border-y border-r border-zinc-700 text-zinc-300 transition cursor-pointer"
+                      >
+                        <ChevronDown className="w-3.5 h-3.5" />
+                      </button>
+                      {showExportMenu && (
+                        <div className="absolute right-0 top-full mt-1.5 w-64 rounded-xl bg-zinc-900 border border-zinc-700 shadow-xl py-1 z-20">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setShowExportMenu(false);
+                              handleDownloadMarkdown();
+                            }}
+                            className="w-full flex items-center gap-2 px-3 py-2 text-left text-xs text-zinc-200 hover:bg-zinc-800 transition cursor-pointer"
+                          >
+                            <Download className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                            Download .md
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setShowExportMenu(false);
+                              handleDownloadSarif();
+                            }}
+                            className="w-full flex items-center gap-2 px-3 py-2 text-left text-xs text-zinc-200 hover:bg-zinc-800 transition cursor-pointer"
+                          >
+                            <Download className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                            Download .sarif (GitHub Code Scanning)
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setShowExportMenu(false);
+                              handleDownloadJsonReport();
+                            }}
+                            className="w-full flex items-center gap-2 px-3 py-2 text-left text-xs text-zinc-200 hover:bg-zinc-800 transition cursor-pointer"
+                          >
+                            <Download className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                            Download .json
+                          </button>
+                        </div>
+                      )}
+                    </div>
                   </div>
                   <p className="text-xs text-zinc-500 mt-0.5">
                     {activeScan.target_repo && `Repo: ${activeScan.target_repo} `}
@@ -3209,6 +3301,19 @@ export default function AuditWorkspace({ prefillProject = null, initialSubTab = 
                             >
                               {item.status}
                             </span>
+                            {item.cweId && (
+                              <span
+                                title={item.cweName || item.cweId}
+                                className="text-[10px] font-mono px-2 py-0.5 rounded border bg-zinc-950 text-zinc-300 border-zinc-700"
+                              >
+                                {item.cweId}
+                              </span>
+                            )}
+                            {item.owaspCategory && (
+                              <span className="text-[10px] font-mono px-2 py-0.5 rounded border bg-zinc-950 text-emerald-300/90 border-emerald-500/30">
+                                {item.owaspCategory}
+                              </span>
+                            )}
                             <h4 className="text-sm font-semibold text-zinc-100">{item.title}</h4>
                           </div>
                           {item.target_location && (

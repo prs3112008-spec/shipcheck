@@ -1,4 +1,5 @@
 import { generateStructuredJson } from '../../config/gemini.js';
+import { enrichFindingsWithStandards } from './standardsMapper.js';
 
 const SEVERITY_RANK = {
   critical: 1,
@@ -81,7 +82,7 @@ export function calculateReadinessScore({ codeAudit, liveProbe }) {
     liveScore,
     verdict,
     counts,
-    findings: allFindings,
+    findings: enrichFindingsWithStandards(allFindings),
   };
 }
 
