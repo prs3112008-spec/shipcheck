@@ -495,6 +495,7 @@ function scanCodeAndConfigText(text, targetLocation, findings, seenKeys) {
       text
     ) ||
     /HostnameVerifier[\s\S]{0,250}?(?:return\s+true\b|->\s*true\b)/i.test(text) ||
+    /ALLOW_ALL_HOSTNAME_VERIFIER|AllowAllHostnameVerifier/i.test(text) ||
     /onReceivedSslError[\s\S]{0,180}?\.proceed\s*\(\s*\)/i.test(text);
   const insecureRandomToken =
     /java\.util\.Random\b[\s\S]{0,250}?(?:token|secret|otp|nonce|password|key|session)/i.test(text);
@@ -566,36 +567,34 @@ function scanDexSignals(dexText, targetLocation, findings, seenKeys) {
     });
   }
 
-  // Check high-confidence weak crypto / permissive TLS signals inside DEX
-  const hasHighRiskDexCrypto =
-    /AES\/ECB/i.test(dexText) ||
-    /\bDESede\b/i.test(dexText) ||
-    /\b(?:RC4|ARCFOUR)\b/i.test(dexText) ||
-    /ALLOW_ALL_HOSTNAME_VERIFIER|AllowAllHostnameVerifier|TrustAllX509TrustManager/i.test(dexText);
-
-  if (hasHighRiskDexCrypto) {
+  // Explicit AES/ECB block cipher mode in bytecode remains HIGH risk
+  if (/AES\/ECB/i.test(dexText)) {
     addFinding(findings, seenKeys, {
       severity: 'high',
-      title: 'Weak cryptographic algorithm or permissive TLS verifier in bytecode',
-      description: `Compiled DEX (${targetLocation}) references insecure cipher modes or TLS verification bypasses (AES/ECB, DESede, RC4, or ALLOW_ALL_HOSTNAME_VERIFIER).`,
+      title: 'Weak cryptographic algorithm (AES/ECB) in bytecode',
+      description: `Compiled DEX (${targetLocation}) explicitly uses AES/ECB block cipher mode, which leaks data patterns without an initialization vector.`,
       target_location: targetLocation,
-      remediation_hint: 'Use AES/GCM/NoPadding and strict default X509TrustManager / HostnameVerifier.',
-      ai_fix_prompt: `Replace AES/ECB, DESede, RC4, or ALLOW_ALL_HOSTNAME_VERIFIER usages (compiled into ${targetLocation}) with AES/GCM/NoPadding and strict TLS hostname verification.`,
+      remediation_hint: 'Use AES/GCM/NoPadding with a unique random IV per encryption.',
+      ai_fix_prompt: `Replace AES/ECB usages (compiled into ${targetLocation}) with AES/GCM/NoPadding.`,
       cweId: 'CWE-327',
       cweName: 'Use of a Broken or Risky Cryptographic Algorithm',
       owaspCategory: 'OWASP A02:2021',
     });
   }
 
-  // Bare MD5 / SHA-1 strings in DEX often come from bundled SDKs (OkHttp, AndroidX, ML Kit)
-  if (/\b(?:MD5|SHA-?1)\b/.test(dexText)) {
+  // Legacy SDK/framework string constants in DEX often come from bundled Gradle SDKs (Volley, OkHttp, AndroidX)
+  if (
+    /\b(?:MD5|SHA-?1|DESede|RC4|ARCFOUR|ALLOW_ALL_HOSTNAME_VERIFIER|AllowAllHostnameVerifier)\b/i.test(
+      dexText
+    )
+  ) {
     addFinding(findings, seenKeys, {
       severity: 'info',
-      title: 'Third-party SDK or bytecode reference to MD5/SHA-1',
-      description: `Compiled DEX (${targetLocation}) contains MD5 or SHA-1 string references, commonly bundled by AndroidX, OkHttp, or cache hashing utilities.`,
+      title: 'Third-party SDK or bytecode reference to legacy crypto/TLS constant',
+      description: `Compiled DEX (${targetLocation}) contains legacy crypto/TLS string references (e.g., MD5, SHA-1, DESede, RC4, or ALLOW_ALL_HOSTNAME_VERIFIER), commonly bundled in third-party SDKs like Volley, OkHttp, or AndroidX.`,
       target_location: targetLocation,
-      remediation_hint: 'Confirm MD5/SHA-1 is only used for non-security cache keys or third-party SDK compatibility, and use SHA-256+ for passwords or tokens.',
-      ai_fix_prompt: `Review MD5/SHA-1 references compiled into ${targetLocation}; migrate any authentication or signature hashing to SHA-256+.`,
+      remediation_hint: 'Verify these constants belong to non-security SDK compatibility code rather than active app encryption or TLS verification.',
+      ai_fix_prompt: `Audit legacy crypto/TLS string references compiled into ${targetLocation}; ensure your app code uses SHA-256+, AES-GCM, and strict HostnameVerifier.`,
       cweId: 'CWE-327',
       cweName: 'Use of a Broken or Risky Cryptographic Algorithm',
       owaspCategory: 'OWASP A02:2021',

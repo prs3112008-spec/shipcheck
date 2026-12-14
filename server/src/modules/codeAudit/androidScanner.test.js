@@ -119,7 +119,7 @@ describe('androidScanner', () => {
     assert.ok(res.findings.every((f) => f.module === 'androidAudit' && f.cweId && f.owaspCategory));
   });
 
-  it('ignores XMP/XML namespace http:// URIs and reports bare DEX MD5/SHA-1 references as INFO', async () => {
+  it('ignores XMP/XML namespace http:// URIs and reports legacy SDK crypto/TLS constants in DEX as INFO', async () => {
     const zip = new AdmZip();
     zip.addFile(
       'AndroidManifest.xml',
@@ -133,7 +133,9 @@ describe('androidScanner', () => {
     );
     zip.addFile(
       'classes2.dex',
-      Buffer.from('okhttp3/internal/cache\0MessageDigest\0MD5\0SHA-1\0androidx/camera/core\0')
+      Buffer.from(
+        'okhttp3/internal/cache\0com/android/volley\0ALLOW_ALL_HOSTNAME_VERIFIER\0DESede\0MD5\0SHA-1\0androidx/camera/core\0'
+      )
     );
 
     const res = await scanAndroidApk(zip.toBuffer(), 'camera-release.apk');
@@ -143,11 +145,40 @@ describe('androidScanner', () => {
       false
     );
 
-    const dexMd5Findings = res.findings.filter((f) => f.cweId === 'CWE-327');
-    assert.equal(dexMd5Findings.length, 1);
-    assert.equal(dexMd5Findings[0].severity, 'info');
-    assert.match(dexMd5Findings[0].title, /Third-party SDK or bytecode reference to MD5\/SHA-1/);
+    const dexLegacyFindings = res.findings.filter((f) => f.cweId === 'CWE-327');
+    assert.equal(dexLegacyFindings.length, 1);
+    assert.equal(dexLegacyFindings[0].severity, 'info');
+    assert.match(
+      dexLegacyFindings[0].title,
+      /Third-party SDK or bytecode reference to legacy crypto\/TLS constant/
+    );
     assert.equal(res.score, 100);
+  });
+
+  it('flags ALLOW_ALL_HOSTNAME_VERIFIER in app Java/Kotlin source code as HIGH', async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'shipcheck-android-src-tls-'));
+    try {
+      await fs.mkdir(path.join(tmpDir, 'app/src/main/java/com/vote/app'), { recursive: true });
+      await fs.writeFile(
+        path.join(tmpDir, 'app/src/main/AndroidManifest.xml'),
+        '<manifest package="com.vote.app"><application android:allowBackup="false" /></manifest>'
+      );
+      await fs.writeFile(
+        path.join(tmpDir, 'app/src/main/java/com/vote/app/UnsafeTls.java'),
+        `package com.vote.app;
+        import org.apache.http.conn.ssl.SSLSocketFactory;
+        public class UnsafeTls {
+          public Object verifier() { return SSLSocketFactory.ALLOW_ALL_HOSTNAME_VERIFIER; }
+        }`
+      );
+
+      const res = await scanAndroidProject(tmpDir);
+      const tlsFindings = res.findings.filter((f) => f.cweId === 'CWE-327');
+      assert.equal(tlsFindings.length, 1);
+      assert.equal(tlsFindings[0].severity, 'high');
+    } finally {
+      await fs.rm(tmpDir, { recursive: true, force: true });
+    }
   });
 
   it('rejects APK files exceeding 500 entries before reading payload contents', async () => {
