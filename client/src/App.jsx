@@ -441,9 +441,10 @@ export default function App() {
                     <KeyRound className="w-4 h-4 text-zinc-500 absolute left-3 top-2.5" />
                     <input
                       type="text"
+                      name="reset_token"
                       required
                       minLength={16}
-                      autoComplete="off"
+                      autoComplete="one-time-code"
                       placeholder="Paste 64-character reset token"
                       value={resetToken}
                       onChange={(e) => setResetToken(e.target.value)}

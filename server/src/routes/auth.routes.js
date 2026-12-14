@@ -59,6 +59,48 @@ async function ensurePasswordResetColumns() {
   resetColumnsEnsured = true;
 }
 
+async function sendPasswordResetEmail({ toEmail, resetUrl }) {
+  const apiKey = String(process.env.BREVO_API_KEY || '').trim();
+  if (!apiKey) return false;
+
+  const senderEmail = String(process.env.MAIL_FROM_EMAIL || 'noreply@shipcheck.dev').trim();
+  const response = await fetch('https://api.brevo.com/v3/smtp/email', {
+    method: 'POST',
+    headers: {
+      accept: 'application/json',
+      'content-type': 'application/json',
+      'api-key': apiKey,
+    },
+    body: JSON.stringify({
+      sender: { name: 'ShipCheck', email: senderEmail },
+      to: [{ email: toEmail }],
+      subject: 'Reset your ShipCheck password',
+      htmlContent: `
+        <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; line-height: 1.6; color: #18181b;">
+          <h2 style="margin-bottom: 12px;">Reset your ShipCheck password</h2>
+          <p>We received a request to reset your ShipCheck password. Click the button below to choose a new password (this link expires in 15 minutes):</p>
+          <p style="margin: 20px 0;">
+            <a href="${resetUrl}" style="display: inline-block; background: #10b981; color: #09090b; font-weight: 600; text-decoration: none; padding: 10px 18px; border-radius: 8px;">
+              Reset Password
+            </a>
+          </p>
+          <p style="font-size: 13px; color: #52525b;">Or copy and paste this URL into your browser:<br />${resetUrl}</p>
+          <p style="font-size: 12px; color: #71717a;">If you did not request a password reset, you can safely ignore this email.</p>
+        </div>
+      `,
+      textContent: `Reset your ShipCheck password\n\nOpen this link within 15 minutes to set a new password:\n${resetUrl}\n\nIf you did not request a password reset, you can safely ignore this email.`,
+    }),
+    signal: AbortSignal.timeout(8000),
+  });
+
+  if (!response.ok) {
+    const bodyText = await response.text().catch(() => '');
+    throw new Error(`Brevo email API failed (${response.status}): ${bodyText.slice(0, 200)}`);
+  }
+
+  return true;
+}
+
 function signToken(user) {
   const secret = process.env.JWT_SECRET;
   if (!secret) {
@@ -167,7 +209,9 @@ router.post('/forgot-password', authLimiter, async (req, res, next) => {
   }
 
   const { email } = parsed.data;
-  const emailConfigured = Boolean(process.env.RESEND_API_KEY || process.env.SMTP_HOST);
+  const emailConfigured = Boolean(
+    process.env.BREVO_API_KEY || process.env.RESEND_API_KEY || process.env.SMTP_HOST
+  );
 
   try {
     await ensurePasswordResetColumns();
@@ -175,13 +219,27 @@ router.post('/forgot-password', authLimiter, async (req, res, next) => {
     const rawToken = crypto.randomBytes(32).toString('hex');
     const tokenHash = crypto.createHash('sha256').update(rawToken).digest('hex');
 
-    await pool.query(
+    const { rows } = await pool.query(
       `UPDATE users
        SET reset_token_hash = $1,
            reset_token_expires_at = NOW() + INTERVAL '15 minutes'
-       WHERE email = $2`,
+       WHERE email = $2
+       RETURNING email`,
       [tokenHash, email]
     );
+
+    if (rows[0] && process.env.BREVO_API_KEY) {
+      const clientOrigin = String(process.env.CLIENT_URL || 'https://shipcheck-sigma.vercel.app')
+        .split(',')[0]
+        .trim()
+        .replace(/\/+$/, '');
+      const resetUrl = `${clientOrigin}/?reset_token=${rawToken}`;
+      try {
+        await sendPasswordResetEmail({ toEmail: rows[0].email, resetUrl });
+      } catch (mailErr) {
+        console.error('Password reset email delivery failed:', mailErr.message);
+      }
+    }
 
     return res.status(200).json({
       message:
