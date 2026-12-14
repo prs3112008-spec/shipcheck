@@ -1,4 +1,5 @@
 import { fetchPublicHttp } from '../../utils/publicHttp.js';
+import { parseHtmlMetadata } from './htmlMetaParser.js';
 import { inspectBrandAttribution, inspectCookieConsent } from './privacyAndAttribution.js';
 
 function isSuccessful(response) {
@@ -123,8 +124,8 @@ export async function auditTrustAndLegal(liveUrl) {
   }
 
   // 1. Page <title> & <meta name="description">
-  const titleMatch = html.match(/<title[^>]*>([^<]+)<\/title>/i);
-  checks.hasTitle = Boolean(titleMatch && titleMatch[1].trim().length >= 3);
+  const metadata = parseHtmlMetadata(html);
+  checks.hasTitle = Boolean(metadata.title);
   if (!checks.hasTitle) {
     findings.push({
       module: 'liveProbe',
@@ -136,11 +137,8 @@ export async function auditTrustAndLegal(liveUrl) {
     });
   }
 
-  const hasMetaDesc =
-    /<meta\b[^>]*name\s*=\s*["']description["'][^>]*content\s*=\s*["'][^"']{10,}["']/i.test(html) ||
-    /<meta\b[^>]*content\s*=\s*["'][^"']{10,}["'][^>]*name\s*=\s*["']description["']/i.test(html);
-  checks.hasDescription = hasMetaDesc;
-  if (!hasMetaDesc) {
+  checks.hasDescription = Boolean(metadata.description);
+  if (!checks.hasDescription) {
     findings.push({
       module: 'liveProbe',
       severity: 'low',
@@ -152,9 +150,9 @@ export async function auditTrustAndLegal(liveUrl) {
   }
 
   // 2. Open Graph social share tags
-  const hasOgTitle = /property\s*=\s*["']og:title["']/i.test(html);
-  const hasOgDescription = /property\s*=\s*["']og:description["']/i.test(html);
-  const hasOgImage = /property\s*=\s*["']og:image["']/i.test(html);
+  const hasOgTitle = Boolean(metadata.ogTitle);
+  const hasOgDescription = Boolean(metadata.ogDescription);
+  const hasOgImage = Boolean(metadata.ogImage);
   checks.hasOgTags = hasOgTitle && hasOgDescription && hasOgImage;
   if (!checks.hasOgTags) {
     findings.push({
@@ -255,9 +253,11 @@ export async function auditTrustAndLegal(liveUrl) {
         module: 'liveProbe',
         severity: 'low',
         title: `Unknown routes return HTTP ${notFoundRes.statusCode} instead of 404`,
-        description: `Requesting a nonexistent path returned HTTP ${notFoundRes.statusCode}, which may indicate a soft 404 and hurt SEO indexing and user navigation.`,
+        description: `Requesting a nonexistent path returned HTTP ${notFoundRes.statusCode}. On static/SPA hosts (e.g., Vite + Vercel catch-all rewrites), unknown paths serve index.html with 200 OK—treat as expected for client-routed SPAs or configure server/edge-level 404 status handling.`,
         target_location: `${origin}${notFoundPath}`,
-        remediation_hint: 'Configure a dedicated NotFound (*) route and proper 404 status/fallback page.',
+        remediation_hint:
+          'Configure server/edge-level 404 responses (e.g., Express/Next.js 404 handler or explicit edge routes) instead of a catch-all 200 rewrite; note that a client-side React Router "*" route alone will not change the HTTP status code on Vite/Vercel SPAs.',
+        ai_fix_prompt: `Unknown path ${origin}${notFoundPath} returned HTTP ${notFoundRes.statusCode} instead of 404. Do NOT assume a client-side React Router "*" route changes the HTTP status code on a Vite/Vercel SPA—catch-all rewrites in vercel.json still return 200 OK from the edge. If true HTTP 404 responses are required for SEO, configure server- or edge-level 404 status handling; otherwise keep a client-side 404 view as intentional SPA catch-all routing.`,
       });
     }
   } catch (err) {

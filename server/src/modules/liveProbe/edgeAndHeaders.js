@@ -80,6 +80,13 @@ export async function auditEdgeAndHeaders(liveUrl) {
 
   // 1. Check HTTPS on both the requested URL and its final redirect target
   const finalUrl = new URL(response.url);
+  const requestHost = parsedUrl.hostname.toLowerCase();
+  const finalHost = finalUrl.hostname.toLowerCase();
+  const isManagedPaasHost =
+    requestHost.endsWith('.vercel.app') ||
+    requestHost.endsWith('.onrender.com') ||
+    finalHost.endsWith('.vercel.app') ||
+    finalHost.endsWith('.onrender.com');
   if (parsedUrl.protocol !== 'https:' || finalUrl.protocol !== 'https:') {
     findings.push({
       module: 'liveProbe',
@@ -91,15 +98,15 @@ export async function auditEdgeAndHeaders(liveUrl) {
     });
   }
 
-  // 2. Check Cloudflare proxy / edge DDoS protection (informational best practice)
-  if (!isCloudflare) {
+  // 2. Check Cloudflare proxy / edge DDoS protection (skip on managed PaaS subdomains that cannot use Cloudflare DNS)
+  if (!isCloudflare && !isManagedPaasHost) {
     findings.push({
       module: 'liveProbe',
       severity: 'info',
       title: `Cloudflare Edge Proxy / WAF not detected (Active edge: ${edgeProvider})`,
-      description: 'Traffic is served without Cloudflare proxy headers (cf-ray). Adding Cloudflare free DNS/proxy adds DDoS mitigation, bot protection, and edge caching at ₹0 cost.',
+      description: 'Traffic is served without Cloudflare proxy headers (cf-ray). Placing a custom domain behind Cloudflare DNS/proxy adds DDoS mitigation, bot protection, and edge caching.',
       target_location: liveUrl,
-      remediation_hint: 'Route your custom domain through Cloudflare (Proxied orange-cloud DNS) for free WAF and DDoS protection.',
+      remediation_hint: 'Route your custom domain through Cloudflare (Proxied orange-cloud DNS) for WAF and DDoS protection.',
     });
   }
 

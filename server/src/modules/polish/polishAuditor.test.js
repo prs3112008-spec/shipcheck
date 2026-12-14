@@ -36,6 +36,7 @@ registerHooks({
 
 const { runPolishAudit } = await import('./polishAuditor.js');
 const { auditPageCopy } = await import('./copyAuditor.js');
+const { parseHtmlMetadata } = await import('../liveProbe/htmlMetaParser.js');
 
 const fixtures = {
   '/missing-meta': `
@@ -44,6 +45,17 @@ const fixtures = {
       <meta name="description" content=" ">
     </head><body><img src="/hero.png"><img src="/decoration.png" alt="">
     </body></html>
+  `,
+  '/reversed-meta': `
+    <!doctype html>
+    <html><head>
+      <title>  Reversed &amp; Valid  </title>
+      <meta content="Short" name="description" />
+      <meta content='width=device-width, initial-scale=1' name=viewport>
+      <meta content="OG Title First" property="og:title">
+      <meta content="OG Description First" property="og:description">
+      <meta content="https://example.com/og.png" property="og:image">
+    </head><body><p>Ready</p></body></html>
   `,
   '/links': `
     <!doctype html>
@@ -299,4 +311,21 @@ test('runPolishAudit checks up to 10 unique same-origin images and flags >500 KB
   assert.match(heavyFindings[0].target_location, /\/images\/heavy\.png$/);
   assert.equal(result.heavyImages.length, 1);
   assert.equal(result.heavyImages[0].contentLength, 600_000);
+});
+
+test('runPolishAudit and shared htmlMetaParser accept reversed meta attribute order', async () => {
+  const html = fixtures['/reversed-meta'];
+  const parsed = parseHtmlMetadata(html);
+  assert.equal(parsed.title, 'Reversed & Valid');
+  assert.equal(parsed.description, 'Short');
+  assert.equal(parsed.ogTitle, 'OG Title First');
+  assert.equal(parsed.ogDescription, 'OG Description First');
+  assert.equal(parsed.ogImage, 'https://example.com/og.png');
+
+  const result = await runPolishAudit(fixtureUrl('/reversed-meta'));
+  assert.equal(result.checks.title, true);
+  assert.equal(result.checks.description, true);
+  assert.equal(result.checks.viewport, true);
+  assert.equal(result.checks.ogTitle, true);
+  assert.equal(result.checks.ogDescription, true);
 });

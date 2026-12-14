@@ -1,4 +1,5 @@
 import { validatePublicUrl } from '../../middleware/ssrfGuard.js';
+import { parseAttributes, parseHtmlMetadata } from '../liveProbe/htmlMetaParser.js';
 import { inspectBrandAttribution, inspectCookieConsent } from '../liveProbe/privacyAndAttribution.js';
 import { fetchPublicHttp } from '../../utils/publicHttp.js';
 
@@ -10,40 +11,6 @@ const HEAVY_IMAGE_BYTES = 512_000;
 const PAGE_SIZE_LIMIT = 2 * 1024 * 1024;
 const PSI_TIMEOUT_MS = 10_000;
 
-function decodeCodePoint(code, radix) {
-  const value = Number.parseInt(code, radix);
-  return Number.isInteger(value) && value <= 0x10ffff ? String.fromCodePoint(value) : '';
-}
-
-function decodeHtmlEntities(value) {
-  return value
-    .replace(/&amp;/gi, '&')
-    .replace(/&nbsp;/gi, ' ')
-    .replace(/&quot;/gi, '"')
-    .replace(/&#39;|&apos;/gi, "'")
-    .replace(/&lt;/gi, '<')
-    .replace(/&gt;/gi, '>')
-    .replace(/&#x([0-9a-f]+);/gi, (_match, code) => decodeCodePoint(code, 16))
-    .replace(/&#(\d+);/g, (_match, code) => decodeCodePoint(code, 10));
-}
-
-function parseAttributes(tag) {
-  const attributes = new Map();
-  const attributePattern =
-    /([^\s=/>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
-  const tagNameEnd = tag.search(/\s|\/?>/);
-  const attributeText = tagNameEnd < 0 ? '' : tag.slice(tagNameEnd);
-
-  for (const match of attributeText.matchAll(attributePattern)) {
-    attributes.set(
-      match[1].toLowerCase(),
-      decodeHtmlEntities(match[2] ?? match[3] ?? match[4] ?? '')
-    );
-  }
-
-  return attributes;
-}
-
 function addFinding(findings, { severity, title, description, target, remediation }) {
   findings.push({
     module: 'uiPolish',
@@ -54,16 +21,6 @@ function addFinding(findings, { severity, title, description, target, remediatio
     remediation_hint: remediation,
     ai_fix_prompt: `Fix this ${severity} launch-readiness issue on ${target}: ${title}. ${remediation}`,
   });
-}
-
-function collectMeta(html) {
-  const meta = new Map();
-  for (const tag of html.matchAll(/<meta\b[^>]*>/gi)) {
-    const attributes = parseAttributes(tag[0]);
-    const key = (attributes.get('name') || attributes.get('property') || '').toLowerCase();
-    if (key) meta.set(key, (attributes.get('content') || '').trim());
-  }
-  return meta;
 }
 
 function collectSameOriginLinks(html, pageUrl) {
@@ -247,9 +204,7 @@ export async function runPolishAudit(targetUrl) {
   const finalUrl = response.url;
   const html = response.body;
   const findings = [];
-  const meta = collectMeta(html);
-  const titleMatch = html.match(/<title\b[^>]*>([\s\S]*?)<\/title\s*>/i);
-  const title = titleMatch ? decodeHtmlEntities(titleMatch[1].replace(/<[^>]*>/g, '')).trim() : '';
+  const { title, meta } = parseHtmlMetadata(html);
   const cookieConsent = inspectCookieConsent(html, response.headers);
   const brandAttribution = inspectBrandAttribution(html);
 
