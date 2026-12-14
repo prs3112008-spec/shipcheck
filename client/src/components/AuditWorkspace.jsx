@@ -1365,7 +1365,7 @@ export default function AuditWorkspace({ prefillProject = null }) {
       : '';
   const readmeBadgeMarkdown =
     publicReportUrl && publicBadgeUrl
-      ? `[![ShipCheck Readiness](${publicBadgeUrl})](${publicReportUrl})`
+      ? `[![ShipCheck Audit](${publicBadgeUrl})](${publicReportUrl})`
       : '';
 
   return (
@@ -2804,60 +2804,73 @@ export default function AuditWorkspace({ prefillProject = null }) {
                 )}
 
                 {activeScan.is_public && publicReportUrl && (
-                  <div className="rounded-lg bg-zinc-950 border border-zinc-800 p-3 space-y-2.5">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="text-[11px] font-mono text-zinc-400 truncate max-w-md">
+                  <div className="rounded-lg bg-zinc-950 border border-zinc-800 p-3.5 space-y-3">
+                    <div className="space-y-1.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-[11px] font-medium text-zinc-400">
+                          Public Report Link
+                        </span>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => handleCopyShareText(publicReportUrl, 'link')}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-zinc-800 hover:bg-zinc-700 text-[11px] font-medium text-zinc-200 cursor-pointer"
+                          >
+                            {copiedShareType === 'link' ? (
+                              <>
+                                <Check className="w-3 h-3 text-emerald-400" />
+                                Copied!
+                              </>
+                            ) : (
+                              <>
+                                <Link2 className="w-3 h-3" />
+                                Copy Link
+                              </>
+                            )}
+                          </button>
+                          <a
+                            href={publicReportUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-zinc-800 hover:bg-zinc-700 text-[11px] font-medium text-zinc-200"
+                          >
+                            Open Public View
+                            <ExternalLink className="w-3 h-3" />
+                          </a>
+                        </div>
+                      </div>
+                      <code className="block w-full overflow-x-auto rounded-lg bg-zinc-900 border border-zinc-800 px-2.5 py-1.5 text-[11px] font-mono text-zinc-300">
                         {publicReportUrl}
-                      </span>
-                      <div className="flex items-center gap-1.5 shrink-0">
+                      </code>
+                    </div>
+
+                    <div className="space-y-2 pt-2.5 border-t border-zinc-800/80">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <img src={publicBadgeUrl} alt="ShipCheck Audit Badge" className="h-5" />
+                          <span className="text-[11px] text-zinc-400">GitHub README Badge</span>
+                        </div>
                         <button
                           type="button"
-                          onClick={() => handleCopyShareText(publicReportUrl, 'link')}
+                          onClick={() => handleCopyShareText(readmeBadgeMarkdown, 'badge')}
                           className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-zinc-800 hover:bg-zinc-700 text-[11px] font-medium text-zinc-200 cursor-pointer"
                         >
-                          {copiedShareType === 'link' ? (
+                          {copiedShareType === 'badge' ? (
                             <>
                               <Check className="w-3 h-3 text-emerald-400" />
-                              Copied URL
+                              Copied!
                             </>
                           ) : (
                             <>
-                              <Link2 className="w-3 h-3" />
-                              Copy URL
+                              <Copy className="w-3 h-3" />
+                              Copy Badge Markdown
                             </>
                           )}
                         </button>
-                        <a
-                          href={publicReportUrl}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-zinc-800 hover:bg-zinc-700 text-[11px] font-medium text-zinc-200"
-                        >
-                          Open
-                          <ExternalLink className="w-3 h-3" />
-                        </a>
                       </div>
-                    </div>
-
-                    <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-zinc-800/80">
-                      <img src={publicBadgeUrl} alt="ShipCheck Readiness Badge" className="h-5" />
-                      <button
-                        type="button"
-                        onClick={() => handleCopyShareText(readmeBadgeMarkdown, 'badge')}
-                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-zinc-800 hover:bg-zinc-700 text-[11px] font-medium text-zinc-200 cursor-pointer"
-                      >
-                        {copiedShareType === 'badge' ? (
-                          <>
-                            <Check className="w-3 h-3 text-emerald-400" />
-                            Copied README Badge
-                          </>
-                        ) : (
-                          <>
-                            <Copy className="w-3 h-3" />
-                            Copy README Badge
-                          </>
-                        )}
-                      </button>
+                      <code className="block w-full overflow-x-auto rounded-lg bg-zinc-900 border border-zinc-800 px-2.5 py-1.5 text-[11px] font-mono text-emerald-300">
+                        {readmeBadgeMarkdown}
+                      </code>
                     </div>
                   </div>
                 )}

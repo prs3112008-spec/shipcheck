@@ -748,10 +748,10 @@ export default function App() {
     <div className="min-h-screen bg-zinc-950 text-zinc-100 flex flex-col">
       {/* Top Navbar */}
       <header className="border-b border-zinc-800 bg-zinc-900/90 backdrop-blur sticky top-0 z-20">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 h-14 flex items-center justify-between gap-4">
-          <div className="flex items-center gap-6">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 min-h-14 py-2 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-3 sm:gap-5">
             <div className="flex items-center gap-2">
-              <div className="w-8 h-8 rounded-lg bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center text-emerald-400">
+              <div className="w-8 h-8 rounded-lg bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center text-emerald-400 shrink-0">
                 <Terminal className="w-4 h-4" />
               </div>
               <span className="font-bold text-base tracking-tight text-zinc-100">
@@ -794,7 +794,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setActiveTab('audit')}
-                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold transition cursor-pointer ${
+                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold transition cursor-pointer whitespace-nowrap ${
                   activeTab === 'audit'
                     ? 'bg-emerald-500 text-zinc-950'
                     : 'text-zinc-400 hover:text-zinc-200'
@@ -807,7 +807,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setActiveTab('blueprint')}
-                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold transition cursor-pointer ${
+                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold transition cursor-pointer whitespace-nowrap ${
                   activeTab === 'blueprint'
                     ? 'bg-emerald-500 text-zinc-950'
                     : 'text-zinc-400 hover:text-zinc-200'
@@ -819,12 +819,14 @@ export default function App() {
             </nav>
           </div>
 
-          <div className="flex items-center gap-3">
-            <span className="hidden md:inline text-xs text-zinc-400">{user.email}</span>
+          <div className="flex items-center gap-3 ml-auto">
+            <span className="hidden sm:inline text-xs text-zinc-400 truncate max-w-[200px]">
+              {user.email}
+            </span>
             <button
               type="button"
               onClick={handleLogout}
-              className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-xs text-zinc-300 transition cursor-pointer"
+              className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-xs text-zinc-300 transition cursor-pointer whitespace-nowrap"
             >
               <LogOut className="w-3.5 h-3.5" />
               Sign Out

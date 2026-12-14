@@ -111,7 +111,7 @@ export default function PublicReportView({ slug }) {
     <div className="min-h-screen bg-zinc-950 text-zinc-100 flex flex-col">
       {/* Public Top Navbar */}
       <header className="border-b border-zinc-800 bg-zinc-900/90 backdrop-blur sticky top-0 z-20">
-        <div className="max-w-5xl mx-auto px-4 sm:px-6 h-14 flex items-center justify-between gap-4">
+        <div className="max-w-5xl mx-auto px-4 sm:px-6 min-h-14 py-2 flex flex-wrap items-center justify-between gap-3">
           <a href="/" className="flex items-center gap-2">
             <div className="w-8 h-8 rounded-lg bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center text-emerald-400">
               <Terminal className="w-4 h-4" />
@@ -119,16 +119,16 @@ export default function PublicReportView({ slug }) {
             <span className="font-bold text-base tracking-tight text-zinc-100">
               Ship<span className="text-emerald-400">Check</span>
             </span>
-            <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-zinc-800 text-zinc-400">
+            <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-zinc-800 text-zinc-400 border border-zinc-700">
               PUBLIC REPORT
             </span>
           </a>
 
           <a
             href="/"
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-xs font-semibold text-zinc-950 transition"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-xs font-semibold text-zinc-950 transition whitespace-nowrap"
           >
-            Audit Your App
+            Audit Your Own App on ShipCheck
             <ArrowUpRight className="w-3.5 h-3.5" />
           </a>
         </div>
@@ -219,7 +219,7 @@ export default function PublicReportView({ slug }) {
                         {deltaBadge.text}
                       </span>
                     )}
-                    <div className="text-4xl font-extrabold font-mono text-zinc-100">
+                    <div className="text-4xl font-extrabold font-mono tabular-nums text-zinc-100">
                       {report.overall_score}
                       <span className="text-base text-zinc-500">/100</span>
                     </div>
@@ -240,25 +240,31 @@ export default function PublicReportView({ slug }) {
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mt-6 pt-5 border-t border-zinc-800">
                 <div className="bg-zinc-950 rounded-xl p-3.5 border border-zinc-800/80">
                   <p className="text-[11px] text-zinc-400">Code Security Score</p>
-                  <p className="text-xl font-mono font-bold text-zinc-100 mt-0.5">
+                  <p className="text-xl font-mono tabular-nums font-bold text-zinc-100 mt-0.5">
                     {report.code_score !== null ? `${report.code_score}/100` : 'N/A'}
                   </p>
                 </div>
                 <div className="bg-zinc-950 rounded-xl p-3.5 border border-zinc-800/80">
                   <p className="text-[11px] text-zinc-400">Live Edge & Trust</p>
-                  <p className="text-xl font-mono font-bold text-zinc-100 mt-0.5">
+                  <p className="text-xl font-mono tabular-nums font-bold text-zinc-100 mt-0.5">
                     {report.live_score !== null ? `${report.live_score}/100` : 'N/A'}
                   </p>
                 </div>
                 <div className="bg-zinc-950 rounded-xl p-3.5 border border-zinc-800/80">
                   <p className="text-[11px] text-zinc-400">Critical / High</p>
-                  <p className="text-xl font-mono font-bold text-red-400 mt-0.5">
+                  <p
+                    className={`text-xl font-mono tabular-nums font-bold mt-0.5 ${
+                      (report.counts?.critical || 0) + (report.counts?.high || 0) > 0
+                        ? 'text-red-400'
+                        : 'text-emerald-400'
+                    }`}
+                  >
                     {(report.counts?.critical || 0) + (report.counts?.high || 0)}
                   </p>
                 </div>
                 <div className="bg-zinc-950 rounded-xl p-3.5 border border-zinc-800/80">
                   <p className="text-[11px] text-zinc-400">Total Findings</p>
-                  <p className="text-xl font-mono font-bold text-zinc-100 mt-0.5">
+                  <p className="text-xl font-mono tabular-nums font-bold text-zinc-100 mt-0.5">
                     {findings.length}
                   </p>
                 </div>
@@ -272,7 +278,7 @@ export default function PublicReportView({ slug }) {
                   key={sev}
                   type="button"
                   onClick={() => setSeverityFilter(sev)}
-                  className={`px-3 py-1 rounded-full text-xs font-mono uppercase border transition cursor-pointer ${
+                  className={`px-3 py-1 rounded-full text-xs font-mono tabular-nums uppercase border transition cursor-pointer ${
                     severityFilter === sev
                       ? 'bg-emerald-500 text-zinc-950 border-emerald-400 font-semibold'
                       : 'bg-zinc-900 text-zinc-400 border-zinc-800 hover:text-zinc-200'
@@ -295,8 +301,8 @@ export default function PublicReportView({ slug }) {
                     key={`${item.title}-${idx}`}
                     className="bg-zinc-900 border border-zinc-800 rounded-xl p-4 space-y-2"
                   >
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex items-center gap-2">
+                    <div className="space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
                         <span
                           className={`text-[10px] font-mono uppercase px-2 py-0.5 rounded border font-semibold ${
                             SEVERITY_STYLES[item.severity] || SEVERITY_STYLES.info
@@ -304,11 +310,18 @@ export default function PublicReportView({ slug }) {
                         >
                           {item.severity}
                         </span>
+                        {item.module && (
+                          <span className="text-[10px] font-mono uppercase px-2 py-0.5 rounded border font-semibold bg-zinc-800 text-zinc-300 border-zinc-700">
+                            {item.module}
+                          </span>
+                        )}
                         <h2 className="text-sm font-semibold text-zinc-100">{item.title}</h2>
                       </div>
-                      <span className="text-[11px] font-mono text-zinc-500">
-                        {item.target_location}
-                      </span>
+                      {item.target_location && (
+                        <p className="text-[11px] font-mono text-zinc-500 break-all">
+                          {item.target_location}
+                        </p>
+                      )}
                     </div>
 
                     <p className="text-xs text-zinc-300 leading-relaxed">{item.description}</p>
