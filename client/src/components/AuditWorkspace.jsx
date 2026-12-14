@@ -1812,7 +1812,7 @@ export default function AuditWorkspace({ prefillProject = null }) {
               loadTestRunning
             }
             aria-busy={loadTestRunning}
-            className="w-full flex items-center justify-center gap-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 disabled:cursor-not-allowed text-zinc-950 font-semibold text-sm py-2.5 px-4 transition cursor-pointer"
+            className="w-full flex items-center justify-center gap-2 rounded-lg bg-zinc-900 hover:bg-zinc-800 text-emerald-400 border border-emerald-500/30 disabled:opacity-50 disabled:cursor-not-allowed font-semibold text-sm py-2.5 px-4 transition cursor-pointer"
           >
             {loadTestRunning ? (
               <>
@@ -1853,7 +1853,7 @@ export default function AuditWorkspace({ prefillProject = null }) {
                 ].map(([label, value]) => (
                   <div key={label} className="rounded-lg bg-zinc-950 border border-zinc-800 p-2.5">
                     <p className="text-[10px] text-zinc-500">{label}</p>
-                    <p className="mt-1 text-sm font-mono font-semibold text-zinc-100">{value}</p>
+                    <p className="mt-1 text-sm font-mono tabular-nums font-semibold text-zinc-100">{value}</p>
                   </div>
                 ))}
               </div>
@@ -1967,7 +1967,7 @@ export default function AuditWorkspace({ prefillProject = null }) {
             onClick={handleRunPolishAudit}
             disabled={!selectedProject?.id || !selectedProject.live_url || polishAuditRunning}
             aria-busy={polishAuditRunning}
-            className="w-full flex items-center justify-center gap-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 disabled:cursor-not-allowed text-zinc-950 font-semibold text-sm py-2.5 px-4 transition cursor-pointer"
+            className="w-full flex items-center justify-center gap-2 rounded-lg bg-zinc-900 hover:bg-zinc-800 text-emerald-400 border border-emerald-500/30 disabled:opacity-50 disabled:cursor-not-allowed font-semibold text-sm py-2.5 px-4 transition cursor-pointer"
           >
             {polishAuditRunning ? (
               <>
@@ -1991,7 +1991,7 @@ export default function AuditWorkspace({ prefillProject = null }) {
                     className="rounded-lg bg-zinc-950 border border-zinc-800 p-2.5"
                   >
                     <p className="text-[10px] text-zinc-500">{label}</p>
-                    <p className="mt-1 text-sm font-mono font-semibold text-zinc-100">{value}</p>
+                    <p className="mt-1 text-sm font-mono tabular-nums font-semibold text-zinc-100">{value}</p>
                   </div>
                 ))}
               </div>
@@ -2045,130 +2045,139 @@ export default function AuditWorkspace({ prefillProject = null }) {
                 </div>
               )}
 
-              <div className="space-y-2">
-                <h3 className="text-xs font-semibold text-zinc-200">
-                  Original Copy <span className="text-zinc-500">→</span> Humanized Rewrite
-                </h3>
-                {polishAudit.rewrites?.length ? (
+              {!polishAudit.rewrites?.length && polishFindings.length === 0 ? (
+                <div className="flex items-center gap-2 rounded-lg bg-emerald-950/30 border border-emerald-800/60 px-3 py-2.5 text-xs text-emerald-300">
+                  <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-400" />
+                  <span>All copy, SEO &amp; UI polish checks passed.</span>
+                </div>
+              ) : (
+                <>
                   <div className="space-y-2">
-                    {polishAudit.rewrites.map((rewrite, index) => (
-                      <article
-                        key={`${rewrite.original}-${index}`}
-                        className="grid gap-2 md:grid-cols-2 rounded-lg bg-zinc-950 border border-zinc-800 p-3"
-                      >
-                        <div className="min-w-0">
-                          <p className="text-[10px] font-mono uppercase text-zinc-500">
-                            Original Copy
-                          </p>
-                          <p className="mt-1 text-xs text-zinc-300 whitespace-pre-wrap">
-                            {rewrite.original}
-                          </p>
-                        </div>
-                        <div className="min-w-0 rounded-lg bg-emerald-950/20 border border-emerald-900/50 p-2.5">
-                          <div className="flex items-start justify-between gap-2">
-                            <div>
-                              <p className="text-[10px] font-mono uppercase text-emerald-400">
-                                Humanized Rewrite
+                    <h3 className="text-xs font-semibold text-zinc-200">
+                      Original Copy <span className="text-zinc-500">→</span> Humanized Rewrite
+                    </h3>
+                    {polishAudit.rewrites?.length ? (
+                      <div className="space-y-2">
+                        {polishAudit.rewrites.map((rewrite, index) => (
+                          <article
+                            key={`${rewrite.original}-${index}`}
+                            className="grid gap-2 md:grid-cols-2 rounded-lg bg-zinc-950 border border-zinc-800 p-3"
+                          >
+                            <div className="min-w-0">
+                              <p className="text-[10px] font-mono uppercase text-zinc-500">
+                                Original Copy
                               </p>
-                              <p className="mt-1 text-xs text-zinc-100 whitespace-pre-wrap">
-                                {rewrite.suggested}
+                              <p className="mt-1 text-xs text-zinc-300 whitespace-pre-wrap">
+                                {rewrite.original}
                               </p>
                             </div>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                handleCopyPolishText(rewrite.suggested, `rewrite-${index}`)
-                              }
-                              className="inline-flex items-center gap-1 px-2 py-1 rounded bg-zinc-800 hover:bg-zinc-700 text-[10px] font-medium text-zinc-200 cursor-pointer shrink-0"
-                            >
-                              {copiedPolishItem === `rewrite-${index}` ? (
-                                <>
-                                  <Check className="w-3 h-3 text-emerald-400" />
-                                  Copied
-                                </>
-                              ) : (
-                                <>
-                                  <Copy className="w-3 h-3" />
-                                  Copy
-                                </>
-                              )}
-                            </button>
-                          </div>
-                        </div>
-                        <p className="text-[11px] text-zinc-500 md:col-span-2">{rewrite.reason}</p>
-                      </article>
-                    ))}
-                  </div>
-                ) : (
-                  <p className="rounded-lg bg-zinc-950 border border-zinc-800 p-3 text-xs text-zinc-400">
-                    No copy rewrites were suggested.
-                  </p>
-                )}
-              </div>
-
-              <div className="space-y-2.5">
-                <h3 className="text-xs font-semibold text-zinc-200">Polish Findings</h3>
-                {polishFindings.length === 0 ? (
-                  <p className="rounded-lg bg-zinc-950 border border-zinc-800 p-3 text-xs text-zinc-400">
-                    No UI polish or copy findings detected.
-                  </p>
-                ) : (
-                  polishFindings.map((finding, index) => (
-                    <article
-                      key={`${finding.title}-${finding.target_location}-${index}`}
-                      className="rounded-lg bg-zinc-950 border border-zinc-800 p-3 space-y-2"
-                    >
-                      <div className="flex items-center gap-2">
-                        <span
-                          className={`text-[10px] font-mono uppercase px-2 py-0.5 rounded border ${
-                            SEVERITY_STYLES[finding.severity] || SEVERITY_STYLES.info
-                          }`}
-                        >
-                          {finding.severity}
-                        </span>
-                        <h4 className="text-xs font-semibold text-zinc-100">{finding.title}</h4>
+                            <div className="min-w-0 rounded-lg bg-emerald-950/20 border border-emerald-900/50 p-2.5">
+                              <div className="flex items-start justify-between gap-2">
+                                <div>
+                                  <p className="text-[10px] font-mono uppercase text-emerald-400">
+                                    Humanized Rewrite
+                                  </p>
+                                  <p className="mt-1 text-xs text-zinc-100 whitespace-pre-wrap">
+                                    {rewrite.suggested}
+                                  </p>
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    handleCopyPolishText(rewrite.suggested, `rewrite-${index}`)
+                                  }
+                                  className="inline-flex items-center gap-1 px-2 py-1 rounded bg-zinc-800 hover:bg-zinc-700 text-[10px] font-medium text-zinc-200 cursor-pointer shrink-0"
+                                >
+                                  {copiedPolishItem === `rewrite-${index}` ? (
+                                    <>
+                                      <Check className="w-3 h-3 text-emerald-400" />
+                                      Copied
+                                    </>
+                                  ) : (
+                                    <>
+                                      <Copy className="w-3 h-3" />
+                                      Copy
+                                    </>
+                                  )}
+                                </button>
+                              </div>
+                            </div>
+                            <p className="text-[11px] text-zinc-500 md:col-span-2">{rewrite.reason}</p>
+                          </article>
+                        ))}
                       </div>
-                      <p className="text-xs text-zinc-300">{finding.description}</p>
-                      {finding.remediation_hint && (
-                        <p className="text-xs text-emerald-400/90">
-                          <strong>Fix:</strong> {finding.remediation_hint}
-                        </p>
-                      )}
-                      {finding.ai_fix_prompt && (
-                        <div className="rounded-lg bg-zinc-900 border border-zinc-800 p-2.5 space-y-2">
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="text-[10px] font-mono text-zinc-400">
-                              AI Editor Fix Prompt
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                handleCopyPolishText(finding.ai_fix_prompt, `prompt-${index}`)
-                              }
-                              className="inline-flex items-center gap-1 px-2 py-1 rounded bg-zinc-800 hover:bg-zinc-700 text-[10px] font-medium text-zinc-200 cursor-pointer"
+                    ) : (
+                      <p className="rounded-lg bg-zinc-950 border border-zinc-800 p-3 text-xs text-zinc-400">
+                        No copy rewrites were suggested.
+                      </p>
+                    )}
+                  </div>
+
+                  <div className="space-y-2.5">
+                    <h3 className="text-xs font-semibold text-zinc-200">Polish Findings</h3>
+                    {polishFindings.length === 0 ? (
+                      <p className="rounded-lg bg-zinc-950 border border-zinc-800 p-3 text-xs text-zinc-400">
+                        No UI polish or copy findings detected.
+                      </p>
+                    ) : (
+                      polishFindings.map((finding, index) => (
+                        <article
+                          key={`${finding.title}-${finding.target_location}-${index}`}
+                          className="rounded-lg bg-zinc-950 border border-zinc-800 p-3 space-y-2"
+                        >
+                          <div className="flex items-center gap-2">
+                            <span
+                              className={`text-[10px] font-mono uppercase px-2 py-0.5 rounded border ${
+                                SEVERITY_STYLES[finding.severity] || SEVERITY_STYLES.info
+                              }`}
                             >
-                              {copiedPolishItem === `prompt-${index}` ? (
-                                <>
-                                  <Check className="w-3 h-3 text-emerald-400" />
-                                  Copied
-                                </>
-                              ) : (
-                                <>
-                                  <Copy className="w-3 h-3" />
-                                  Copy Prompt
-                                </>
-                              )}
-                            </button>
+                              {finding.severity}
+                            </span>
+                            <h4 className="text-xs font-semibold text-zinc-100">{finding.title}</h4>
                           </div>
-                          <p className="text-[11px] font-mono text-zinc-300 whitespace-pre-wrap">
-                            {finding.ai_fix_prompt}
-                          </p>
-                        </div>
-                      )}
-                    </article>
-                  ))
-                )}
-              </div>
+                          <p className="text-xs text-zinc-300">{finding.description}</p>
+                          {finding.remediation_hint && (
+                            <p className="text-xs text-emerald-400/90">
+                              <strong>Fix:</strong> {finding.remediation_hint}
+                            </p>
+                          )}
+                          {finding.ai_fix_prompt && (
+                            <div className="rounded-lg bg-zinc-900 border border-zinc-800 p-2.5 space-y-2">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-[10px] font-mono text-zinc-400">
+                                  AI Editor Fix Prompt
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    handleCopyPolishText(finding.ai_fix_prompt, `prompt-${index}`)
+                                  }
+                                  className="inline-flex items-center gap-1 px-2 py-1 rounded bg-zinc-800 hover:bg-zinc-700 text-[10px] font-medium text-zinc-200 cursor-pointer"
+                                >
+                                  {copiedPolishItem === `prompt-${index}` ? (
+                                    <>
+                                      <Check className="w-3 h-3 text-emerald-400" />
+                                      Copied
+                                    </>
+                                  ) : (
+                                    <>
+                                      <Copy className="w-3 h-3" />
+                                      Copy Prompt
+                                    </>
+                                  )}
+                                </button>
+                              </div>
+                              <p className="text-[11px] font-mono text-zinc-300 whitespace-pre-wrap">
+                                {finding.ai_fix_prompt}
+                              </p>
+                            </div>
+                          )}
+                        </article>
+                      ))
+                    )}
+                  </div>
+                </>
+              )}
             </div>
           ) : (
             <p className="rounded-lg bg-zinc-950 border border-zinc-800 p-3 text-xs text-zinc-500">
@@ -2223,7 +2232,7 @@ export default function AuditWorkspace({ prefillProject = null }) {
                       )}
                     </div>
                     <div className="flex items-center gap-1.5 shrink-0">
-                      <div className="text-right">
+                      <div className="text-right tabular-nums">
                         {scoreComparison && (
                           <p className="text-[10px] font-mono text-zinc-400">{scoreComparison}</p>
                         )}
@@ -2235,7 +2244,7 @@ export default function AuditWorkspace({ prefillProject = null }) {
                           </span>
                         )}
                       </div>
-                      <span className="text-xs font-mono font-bold px-2 py-0.5 rounded bg-zinc-800 text-zinc-200">
+                      <span className="text-xs font-mono tabular-nums font-bold px-2 py-0.5 rounded bg-zinc-800 text-zinc-200">
                         {s.overall_score}/100
                       </span>
                     </div>
@@ -2274,7 +2283,7 @@ export default function AuditWorkspace({ prefillProject = null }) {
             <button
               type="submit"
               disabled={creatingKey}
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-zinc-950 font-semibold text-xs transition cursor-pointer shrink-0"
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 text-emerald-400 border border-emerald-500/30 disabled:opacity-50 font-semibold text-xs transition cursor-pointer shrink-0"
             >
               {creatingKey ? (
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -2399,7 +2408,7 @@ export default function AuditWorkspace({ prefillProject = null }) {
                   type="checkbox"
                   checked={ciFailOnGate}
                   onChange={(e) => setCiFailOnGate(e.target.checked)}
-                  className="rounded border-zinc-700 bg-zinc-900 text-emerald-500 focus:ring-emerald-500"
+                  className="rounded border-zinc-700 bg-zinc-900 text-emerald-500 accent-emerald-500 focus:ring-emerald-500"
                 />
                 <span>Block merge on fail</span>
               </label>
@@ -2420,7 +2429,7 @@ export default function AuditWorkspace({ prefillProject = null }) {
             <button
               type="button"
               onClick={handleCopyWorkflow}
-              className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-semibold text-xs transition cursor-pointer"
+              className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 text-emerald-400 border border-emerald-500/30 font-semibold text-xs transition cursor-pointer"
             >
               {copiedWorkflow ? (
                 <>
@@ -2500,7 +2509,7 @@ export default function AuditWorkspace({ prefillProject = null }) {
                   type="button"
                   onClick={() => handleSaveProjectWebhook(false)}
                   disabled={savingWebhook || !webhookUrlInput.trim()}
-                  className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-zinc-950 font-semibold text-xs transition cursor-pointer"
+                  className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 text-emerald-400 border border-emerald-500/30 disabled:opacity-50 font-semibold text-xs transition cursor-pointer"
                 >
                   {savingWebhook ? (
                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -2595,7 +2604,7 @@ export default function AuditWorkspace({ prefillProject = null }) {
                           {activeScoreComparison}
                         </span>
                       )}
-                      <div className="text-3xl font-extrabold font-mono text-zinc-100">
+                      <div className="text-3xl font-extrabold font-mono tabular-nums text-zinc-100">
                         {activeScan.overall_score}
                         <span className="text-sm text-zinc-500">/100</span>
                       </div>
@@ -2616,20 +2625,20 @@ export default function AuditWorkspace({ prefillProject = null }) {
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mt-5 pt-4 border-t border-zinc-800">
                 <div className="bg-zinc-950 rounded-lg p-3 border border-zinc-800/80">
                   <p className="text-[11px] text-zinc-400">Code Security Score</p>
-                  <p className="text-lg font-mono font-bold text-zinc-100">
+                  <p className="text-lg font-mono tabular-nums font-bold text-zinc-100">
                     {activeScan.code_score !== null ? `${activeScan.code_score}/100` : 'N/A'}
                   </p>
                 </div>
                 <div className="bg-zinc-950 rounded-lg p-3 border border-zinc-800/80">
                   <p className="text-[11px] text-zinc-400">Live Edge & Trust</p>
-                  <p className="text-lg font-mono font-bold text-zinc-100">
+                  <p className="text-lg font-mono tabular-nums font-bold text-zinc-100">
                     {activeScan.live_score !== null ? `${activeScan.live_score}/100` : 'N/A'}
                   </p>
                 </div>
                 <div className="bg-zinc-950 rounded-lg p-3 border border-zinc-800/80">
                   <p className="text-[11px] text-zinc-400">Critical / High</p>
                   <p
-                    className={`text-lg font-mono font-bold ${
+                    className={`text-lg font-mono tabular-nums font-bold ${
                       (report.counts?.critical || 0) + (report.counts?.high || 0) > 0
                         ? 'text-red-400'
                         : 'text-emerald-400'
@@ -2640,7 +2649,7 @@ export default function AuditWorkspace({ prefillProject = null }) {
                 </div>
                 <div className="bg-zinc-950 rounded-lg p-3 border border-zinc-800/80">
                   <p className="text-[11px] text-zinc-400">Total Findings</p>
-                  <p className="text-lg font-mono font-bold text-zinc-100">{findings.length}</p>
+                  <p className="text-lg font-mono tabular-nums font-bold text-zinc-100">{findings.length}</p>
                 </div>
               </div>
 
@@ -2648,7 +2657,7 @@ export default function AuditWorkspace({ prefillProject = null }) {
                 <div className="rounded-xl bg-emerald-500/10 border border-emerald-500/30 p-3.5 flex flex-wrap items-center justify-between gap-3 mt-4">
                   <div className="space-y-0.5">
                     <div className="flex items-center gap-2">
-                      <span className="text-xs font-semibold text-emerald-300">
+                      <span className="text-xs font-semibold tabular-nums text-emerald-300">
                         Projected Readiness Score: {projectedSummary.projectedOverall}/100
                       </span>
                       {projectedSummary.delta > 0 && (
@@ -2672,7 +2681,7 @@ export default function AuditWorkspace({ prefillProject = null }) {
                         type="checkbox"
                         checked={hideCheckedFindings}
                         onChange={(e) => setHideCheckedFindings(e.target.checked)}
-                        className="rounded border-zinc-700 bg-zinc-900 text-emerald-500 focus:ring-emerald-500"
+                        className="rounded border-zinc-700 bg-zinc-900 text-emerald-500 accent-emerald-500 focus:ring-emerald-500"
                       />
                       Hide fixed ({projectedSummary.checkedCount})
                     </label>
@@ -2791,7 +2800,7 @@ export default function AuditWorkspace({ prefillProject = null }) {
                   <h4 className="text-xs font-semibold uppercase tracking-wider text-zinc-300">
                     Scan Comparison
                   </h4>
-                  <div className="flex items-center gap-2 text-[11px] font-mono">
+                  <div className="flex items-center gap-2 text-[11px] font-mono tabular-nums">
                     <span className="px-2 py-0.5 rounded bg-emerald-950/70 text-emerald-300 border border-emerald-800">
                       Fixed: {fixedCount}
                     </span>
@@ -2905,50 +2914,52 @@ export default function AuditWorkspace({ prefillProject = null }) {
                         isMarkedFixed ? 'opacity-60' : ''
                       }`}
                     >
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="flex items-center gap-2 min-w-0">
-                          <span
-                            className={`text-[10px] font-mono uppercase px-2 py-0.5 rounded border font-semibold ${
-                              SEVERITY_STYLES[item.severity] || SEVERITY_STYLES.info
-                            }`}
-                          >
-                            {item.severity}
-                          </span>
-                          <span
-                            className={`text-[10px] font-mono uppercase px-2 py-0.5 rounded border font-semibold ${
-                              FINDING_STATUS_STYLES[item.status] || FINDING_STATUS_STYLES.NEW
-                            }`}
-                          >
-                            {item.status}
-                          </span>
-                          <h4 className="text-sm font-semibold text-zinc-100">{item.title}</h4>
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span
+                              className={`text-[10px] font-mono uppercase px-2 py-0.5 rounded border font-semibold ${
+                                SEVERITY_STYLES[item.severity] || SEVERITY_STYLES.info
+                              }`}
+                            >
+                              {item.severity}
+                            </span>
+                            <span
+                              className={`text-[10px] font-mono uppercase px-2 py-0.5 rounded border font-semibold ${
+                                FINDING_STATUS_STYLES[item.status] || FINDING_STATUS_STYLES.NEW
+                              }`}
+                            >
+                              {item.status}
+                            </span>
+                            <h4 className="text-sm font-semibold text-zinc-100">{item.title}</h4>
+                          </div>
+                          {item.target_location && (
+                            <p className="text-[11px] font-mono text-zinc-500 break-all">
+                              {item.target_location}
+                            </p>
+                          )}
                         </div>
-                        <div className="flex items-center gap-2">
-                          <span className="text-[11px] font-mono text-zinc-500">
-                            {item.target_location}
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() => toggleFindingChecked(checklistKey)}
-                            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-medium transition cursor-pointer shrink-0 ${
-                              isMarkedFixed
-                                ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
-                                : 'bg-zinc-950 hover:bg-zinc-800 border-zinc-800 text-zinc-400 hover:text-zinc-200'
-                            }`}
-                          >
-                            {isMarkedFixed ? (
-                              <>
-                                <CheckSquare className="w-3.5 h-3.5 text-emerald-400" />
-                                Fixed Locally
-                              </>
-                            ) : (
-                              <>
-                                <Square className="w-3.5 h-3.5" />
-                                Mark Fixed
-                              </>
-                            )}
-                          </button>
-                        </div>
+                        <button
+                          type="button"
+                          onClick={() => toggleFindingChecked(checklistKey)}
+                          className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-medium transition cursor-pointer shrink-0 ${
+                            isMarkedFixed
+                              ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                              : 'bg-zinc-950 hover:bg-zinc-800 border-zinc-800 text-zinc-400 hover:text-zinc-200'
+                          }`}
+                        >
+                          {isMarkedFixed ? (
+                            <>
+                              <CheckSquare className="w-3.5 h-3.5 text-emerald-400" />
+                              Fixed Locally
+                            </>
+                          ) : (
+                            <>
+                              <Square className="w-3.5 h-3.5" />
+                              Mark Fixed
+                            </>
+                          )}
+                        </button>
                       </div>
 
                       <p className="text-xs text-zinc-300 leading-relaxed">{item.description}</p>

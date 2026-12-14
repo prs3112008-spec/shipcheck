@@ -100,8 +100,17 @@ export default function BlueprintWorkspace({ onLaunchAudit }) {
     let active = true;
 
     apiRequest('/api/blueprints')
-      .then((data) => {
-        if (active) setBlueprints(data.blueprints || []);
+      .then(async (data) => {
+        if (!active) return;
+        const list = data.blueprints || [];
+        setBlueprints(list);
+        if (list.length > 0) {
+          const detail = await apiRequest(`/api/blueprints/${list[0].id}`);
+          if (active) {
+            setActiveBlueprint((prev) => prev || detail.blueprint);
+            setActiveDocKey('prd');
+          }
+        }
       })
       .catch((err) => {
         if (active) setError(err.message);
@@ -432,7 +441,7 @@ export default function BlueprintWorkspace({ onLaunchAudit }) {
                         live_url: activeBlueprint.live_url || '',
                       })
                     }
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-semibold text-xs transition cursor-pointer"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 text-emerald-400 border border-emerald-500/30 font-semibold text-xs transition cursor-pointer"
                   >
                     <ShieldCheck className="w-3.5 h-3.5" />
                     Audit This Project
@@ -461,7 +470,7 @@ export default function BlueprintWorkspace({ onLaunchAudit }) {
                   type="button"
                   onClick={handleDownloadZip}
                   disabled={downloading}
-                  className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-xs font-semibold text-zinc-950 transition cursor-pointer"
+                  className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-emerald-500/30 text-xs font-semibold text-emerald-400 disabled:opacity-50 disabled:cursor-not-allowed transition cursor-pointer"
                 >
                   {downloading ? (
                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
