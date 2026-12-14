@@ -91,6 +91,22 @@ export default function App() {
   }, [publicSlug]);
 
   useEffect(() => {
+    if (publicSlug) return undefined;
+
+    function handleAuthExpired(event) {
+      setStoredToken('');
+      setUser(null);
+      setPassword('');
+      setAuthError(event?.detail?.message || 'Session expired. Please sign in again.');
+    }
+
+    window.addEventListener('shipcheck:auth-expired', handleAuthExpired);
+    return () => {
+      window.removeEventListener('shipcheck:auth-expired', handleAuthExpired);
+    };
+  }, [publicSlug]);
+
+  useEffect(() => {
     if (publicSlug) return;
     let active = true;
     const token = getStoredToken();
@@ -114,6 +130,22 @@ export default function App() {
 
     return () => {
       active = false;
+    };
+  }, [publicSlug]);
+
+  useEffect(() => {
+    if (publicSlug) return undefined;
+
+    function handleAuthExpired(event) {
+      setStoredToken('');
+      setUser(null);
+      setPassword('');
+      setAuthError(event?.detail?.message || 'Session expired. Please sign in again.');
+    }
+
+    window.addEventListener('shipcheck:auth-expired', handleAuthExpired);
+    return () => {
+      window.removeEventListener('shipcheck:auth-expired', handleAuthExpired);
     };
   }, [publicSlug]);
 

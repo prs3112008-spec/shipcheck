@@ -317,6 +317,7 @@ router.post('/:id/polish-audit', async (req, res, next) => {
       },
       checks: polishResult.checks,
       brokenLinks: polishResult.brokenLinks,
+      heavyImages: polishResult.heavyImages,
       copyScore: copyResult.copyScore,
       rewrites: copyResult.rewrites,
       ranAt: new Date().toISOString(),

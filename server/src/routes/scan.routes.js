@@ -167,7 +167,7 @@ router.post('/verify-domain/:projectId', async (req, res, next) => {
 
     if (check.verified && !project.is_verified) {
       await pool.query(
-        `UPDATE projects SET is_verified = true WHERE id = $1 AND user_id = $2`,
+        `UPDATE projects SET is_verified = true, verified_at = NOW() WHERE id = $1 AND user_id = $2`,
         [project.id, req.user.id]
       );
     }

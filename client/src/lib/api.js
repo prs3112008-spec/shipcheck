@@ -35,7 +35,24 @@ export async function apiRequest(path, { method = 'GET', body, isFormData = fals
   const data = await response.json().catch(() => ({}));
 
   if (!response.ok) {
-    throw new Error(data.error || `Request failed with status ${response.status}`);
+    if (
+      response.status === 401 &&
+      token &&
+      !path.startsWith('/api/auth/login') &&
+      !path.startsWith('/api/auth/register')
+    ) {
+      setStoredToken('');
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(
+          new CustomEvent('shipcheck:auth-expired', {
+            detail: { message: data.error || 'Session expired. Please sign in again.' },
+          })
+        );
+      }
+    }
+    const detailMessage =
+      Array.isArray(data.details) && data.details[0]?.message ? `: ${data.details[0].message}` : '';
+    throw new Error((data.error || `Request failed with status ${response.status}`) + detailMessage);
   }
 
   return data;

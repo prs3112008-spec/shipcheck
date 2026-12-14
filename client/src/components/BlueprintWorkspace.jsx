@@ -78,6 +78,8 @@ export default function BlueprintWorkspace({ onLaunchAudit }) {
   const [activeDocKey, setActiveDocKey] = useState('prd');
 
   const [loadingList, setLoadingList] = useState(true);
+  const [selectingId, setSelectingId] = useState('');
+  const [deletingId, setDeletingId] = useState('');
   const [generating, setGenerating] = useState(false);
   const [downloading, setDownloading] = useState(false);
   const [copiedDoc, setCopiedDoc] = useState('');
@@ -146,18 +148,25 @@ export default function BlueprintWorkspace({ onLaunchAudit }) {
   }
 
   async function handleSelectBlueprint(id) {
+    if (!id || selectingId) return;
     setError('');
+    setSelectingId(id);
     try {
       const data = await apiRequest(`/api/blueprints/${id}`);
       setActiveBlueprint(data.blueprint);
       setActiveDocKey('prd');
     } catch (err) {
       setError(err.message);
+    } finally {
+      setSelectingId('');
     }
   }
 
   async function handleDeleteBlueprint(id, e) {
     e.stopPropagation();
+    if (!id || deletingId) return;
+    setError('');
+    setDeletingId(id);
     try {
       await apiRequest(`/api/blueprints/${id}`, { method: 'DELETE' });
       if (activeBlueprint?.id === id) {
@@ -167,6 +176,8 @@ export default function BlueprintWorkspace({ onLaunchAudit }) {
       await loadBlueprints();
     } catch (err) {
       setError(err.message);
+    } finally {
+      setDeletingId('');
     }
   }
 
@@ -204,11 +215,15 @@ export default function BlueprintWorkspace({ onLaunchAudit }) {
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
-  function handleCopyCurrentDoc() {
+  async function handleCopyCurrentDoc() {
     if (!activeBlueprint?.docs_json?.[activeDocKey]) return;
-    navigator.clipboard.writeText(activeBlueprint.docs_json[activeDocKey]);
-    setCopiedDoc(activeDocKey);
-    setTimeout(() => setCopiedDoc(''), 2000);
+    try {
+      await navigator.clipboard.writeText(activeBlueprint.docs_json[activeDocKey]);
+      setCopiedDoc(activeDocKey);
+      setTimeout(() => setCopiedDoc(''), 2000);
+    } catch (err) {
+      setError(err.message || 'Failed to copy document to clipboard.');
+    }
   }
 
   return (
@@ -341,16 +356,26 @@ export default function BlueprintWorkspace({ onLaunchAudit }) {
                     }`}
                   >
                     <div className="min-w-0">
-                      <p className="text-sm font-medium text-zinc-100 truncate">{bp.app_name}</p>
+                      <p className="text-sm font-medium text-zinc-100 truncate">
+                        {bp.app_name}
+                        {selectingId === bp.id && (
+                          <Loader2 className="inline w-3 h-3 ml-1.5 animate-spin text-emerald-400" />
+                        )}
+                      </p>
                       <p className="text-xs text-zinc-500 truncate">{bp.prompt_summary}</p>
                     </div>
                     <button
                       type="button"
+                      disabled={deletingId === bp.id}
                       onClick={(e) => handleDeleteBlueprint(bp.id, e)}
                       title="Delete blueprint"
-                      className="p-1.5 text-zinc-500 hover:text-red-400 rounded transition cursor-pointer"
+                      className="p-1.5 text-zinc-500 hover:text-red-400 disabled:opacity-50 rounded transition cursor-pointer"
                     >
-                      <Trash2 className="w-3.5 h-3.5" />
+                      {deletingId === bp.id ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Trash2 className="w-3.5 h-3.5" />
+                      )}
                     </button>
                   </div>
                 );

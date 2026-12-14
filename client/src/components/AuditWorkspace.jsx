@@ -31,6 +31,7 @@ import {
   Bell,
   Send,
   Activity,
+  Pencil,
 } from 'lucide-react';
 import { apiRequest } from '../lib/api';
 
@@ -427,28 +428,46 @@ function getSavedPolishAudit(scan) {
   return { ...uiPolish, findings };
 }
 
+function getSavedLoadTest(scan) {
+  const loadTest = scan?.report_json?.loadTest ?? null;
+  if (!loadTest) return null;
+
+  const reportFindings = Array.isArray(scan?.report_json?.findings)
+    ? scan.report_json.findings
+    : [];
+  const findings = reportFindings.filter((finding) => finding?.module === 'loadTester');
+  return { loadTest, findings };
+}
+
 export default function AuditWorkspace({ prefillProject = null }) {
   const [projects, setProjects] = useState([]);
   const [selectedProjectId, setSelectedProjectId] = useState('');
   const [showNewProject, setShowNewProject] = useState(false);
 
-  // New project form state
+  // New / Edit project form state
   const [newProjName, setNewProjName] = useState('');
   const [newProjRepo, setNewProjRepo] = useState('');
   const [newProjUrl, setNewProjUrl] = useState('');
   const [creatingProj, setCreatingProj] = useState(false);
+  const [editingProj, setEditingProj] = useState(false);
+  const [confirmDeleteProj, setConfirmDeleteProj] = useState(false);
+  const [deletingProj, setDeletingProj] = useState(false);
+  const [projectFormError, setProjectFormError] = useState('');
 
   // Ad-hoc / override scan inputs
   const [projectName, setProjectName] = useState(prefillProject?.project_name || '');
   const [repoUrl, setRepoUrl] = useState(prefillProject?.repo_url || '');
   const [liveUrl, setLiveUrl] = useState(prefillProject?.live_url || '');
   const [zipFile, setZipFile] = useState(null);
+  const zipInputRef = useRef(null);
   const [protectedPathsInput, setProtectedPathsInput] = useState('');
   const [probeBearerToken, setProbeBearerToken] = useState('');
 
   // Domain verification state
   const [verifyInfo, setVerifyInfo] = useState(null);
+  const [verifyError, setVerifyError] = useState('');
   const [verifyingDomain, setVerifyingDomain] = useState(false);
+  const [copiedVerifyTag, setCopiedVerifyTag] = useState(false);
   const [loadTestPreset, setLoadTestPreset] = useState(LOAD_TEST_PRESETS[1]);
   const [loadTestRunning, setLoadTestRunning] = useState(false);
   const [loadTestResult, setLoadTestResult] = useState(null);
@@ -469,9 +488,11 @@ export default function AuditWorkspace({ prefillProject = null }) {
   const [hideCheckedFindings, setHideCheckedFindings] = useState(false);
   const [severityFilter, setSeverityFilter] = useState('all');
   const [copiedIdx, setCopiedIdx] = useState(null);
+  const [promptCopyError, setPromptCopyError] = useState('');
   const [sharingScan, setSharingScan] = useState(false);
   const sharingLockRef = useRef(false);
   const [copiedShareType, setCopiedShareType] = useState('');
+  const [shareError, setShareError] = useState('');
   const [error, setError] = useState('');
   const [apiKeys, setApiKeys] = useState([]);
   const [newKeyName, setNewKeyName] = useState('');
@@ -737,8 +758,16 @@ export default function AuditWorkspace({ prefillProject = null }) {
 
   function handleSelectProject(id) {
     setSelectedProjectId(id);
+    setShowNewProject(false);
+    setEditingProj(false);
+    setConfirmDeleteProj(false);
+    setProjectFormError('');
     setVerifyInfo(null);
+    setVerifyError('');
+    setCopiedVerifyTag(false);
     setError('');
+    setShareError('');
+    setPromptCopyError('');
     setPolishAuditError('');
     setLoadTestResult(null);
     setLoadTestFindings([]);
@@ -757,10 +786,32 @@ export default function AuditWorkspace({ prefillProject = null }) {
     }
   }
 
+  function openNewProjectForm() {
+    setShowNewProject((v) => !v);
+    setEditingProj(false);
+    setConfirmDeleteProj(false);
+    setProjectFormError('');
+    setNewProjName('');
+    setNewProjRepo('');
+    setNewProjUrl('');
+  }
+
+  function openEditProjectForm() {
+    if (!selectedProject) return;
+    setShowNewProject(false);
+    setConfirmDeleteProj(false);
+    setProjectFormError('');
+    setNewProjName(selectedProject.name || '');
+    setNewProjRepo(selectedProject.repo_url || '');
+    setNewProjUrl(selectedProject.live_url || '');
+    setEditingProj(true);
+  }
+
   async function handleCreateProject(e) {
     e.preventDefault();
+    if (creatingProj) return;
     setCreatingProj(true);
-    setError('');
+    setProjectFormError('');
 
     try {
       const payload = { name: newProjName.trim() };
@@ -775,6 +826,9 @@ export default function AuditWorkspace({ prefillProject = null }) {
       const created = data.project;
       setProjects((prev) => [created, ...prev]);
       setSelectedProjectId(created.id);
+      setVerifyInfo(null);
+      setVerifyError('');
+      setCopiedVerifyTag(false);
       setLoadTestResult(null);
       setLoadTestFindings([]);
       setLoadTestError('');
@@ -789,16 +843,83 @@ export default function AuditWorkspace({ prefillProject = null }) {
       setShowNewProject(false);
       setPolishAuditError('');
     } catch (err) {
-      setError(err.message);
+      setProjectFormError(err.message || 'Failed to save project.');
     } finally {
       setCreatingProj(false);
     }
   }
 
+  async function handleUpdateProject(e) {
+    e.preventDefault();
+    if (!selectedProject?.id || creatingProj) return;
+    setCreatingProj(true);
+    setProjectFormError('');
+
+    try {
+      const payload = {
+        name: newProjName.trim(),
+        repo_url: newProjRepo.trim() || null,
+        live_url: newProjUrl.trim() || null,
+      };
+      const data = await apiRequest(`/api/projects/${selectedProject.id}`, {
+        method: 'PATCH',
+        body: payload,
+      });
+
+      const updated = data.project;
+      setProjects((prev) =>
+        prev.map((p) => (p.id === updated.id ? { ...p, ...updated } : p))
+      );
+      setProjectName(updated.name || '');
+      setRepoUrl(updated.repo_url || '');
+      setLiveUrl(updated.live_url || '');
+      setVerifyInfo(null);
+      setVerifyError('');
+      setCopiedVerifyTag(false);
+      setEditingProj(false);
+    } catch (err) {
+      setProjectFormError(err.message || 'Failed to update project.');
+    } finally {
+      setCreatingProj(false);
+    }
+  }
+
+  async function handleDeleteProject() {
+    if (!selectedProject?.id || deletingProj) return;
+    setDeletingProj(true);
+    setProjectFormError('');
+
+    try {
+      const deletedId = selectedProject.id;
+      await apiRequest(`/api/projects/${deletedId}`, { method: 'DELETE' });
+      setProjects((prev) => prev.filter((p) => p.id !== deletedId));
+      setSelectedProjectId('');
+      setProjectName('');
+      setRepoUrl('');
+      setLiveUrl('');
+      setVerifyInfo(null);
+      setVerifyError('');
+      setCopiedVerifyTag(false);
+      setConfirmDeleteProj(false);
+      setEditingProj(false);
+      setLoadTestResult(null);
+      setLoadTestFindings([]);
+      setLoadTestError('');
+      setWebhookUrlInput('');
+      setWebhookFeedback(null);
+      setPolishAuditError('');
+    } catch (err) {
+      setProjectFormError(err.message || 'Failed to delete project.');
+    } finally {
+      setDeletingProj(false);
+    }
+  }
+
   async function handleVerifyDomain() {
-    if (!selectedProjectId) return;
+    if (!selectedProjectId || verifyingDomain) return;
     setVerifyingDomain(true);
-    setError('');
+    setVerifyInfo(null);
+    setVerifyError('');
 
     try {
       const res = await apiRequest(`/api/scans/verify-domain/${selectedProjectId}`, {
@@ -811,9 +932,22 @@ export default function AuditWorkspace({ prefillProject = null }) {
         );
       }
     } catch (err) {
-      setError(err.message);
+      setVerifyError(err.message || 'Domain verification check failed.');
     } finally {
       setVerifyingDomain(false);
+    }
+  }
+
+  async function handleCopyVerifyTag() {
+    if (!selectedProject?.verification_token) return;
+    const tag = `<meta name="shipcheck-verify" content="${selectedProject.verification_token}" />`;
+    try {
+      await navigator.clipboard.writeText(tag);
+      setCopiedVerifyTag(true);
+      setVerifyError('');
+      setTimeout(() => setCopiedVerifyTag(false), 2000);
+    } catch (err) {
+      setVerifyError(err.message || 'Failed to copy verification meta tag.');
     }
   }
 
@@ -970,6 +1104,7 @@ export default function AuditWorkspace({ prefillProject = null }) {
       activateScan(data.scan);
       setSeverityFilter('all');
       setZipFile(null);
+      if (zipInputRef.current) zipInputRef.current.value = '';
 
       const scanListData = await apiRequest('/api/scans');
       setScans(scanListData.scans || []);
@@ -993,10 +1128,15 @@ export default function AuditWorkspace({ prefillProject = null }) {
     }
   }
 
-  function handleCopyPrompt(promptText, idx) {
-    navigator.clipboard.writeText(promptText);
-    setCopiedIdx(idx);
-    setTimeout(() => setCopiedIdx(null), 2000);
+  async function handleCopyPrompt(promptText, idx) {
+    setPromptCopyError('');
+    try {
+      await navigator.clipboard.writeText(promptText);
+      setCopiedIdx(idx);
+      setTimeout(() => setCopiedIdx(null), 2000);
+    } catch (err) {
+      setPromptCopyError(err.message || 'Failed to copy fix prompt to clipboard.');
+    }
   }
 
   function handleDownloadMarkdown() {
@@ -1024,7 +1164,7 @@ export default function AuditWorkspace({ prefillProject = null }) {
     const scanId = activeScan.id;
     sharingLockRef.current = true;
     setSharingScan(true);
-    setError('');
+    setShareError('');
 
     try {
       const nextPublic = !activeScan.is_public;
@@ -1055,17 +1195,22 @@ export default function AuditWorkspace({ prefillProject = null }) {
         )
       );
     } catch (err) {
-      setError(err.message);
+      setShareError(err.message || 'Failed to update public share setting.');
     } finally {
       sharingLockRef.current = false;
       setSharingScan(false);
     }
   }
 
-  function handleCopyShareText(text, type) {
-    navigator.clipboard.writeText(text);
-    setCopiedShareType(type);
-    setTimeout(() => setCopiedShareType(''), 2000);
+  async function handleCopyShareText(text, type) {
+    setShareError('');
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedShareType(type);
+      setTimeout(() => setCopiedShareType(''), 2000);
+    } catch (err) {
+      setShareError(err.message || 'Failed to copy share text to clipboard.');
+    }
   }
 
   const selectedProject = projects.find((p) => p.id === selectedProjectId);
@@ -1096,6 +1241,12 @@ export default function AuditWorkspace({ prefillProject = null }) {
 
   const activeScanPolish =
     activeScan?.id === latestProjectScan?.id ? getSavedPolishAudit(activeScan) : null;
+  const activeScanLoadTest =
+    activeScan?.id === latestProjectScan?.id ? getSavedLoadTest(activeScan) : null;
+  const displayedLoadTest = loadTestResult ?? activeScanLoadTest?.loadTest ?? null;
+  const displayedLoadTestFindings = loadTestResult
+    ? loadTestFindings
+    : activeScanLoadTest?.findings ?? [];
   const polishAudit =
     polishAuditResult?.projectId === selectedProject?.id
       ? polishAuditResult?.uiPolish ?? null
@@ -1209,23 +1360,54 @@ export default function AuditWorkspace({ prefillProject = null }) {
       <div className="lg:col-span-5 space-y-6">
         {/* Saved Project Selector */}
         <div className="bg-zinc-900 border border-zinc-800 rounded-xl p-5 space-y-3">
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between gap-2">
             <h2 className="text-sm font-semibold text-zinc-100">Saved Projects</h2>
-            <button
-              type="button"
-              onClick={() => setShowNewProject((v) => !v)}
-              className="flex items-center gap-1 text-xs text-emerald-400 hover:text-emerald-300 font-medium cursor-pointer"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              {showNewProject ? 'Cancel' : 'New Project'}
-            </button>
+            <div className="flex items-center gap-2">
+              {!showNewProject && !editingProj && selectedProject?.id && (
+                <>
+                  <button
+                    type="button"
+                    onClick={openEditProjectForm}
+                    title="Edit selected project"
+                    className="inline-flex items-center gap-1 text-xs text-zinc-400 hover:text-zinc-200 font-medium cursor-pointer"
+                  >
+                    <Pencil className="w-3 h-3" />
+                    Edit
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setConfirmDeleteProj((v) => !v);
+                      setProjectFormError('');
+                    }}
+                    title="Delete selected project"
+                    className="inline-flex items-center gap-1 text-xs text-zinc-400 hover:text-red-400 font-medium cursor-pointer"
+                  >
+                    <Trash2 className="w-3 h-3" />
+                    Delete
+                  </button>
+                </>
+              )}
+              <button
+                type="button"
+                onClick={editingProj ? () => { setEditingProj(false); setProjectFormError(''); } : openNewProjectForm}
+                className="flex items-center gap-1 text-xs text-emerald-400 hover:text-emerald-300 font-medium cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                {showNewProject || editingProj ? 'Cancel' : 'New Project'}
+              </button>
+            </div>
           </div>
 
-          {showNewProject ? (
-            <form onSubmit={handleCreateProject} className="space-y-2.5 pt-1">
+          {showNewProject || editingProj ? (
+            <form
+              onSubmit={editingProj ? handleUpdateProject : handleCreateProject}
+              className="space-y-2.5 pt-1"
+            >
               <input
                 type="text"
                 required
+                minLength={2}
                 placeholder="Project Name (e.g., Secure Voting System)"
                 value={newProjName}
                 onChange={(e) => setNewProjName(e.target.value)}
@@ -1245,33 +1427,81 @@ export default function AuditWorkspace({ prefillProject = null }) {
                 onChange={(e) => setNewProjUrl(e.target.value)}
                 className="w-full rounded-lg bg-zinc-950 border border-zinc-800 px-3 py-2 text-xs text-zinc-100"
               />
+              {projectFormError && (
+                <div
+                  role="alert"
+                  className="rounded-lg bg-red-950/60 border border-red-800 p-2.5 text-xs text-red-300"
+                >
+                  {projectFormError}
+                </div>
+              )}
               <button
                 type="submit"
                 disabled={creatingProj}
-                className="w-full py-2 rounded-lg bg-zinc-100 hover:bg-white text-zinc-950 font-semibold text-xs cursor-pointer"
+                className="w-full flex items-center justify-center gap-1.5 py-2 rounded-lg bg-zinc-100 hover:bg-white disabled:opacity-60 disabled:cursor-not-allowed text-zinc-950 font-semibold text-xs cursor-pointer"
               >
-                {creatingProj ? 'Saving...' : 'Save Project'}
+                {creatingProj && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                {creatingProj
+                  ? 'Saving...'
+                  : editingProj
+                    ? 'Update Project'
+                    : 'Save Project'}
               </button>
             </form>
           ) : (
-            <select
-              value={selectedProjectId}
-              onChange={(e) => handleSelectProject(e.target.value)}
-              className="w-full rounded-lg bg-zinc-950 border border-zinc-800 px-3 py-2 text-sm text-zinc-100 focus:outline-none focus:border-emerald-500"
-            >
-              <option value="">-- Custom / One-Off Scan --</option>
-              {projects.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name} {p.is_verified ? '(Verified)' : ''}
-                </option>
-              ))}
-            </select>
+            <div className="space-y-2">
+              <select
+                value={selectedProjectId}
+                onChange={(e) => handleSelectProject(e.target.value)}
+                className="w-full rounded-lg bg-zinc-950 border border-zinc-800 px-3 py-2 text-sm text-zinc-100 focus:outline-none focus:border-emerald-500"
+              >
+                <option value="">-- Custom / One-Off Scan --</option>
+                {projects.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name} {p.is_verified ? '(Verified)' : ''}
+                  </option>
+                ))}
+              </select>
+
+              {confirmDeleteProj && selectedProject?.id && (
+                <div className="rounded-lg bg-red-950/30 border border-red-800/70 p-2.5 space-y-2">
+                  <p className="text-xs text-red-200">
+                    Delete saved project <strong>{selectedProject.name}</strong>? Past scan
+                    history will be kept.
+                  </p>
+                  {projectFormError && (
+                    <p role="alert" className="text-xs text-red-300">
+                      {projectFormError}
+                    </p>
+                  )}
+                  <div className="flex items-center justify-end gap-2">
+                    <button
+                      type="button"
+                      disabled={deletingProj}
+                      onClick={() => setConfirmDeleteProj(false)}
+                      className="px-2.5 py-1 rounded bg-zinc-800 hover:bg-zinc-700 text-xs text-zinc-200 cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      disabled={deletingProj}
+                      onClick={handleDeleteProject}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-red-600 hover:bg-red-500 disabled:opacity-60 text-xs font-semibold text-white cursor-pointer"
+                    >
+                      {deletingProj && <Loader2 className="w-3 h-3 animate-spin" />}
+                      Confirm Delete
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
           )}
 
           {/* Domain Ownership Verification Box */}
           {selectedProject?.live_url && (
             <div className="rounded-lg bg-zinc-950 border border-zinc-800 p-3 space-y-2">
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-2">
                 <span className="text-xs font-medium text-zinc-300 flex items-center gap-1.5">
                   {selectedProject.is_verified ? (
                     <>
@@ -1290,22 +1520,72 @@ export default function AuditWorkspace({ prefillProject = null }) {
                   type="button"
                   onClick={handleVerifyDomain}
                   disabled={verifyingDomain}
-                  className="px-2.5 py-1 rounded bg-zinc-800 hover:bg-zinc-700 text-xs text-zinc-200 cursor-pointer"
+                  aria-busy={verifyingDomain}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-zinc-800 hover:bg-zinc-700 disabled:opacity-50 disabled:cursor-not-allowed text-xs text-zinc-200 cursor-pointer shrink-0"
                 >
+                  {verifyingDomain && <Loader2 className="w-3 h-3 animate-spin" />}
                   {verifyingDomain ? 'Checking...' : 'Verify Tag'}
                 </button>
               </div>
 
               {!selectedProject.is_verified && selectedProject.verification_token && (
-                <code className="block text-[11px] font-mono bg-zinc-900 text-emerald-300 p-2 rounded border border-zinc-800 overflow-x-auto">
-                  {`<meta name="shipcheck-verify" content="${selectedProject.verification_token}" />`}
-                </code>
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] text-zinc-400">
+                      Add inside <code className="text-zinc-300">&lt;head&gt;</code> of{' '}
+                      <span className="font-mono text-zinc-300">{selectedProject.live_url}</span>:
+                    </span>
+                    <button
+                      type="button"
+                      onClick={handleCopyVerifyTag}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-zinc-800 hover:bg-zinc-700 text-[10px] font-medium text-zinc-200 cursor-pointer shrink-0"
+                    >
+                      {copiedVerifyTag ? (
+                        <>
+                          <Check className="w-3 h-3 text-emerald-400" />
+                          Copied Tag
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="w-3 h-3" />
+                          Copy Tag
+                        </>
+                      )}
+                    </button>
+                  </div>
+                  <code className="block text-[11px] font-mono bg-zinc-900 text-emerald-300 p-2 rounded border border-zinc-800 overflow-x-auto">
+                    {`<meta name="shipcheck-verify" content="${selectedProject.verification_token}" />`}
+                  </code>
+                </div>
+              )}
+
+              {verifyError && (
+                <div
+                  role="alert"
+                  className="rounded-lg bg-red-950/60 border border-red-800 px-2.5 py-2 text-xs text-red-300"
+                >
+                  {verifyError}
+                </div>
               )}
 
               {verifyInfo && (
-                <p className="text-xs text-zinc-400">
-                  {verifyInfo.verified ? 'Verified successfully!' : verifyInfo.reason}
-                </p>
+                <div
+                  role="status"
+                  className={`rounded-lg border px-2.5 py-2 text-xs ${
+                    verifyInfo.verified
+                      ? 'bg-emerald-950/50 border-emerald-800 text-emerald-300'
+                      : 'bg-amber-950/40 border-amber-800 text-amber-200'
+                  }`}
+                >
+                  {verifyInfo.verified ? (
+                    'Verified successfully! Deep probe and load testing are now enabled.'
+                  ) : (
+                    <span>
+                      {verifyInfo.status_code ? `HTTP ${verifyInfo.status_code}: ` : ''}
+                      {verifyInfo.reason || 'Verification meta tag was not detected.'}
+                    </span>
+                  )}
+                </div>
               )}
             </div>
           )}
@@ -1366,11 +1646,27 @@ export default function AuditWorkspace({ prefillProject = null }) {
               Or Upload Local Project ZIP (Max 15 MB)
             </label>
             <input
+              ref={zipInputRef}
               type="file"
               accept=".zip"
               onChange={(e) => setZipFile(e.target.files?.[0] || null)}
               className="w-full text-xs text-zinc-400 file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-semibold file:bg-zinc-800 file:text-zinc-200 hover:file:bg-zinc-700"
             />
+            {zipFile && (
+              <div className="mt-1.5 flex items-center justify-between gap-2 text-[11px] text-zinc-400">
+                <span className="truncate font-mono">{zipFile.name}</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setZipFile(null);
+                    if (zipInputRef.current) zipInputRef.current.value = '';
+                  }}
+                  className="text-zinc-400 hover:text-zinc-200 underline cursor-pointer shrink-0"
+                >
+                  Clear
+                </button>
+              </div>
+            )}
           </div>
 
           <div className="rounded-xl bg-zinc-950/80 border border-zinc-800 p-3.5 space-y-3">
@@ -1518,29 +1814,29 @@ export default function AuditWorkspace({ prefillProject = null }) {
             )}
           </button>
 
-          {loadTestResult && (
+          {displayedLoadTest && (
             <div className="space-y-4 border-t border-zinc-800 pt-4">
               <div className="flex items-center justify-between gap-2">
                 <h3 className="text-xs font-semibold text-zinc-200">Load Test Metrics</h3>
-                {loadTestResult.ranAt && (
+                {displayedLoadTest.ranAt && (
                   <span className="text-[10px] text-zinc-500">
-                    {new Date(loadTestResult.ranAt).toLocaleString()}
+                    {new Date(displayedLoadTest.ranAt).toLocaleString()}
                   </span>
                 )}
               </div>
 
               <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
                 {[
-                  ['Cold Start', `${formatLoadMetric(loadTestResult.metrics?.coldStartMs)} ms`],
-                  ['Avg Latency', `${formatLoadMetric(loadTestResult.metrics?.latency?.avg, 1)} ms`],
-                  ['p50 Latency', `${formatLoadMetric(loadTestResult.metrics?.latency?.p50, 1)} ms`],
-                  ['p95 Latency', `${formatLoadMetric(loadTestResult.metrics?.latency?.p95, 1)} ms`],
-                  ['p99 Latency', `${formatLoadMetric(loadTestResult.metrics?.latency?.p99, 1)} ms`],
-                  ['Requests/sec', formatLoadMetric(loadTestResult.metrics?.throughputRps, 1)],
-                  ['2xx Responses', formatLoadMetric(loadTestResult.metrics?.status2xx)],
-                  ['429 Rate Limited', formatLoadMetric(loadTestResult.metrics?.status429)],
-                  ['5xx Errors', formatLoadMetric(loadTestResult.metrics?.status5xx)],
-                  ['Total Requests', formatLoadMetric(loadTestResult.metrics?.totalRequests)],
+                  ['Cold Start', `${formatLoadMetric(displayedLoadTest.metrics?.coldStartMs)} ms`],
+                  ['Avg Latency', `${formatLoadMetric(displayedLoadTest.metrics?.latency?.avg, 1)} ms`],
+                  ['p50 Latency', `${formatLoadMetric(displayedLoadTest.metrics?.latency?.p50, 1)} ms`],
+                  ['p95 Latency', `${formatLoadMetric(displayedLoadTest.metrics?.latency?.p95, 1)} ms`],
+                  ['p99 Latency', `${formatLoadMetric(displayedLoadTest.metrics?.latency?.p99, 1)} ms`],
+                  ['Requests/sec', formatLoadMetric(displayedLoadTest.metrics?.throughputRps, 1)],
+                  ['2xx Responses', formatLoadMetric(displayedLoadTest.metrics?.status2xx)],
+                  ['429 Rate Limited', formatLoadMetric(displayedLoadTest.metrics?.status429)],
+                  ['5xx Errors', formatLoadMetric(displayedLoadTest.metrics?.status5xx)],
+                  ['Total Requests', formatLoadMetric(displayedLoadTest.metrics?.totalRequests)],
                 ].map(([label, value]) => (
                   <div key={label} className="rounded-lg bg-zinc-950 border border-zinc-800 p-2.5">
                     <p className="text-[10px] text-zinc-500">{label}</p>
@@ -1551,12 +1847,12 @@ export default function AuditWorkspace({ prefillProject = null }) {
 
               <div className="space-y-2.5">
                 <h3 className="text-xs font-semibold text-zinc-200">Load Test Findings</h3>
-                {loadTestFindings.length === 0 ? (
+                {displayedLoadTestFindings.length === 0 ? (
                   <p className="rounded-lg bg-zinc-950 border border-zinc-800 p-3 text-xs text-zinc-400">
                     No load-related findings detected.
                   </p>
                 ) : (
-                  loadTestFindings.map((finding, index) => (
+                  displayedLoadTestFindings.map((finding, index) => (
                     <article
                       key={`${finding.title}-${finding.target_location}-${index}`}
                       className="rounded-lg bg-zinc-950 border border-zinc-800 p-3 space-y-2"
@@ -2384,6 +2680,15 @@ export default function AuditWorkspace({ prefillProject = null }) {
                   </button>
                 </div>
 
+                {shareError && (
+                  <div
+                    role="alert"
+                    className="rounded-lg bg-red-950/60 border border-red-800 px-3 py-2 text-xs text-red-300"
+                  >
+                    {shareError}
+                  </div>
+                )}
+
                 {activeScan.is_public && publicReportUrl && (
                   <div className="rounded-lg bg-zinc-950 border border-zinc-800 p-3 space-y-2.5">
                     <div className="flex flex-wrap items-center justify-between gap-2">
@@ -2523,6 +2828,14 @@ export default function AuditWorkspace({ prefillProject = null }) {
             </div>
 
             {/* Findings List with One-Click AI Fix Prompts */}
+            {promptCopyError && (
+              <div
+                role="alert"
+                className="rounded-lg bg-red-950/60 border border-red-800 px-3 py-2 text-xs text-red-300"
+              >
+                {promptCopyError}
+              </div>
+            )}
             {filteredFindings.length === 0 ? (
               <div className="bg-zinc-900 border border-zinc-800 rounded-xl p-6 text-center text-xs text-zinc-400">
                 No findings in this severity filter.

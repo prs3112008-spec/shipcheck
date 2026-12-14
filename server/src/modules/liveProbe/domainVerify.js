@@ -46,15 +46,12 @@ export async function verifyDomainOwnership(liveUrl, expectedToken) {
   const metaTags = response.body.match(metaTagRegex) || [];
 
   for (const tag of metaTags) {
-    const nameMatch = tag.match(/\bname\s*=\s*["']([^"']+)["']/i);
-    const contentMatch = tag.match(/\bcontent\s*=\s*["']([^"']+)["']/i);
+    const nameMatch = tag.match(/\bname\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/i);
+    const contentMatch = tag.match(/\bcontent\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/i);
+    const metaName = (nameMatch?.[1] ?? nameMatch?.[2] ?? nameMatch?.[3] ?? '').trim().toLowerCase();
+    const metaContent = (contentMatch?.[1] ?? contentMatch?.[2] ?? contentMatch?.[3] ?? '').trim();
 
-    if (
-      nameMatch &&
-      contentMatch &&
-      nameMatch[1].trim().toLowerCase() === 'shipcheck-verify' &&
-      contentMatch[1].trim() === expectedToken.trim()
-    ) {
+    if (metaName === 'shipcheck-verify' && metaContent === expectedToken.trim()) {
       return {
         verified: true,
         statusCode: response.statusCode,
