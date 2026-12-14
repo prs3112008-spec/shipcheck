@@ -12,16 +12,24 @@ import {
   EyeOff,
   Check,
   AlertTriangle,
+  KeyRound,
+  ArrowLeft,
 } from 'lucide-react';
 import { apiRequest, getStoredToken, setStoredToken } from './lib/api';
 import BlueprintWorkspace from './components/BlueprintWorkspace';
 import AuditWorkspace from './components/AuditWorkspace';
 import PublicReportView from './components/PublicReportView';
+import SampleReportView from './components/SampleReportView';
 
 function getPublicReportSlug() {
   if (typeof window === 'undefined') return null;
   const match = window.location.pathname.match(/^\/report\/([a-z0-9]{10,32})\/?$/i);
   return match ? match[1].toLowerCase() : null;
+}
+
+function getInitialResetToken() {
+  if (typeof window === 'undefined') return '';
+  return new URLSearchParams(window.location.search).get('reset_token') || '';
 }
 
 class AuditWorkspaceErrorBoundary extends Component {
@@ -63,6 +71,7 @@ class AuditWorkspaceErrorBoundary extends Component {
 
 export default function App() {
   const publicSlug = getPublicReportSlug();
+  const initialResetToken = getInitialResetToken();
   const [user, setUser] = useState(null);
   const [checkingSession, setCheckingSession] = useState(!publicSlug);
   const [activeTab, setActiveTab] = useState('audit'); // 'audit' | 'blueprint'
@@ -71,6 +80,7 @@ export default function App() {
   const [healthTimestamp, setHealthTimestamp] = useState('');
 
   // Auth form state
+  const [authView, setAuthView] = useState(initialResetToken ? 'reset' : 'auth'); // 'auth' | 'reset' | 'sample'
   const [authMode, setAuthMode] = useState('login'); // 'login' | 'register'
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
@@ -79,6 +89,19 @@ export default function App() {
   const [authError, setAuthError] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [capsLockOn, setCapsLockOn] = useState(false);
+
+  // Forgot & Reset Password state
+  const [forgotEmail, setForgotEmail] = useState('');
+  const [forgotLoading, setForgotLoading] = useState(false);
+  const [forgotError, setForgotError] = useState('');
+  const [forgotStatus, setForgotStatus] = useState(null);
+  const [resetToken, setResetToken] = useState(initialResetToken);
+  const [resetPassword, setResetPassword] = useState('');
+  const [showResetPassword, setShowResetPassword] = useState(false);
+  const [resetCapsLockOn, setResetCapsLockOn] = useState(false);
+  const [resetLoading, setResetLoading] = useState(false);
+  const [resetError, setResetError] = useState('');
+  const [resetSuccess, setResetSuccess] = useState('');
 
   useEffect(() => {
     if (publicSlug) return;
@@ -188,6 +211,80 @@ export default function App() {
     setCapsLockOn(Boolean(e.getModifierState?.('CapsLock')));
   }
 
+  function clearResetQueryParam() {
+    if (typeof window === 'undefined') return;
+    const url = new URL(window.location.href);
+    if (url.searchParams.has('reset_token')) {
+      url.searchParams.delete('reset_token');
+      window.history.replaceState({}, '', `${url.pathname}${url.search}${url.hash}`);
+    }
+  }
+
+  function handleBackToSignIn() {
+    clearResetQueryParam();
+    setAuthView('auth');
+    setAuthMode('login');
+    setForgotError('');
+    setResetError('');
+    setResetCapsLockOn(false);
+    setShowResetPassword(false);
+  }
+
+  async function handleRequestPasswordReset(e) {
+    e.preventDefault();
+    if (forgotLoading) return;
+    setForgotLoading(true);
+    setForgotError('');
+    setForgotStatus(null);
+
+    try {
+      const data = await apiRequest('/api/auth/forgot-password', {
+        method: 'POST',
+        body: { email: forgotEmail.trim() },
+      });
+      setForgotStatus({
+        message:
+          data?.message ||
+          'If an account exists for that email, a password reset link has been generated (valid for 15 minutes).',
+        emailConfigured: Boolean(data?.emailConfigured),
+      });
+    } catch (err) {
+      setForgotError(err.message || 'Unable to request password reset.');
+    } finally {
+      setForgotLoading(false);
+    }
+  }
+
+  async function handleCompletePasswordReset(e) {
+    e.preventDefault();
+    if (resetLoading) return;
+    setResetLoading(true);
+    setResetError('');
+    setResetSuccess('');
+
+    try {
+      const data = await apiRequest('/api/auth/reset-password', {
+        method: 'POST',
+        body: {
+          token: resetToken.trim(),
+          password: resetPassword,
+        },
+      });
+      clearResetQueryParam();
+      setResetToken('');
+      setResetPassword('');
+      setShowResetPassword(false);
+      setResetCapsLockOn(false);
+      setResetSuccess(
+        data?.message || 'Password updated successfully. You can now sign in with your new password.'
+      );
+    } catch (err) {
+      setResetError(err.message || 'Failed to reset password.');
+    } finally {
+      setResetLoading(false);
+    }
+  }
+
   function handleLaunchAuditFromBlueprint(projectData) {
     setAuditPrefill({
       project_name: projectData?.project_name || '',
@@ -210,6 +307,19 @@ export default function App() {
   }
 
   if (!user) {
+    if (authView === 'sample') {
+      return (
+        <SampleReportView
+          onBackToSignIn={() => setAuthView('auth')}
+          onCreateAccount={() => {
+            setAuthMode('register');
+            setAuthView('auth');
+            setAuthError('');
+          }}
+        />
+      );
+    }
+
     const passwordChecks = [
       { label: '8+ characters', met: password.length >= 8 },
       { label: '1 number', met: /\d/.test(password) },
@@ -251,175 +361,383 @@ export default function App() {
             </div>
           </div>
 
-          {/* Auth Card */}
-          <div className="bg-zinc-900 border border-zinc-800 rounded-2xl p-6 space-y-5 shadow-xl">
-            <div className="grid grid-cols-2 gap-1 p-1 rounded-lg bg-zinc-950 border border-zinc-800">
-              <button
-                type="button"
-                onClick={() => {
-                  setAuthMode('login');
-                  setAuthError('');
-                  setShowPassword(false);
-                }}
-                className={`py-1.5 text-xs font-semibold rounded-md transition cursor-pointer ${
-                  authMode === 'login'
-                    ? 'bg-zinc-800 text-zinc-100'
-                    : 'text-zinc-400 hover:text-zinc-200'
-                }`}
-              >
-                Sign In
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setAuthMode('register');
-                  setAuthError('');
-                  setShowPassword(false);
-                }}
-                className={`py-1.5 text-xs font-semibold rounded-md transition cursor-pointer ${
-                  authMode === 'register'
-                    ? 'bg-zinc-800 text-zinc-100'
-                    : 'text-zinc-400 hover:text-zinc-200'
-                }`}
-              >
-                Create Account
-              </button>
-            </div>
-
-            <form onSubmit={handleAuthSubmit} className="space-y-4">
-              {authMode === 'register' && (
+          {authView === 'reset' ? (
+            <div className="bg-zinc-900 border border-zinc-800 rounded-2xl p-6 space-y-5 shadow-xl">
+              <div className="flex items-center justify-between gap-2">
                 <div>
-                  <label className="block text-xs font-medium text-zinc-300 mb-1">Full Name</label>
+                  <h2 className="text-base font-semibold text-zinc-100">Reset Password</h2>
+                  <p className="text-xs text-zinc-400 mt-0.5">
+                    Request a 15-minute reset token or enter one to set a new password.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleBackToSignIn}
+                  className="inline-flex items-center gap-1 text-xs font-medium text-zinc-400 hover:text-zinc-200 cursor-pointer shrink-0"
+                >
+                  <ArrowLeft className="w-3.5 h-3.5" />
+                  Back to Sign In
+                </button>
+              </div>
+
+              <form onSubmit={handleRequestPasswordReset} className="space-y-3 pb-4 border-b border-zinc-800">
+                <div>
+                  <label className="block text-xs font-medium text-zinc-300 mb-1">
+                    Account Email
+                  </label>
                   <div className="relative">
-                    <User className="w-4 h-4 text-zinc-500 absolute left-3 top-2.5" />
+                    <Mail className="w-4 h-4 text-zinc-500 absolute left-3 top-2.5" />
                     <input
-                      type="text"
+                      type="email"
                       required
-                      minLength={2}
-                      placeholder="Alex Morgan"
-                      value={fullName}
-                      onChange={(e) => setFullName(e.target.value)}
+                      placeholder="you@company.com"
+                      value={forgotEmail}
+                      onChange={(e) => setForgotEmail(e.target.value)}
                       className="w-full rounded-lg bg-zinc-950 border border-zinc-800 pl-9 pr-3 py-2 text-sm text-zinc-100 placeholder-zinc-600 focus:outline-none focus:border-emerald-500"
                     />
                   </div>
                 </div>
-              )}
 
-              <div>
-                <label className="block text-xs font-medium text-zinc-300 mb-1">Email</label>
-                <div className="relative">
-                  <Mail className="w-4 h-4 text-zinc-500 absolute left-3 top-2.5" />
-                  <input
-                    type="email"
-                    required
-                    placeholder="you@company.com"
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
-                    className="w-full rounded-lg bg-zinc-950 border border-zinc-800 pl-9 pr-3 py-2 text-sm text-zinc-100 placeholder-zinc-600 focus:outline-none focus:border-emerald-500"
-                  />
+                {forgotError && (
+                  <div
+                    role="alert"
+                    className="rounded-lg bg-red-950/60 border border-red-800 p-2.5 text-xs text-red-300"
+                  >
+                    {forgotError}
+                  </div>
+                )}
+
+                {forgotStatus && (
+                  <div
+                    role="status"
+                    className="rounded-lg bg-emerald-950/40 border border-emerald-800/70 p-3 text-xs text-emerald-200 space-y-1.5"
+                  >
+                    <p>{forgotStatus.message}</p>
+                    {!forgotStatus.emailConfigured && (
+                      <p className="text-[11px] text-amber-200/90">
+                        Email delivery is not configured on this free-tier instance. Paste a reset
+                        token below if provided by your workspace administrator.
+                      </p>
+                    )}
+                  </div>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={forgotLoading}
+                  className="w-full flex items-center justify-center gap-2 rounded-lg bg-zinc-800 hover:bg-zinc-700 disabled:opacity-60 disabled:cursor-not-allowed text-zinc-100 font-semibold text-xs py-2.5 px-4 transition cursor-pointer border border-zinc-700"
+                >
+                  {forgotLoading && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                  {forgotLoading ? 'Requesting Reset...' : 'Request Password Reset'}
+                </button>
+              </form>
+
+              <form onSubmit={handleCompletePasswordReset} className="space-y-3.5">
+                <div>
+                  <label className="block text-xs font-medium text-zinc-300 mb-1">
+                    Reset Token
+                  </label>
+                  <div className="relative">
+                    <KeyRound className="w-4 h-4 text-zinc-500 absolute left-3 top-2.5" />
+                    <input
+                      type="text"
+                      required
+                      minLength={16}
+                      autoComplete="off"
+                      placeholder="Paste 64-character reset token"
+                      value={resetToken}
+                      onChange={(e) => setResetToken(e.target.value)}
+                      className="w-full rounded-lg bg-zinc-950 border border-zinc-800 pl-9 pr-3 py-2 text-xs font-mono text-zinc-100 placeholder-zinc-600 focus:outline-none focus:border-emerald-500"
+                    />
+                  </div>
                 </div>
-              </div>
 
-              <div>
-                <label className="block text-xs font-medium text-zinc-300 mb-1">Password</label>
-                <div className="relative">
-                  <Lock className="w-4 h-4 text-zinc-500 absolute left-3 top-2.5" />
-                  <input
-                    type={showPassword ? 'text' : 'password'}
-                    required
-                    minLength={8}
-                    placeholder="Min 8 characters"
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    onKeyDown={handlePasswordKeyEvent}
-                    onKeyUp={handlePasswordKeyEvent}
-                    onBlur={() => setCapsLockOn(false)}
-                    className="w-full rounded-lg bg-zinc-950 border border-zinc-800 pl-9 pr-10 py-2 text-sm text-zinc-100 placeholder-zinc-600 focus:outline-none focus:border-emerald-500"
-                  />
+                <div>
+                  <label className="block text-xs font-medium text-zinc-300 mb-1">
+                    New Password
+                  </label>
+                  <div className="relative">
+                    <Lock className="w-4 h-4 text-zinc-500 absolute left-3 top-2.5" />
+                    <input
+                      type={showResetPassword ? 'text' : 'password'}
+                      required
+                      minLength={8}
+                      placeholder="Min 8 characters"
+                      value={resetPassword}
+                      onChange={(e) => setResetPassword(e.target.value)}
+                      onKeyDown={(e) =>
+                        setResetCapsLockOn(Boolean(e.getModifierState?.('CapsLock')))
+                      }
+                      onKeyUp={(e) =>
+                        setResetCapsLockOn(Boolean(e.getModifierState?.('CapsLock')))
+                      }
+                      onBlur={() => setResetCapsLockOn(false)}
+                      className="w-full rounded-lg bg-zinc-950 border border-zinc-800 pl-9 pr-10 py-2 text-sm text-zinc-100 placeholder-zinc-600 focus:outline-none focus:border-emerald-500"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowResetPassword((prev) => !prev)}
+                      aria-label={showResetPassword ? 'Hide password' : 'Show password'}
+                      className="absolute right-2.5 top-2 p-1 rounded text-zinc-400 hover:text-zinc-200 cursor-pointer"
+                    >
+                      {showResetPassword ? (
+                        <EyeOff className="w-4 h-4" />
+                      ) : (
+                        <Eye className="w-4 h-4" />
+                      )}
+                    </button>
+                  </div>
+                  {resetCapsLockOn && (
+                    <p className="mt-1.5 flex items-center gap-1.5 text-[11px] text-amber-300">
+                      <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                      Caps Lock is on
+                    </p>
+                  )}
+                </div>
+
+                {resetError && (
+                  <div
+                    role="alert"
+                    className="rounded-lg bg-red-950/60 border border-red-800 p-2.5 text-xs text-red-300"
+                  >
+                    {resetError}
+                  </div>
+                )}
+
+                {resetSuccess && (
+                  <div
+                    role="status"
+                    className="rounded-lg bg-emerald-950/50 border border-emerald-800 p-3 text-xs text-emerald-300 space-y-2"
+                  >
+                    <p>{resetSuccess}</p>
+                    <button
+                      type="button"
+                      onClick={handleBackToSignIn}
+                      className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-400 hover:text-emerald-300 underline cursor-pointer"
+                    >
+                      Sign in with new password
+                    </button>
+                  </div>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={resetLoading}
+                  className="w-full flex items-center justify-center gap-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 disabled:opacity-60 disabled:cursor-not-allowed text-zinc-950 font-semibold text-sm py-2.5 px-4 transition cursor-pointer"
+                >
+                  {resetLoading && <Loader2 className="w-4 h-4 animate-spin" />}
+                  {resetLoading ? 'Updating Password...' : 'Update Password'}
+                </button>
+              </form>
+            </div>
+          ) : (
+            <>
+              {/* Auth Card */}
+              <div className="bg-zinc-900 border border-zinc-800 rounded-2xl p-6 space-y-5 shadow-xl">
+                <div className="grid grid-cols-2 gap-1 p-1 rounded-lg bg-zinc-950 border border-zinc-800">
                   <button
                     type="button"
-                    onClick={() => setShowPassword((prev) => !prev)}
-                    aria-label={showPassword ? 'Hide password' : 'Show password'}
-                    className="absolute right-2.5 top-2 p-1 rounded text-zinc-400 hover:text-zinc-200 cursor-pointer"
+                    onClick={() => {
+                      setAuthMode('login');
+                      setAuthError('');
+                      setShowPassword(false);
+                    }}
+                    className={`py-1.5 text-xs font-semibold rounded-md transition cursor-pointer ${
+                      authMode === 'login'
+                        ? 'bg-zinc-800 text-zinc-100'
+                        : 'text-zinc-400 hover:text-zinc-200'
+                    }`}
                   >
-                    {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    Sign In
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAuthMode('register');
+                      setAuthError('');
+                      setShowPassword(false);
+                    }}
+                    className={`py-1.5 text-xs font-semibold rounded-md transition cursor-pointer ${
+                      authMode === 'register'
+                        ? 'bg-zinc-800 text-zinc-100'
+                        : 'text-zinc-400 hover:text-zinc-200'
+                    }`}
+                  >
+                    Create Account
                   </button>
                 </div>
 
-                {capsLockOn && (
-                  <p className="mt-1.5 flex items-center gap-1.5 text-[11px] text-amber-300">
-                    <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-                    Caps Lock is on
-                  </p>
-                )}
-
-                {authMode === 'register' && (
-                  <div className="mt-2.5 space-y-2">
-                    <div className="grid grid-cols-3 gap-1.5" aria-hidden="true">
-                      {[1, 2, 3].map((step) => (
-                        <div
-                          key={step}
-                          className={`h-1 rounded-full transition-colors ${
-                            metCount >= step
-                              ? metCount === 3
-                                ? 'bg-emerald-500'
-                                : 'bg-amber-400'
-                              : 'bg-zinc-800'
-                          }`}
+                <form onSubmit={handleAuthSubmit} className="space-y-4">
+                  {authMode === 'register' && (
+                    <div>
+                      <label className="block text-xs font-medium text-zinc-300 mb-1">
+                        Full Name
+                      </label>
+                      <div className="relative">
+                        <User className="w-4 h-4 text-zinc-500 absolute left-3 top-2.5" />
+                        <input
+                          type="text"
+                          required
+                          minLength={2}
+                          placeholder="Alex Morgan"
+                          value={fullName}
+                          onChange={(e) => setFullName(e.target.value)}
+                          className="w-full rounded-lg bg-zinc-950 border border-zinc-800 pl-9 pr-3 py-2 text-sm text-zinc-100 placeholder-zinc-600 focus:outline-none focus:border-emerald-500"
                         />
-                      ))}
+                      </div>
                     </div>
-                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-                      {passwordChecks.map((check) => (
-                        <span
-                          key={check.label}
-                          className={`inline-flex items-center gap-1 text-[11px] transition-colors ${
-                            check.met ? 'text-emerald-400' : 'text-zinc-500'
-                          }`}
-                        >
-                          <Check className="w-3 h-3" />
-                          {check.label}
-                        </span>
-                      ))}
+                  )}
+
+                  <div>
+                    <label className="block text-xs font-medium text-zinc-300 mb-1">Email</label>
+                    <div className="relative">
+                      <Mail className="w-4 h-4 text-zinc-500 absolute left-3 top-2.5" />
+                      <input
+                        type="email"
+                        required
+                        placeholder="you@company.com"
+                        value={email}
+                        onChange={(e) => setEmail(e.target.value)}
+                        className="w-full rounded-lg bg-zinc-950 border border-zinc-800 pl-9 pr-3 py-2 text-sm text-zinc-100 placeholder-zinc-600 focus:outline-none focus:border-emerald-500"
+                      />
                     </div>
                   </div>
-                )}
+
+                  <div>
+                    <div className="flex items-center justify-between mb-1">
+                      <label className="block text-xs font-medium text-zinc-300">Password</label>
+                      {authMode === 'login' && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setAuthView('reset');
+                            setForgotEmail(email.trim());
+                            setForgotError('');
+                            setForgotStatus(null);
+                            setResetError('');
+                            setResetSuccess('');
+                          }}
+                          className="text-[11px] font-medium text-emerald-400 hover:text-emerald-300 cursor-pointer"
+                        >
+                          Forgot password?
+                        </button>
+                      )}
+                    </div>
+                    <div className="relative">
+                      <Lock className="w-4 h-4 text-zinc-500 absolute left-3 top-2.5" />
+                      <input
+                        type={showPassword ? 'text' : 'password'}
+                        required
+                        minLength={8}
+                        placeholder="Min 8 characters"
+                        value={password}
+                        onChange={(e) => setPassword(e.target.value)}
+                        onKeyDown={handlePasswordKeyEvent}
+                        onKeyUp={handlePasswordKeyEvent}
+                        onBlur={() => setCapsLockOn(false)}
+                        className="w-full rounded-lg bg-zinc-950 border border-zinc-800 pl-9 pr-10 py-2 text-sm text-zinc-100 placeholder-zinc-600 focus:outline-none focus:border-emerald-500"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowPassword((prev) => !prev)}
+                        aria-label={showPassword ? 'Hide password' : 'Show password'}
+                        className="absolute right-2.5 top-2 p-1 rounded text-zinc-400 hover:text-zinc-200 cursor-pointer"
+                      >
+                        {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                      </button>
+                    </div>
+
+                    {capsLockOn && (
+                      <p className="mt-1.5 flex items-center gap-1.5 text-[11px] text-amber-300">
+                        <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                        Caps Lock is on
+                      </p>
+                    )}
+
+                    {authMode === 'register' && (
+                      <div className="mt-2.5 space-y-2">
+                        <div className="grid grid-cols-3 gap-1.5" aria-hidden="true">
+                          {[1, 2, 3].map((step) => (
+                            <div
+                              key={step}
+                              className={`h-1 rounded-full transition-colors ${
+                                metCount >= step
+                                  ? metCount === 3
+                                    ? 'bg-emerald-500'
+                                    : 'bg-amber-400'
+                                  : 'bg-zinc-800'
+                              }`}
+                            />
+                          ))}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                          {passwordChecks.map((check) => (
+                            <span
+                              key={check.label}
+                              className={`inline-flex items-center gap-1 text-[11px] transition-colors ${
+                                check.met ? 'text-emerald-400' : 'text-zinc-500'
+                              }`}
+                            >
+                              <Check className="w-3 h-3" />
+                              {check.label}
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  {authError && (
+                    <div
+                      role="alert"
+                      className="rounded-lg bg-red-950/60 border border-red-800 p-3 text-xs text-red-300"
+                    >
+                      {authError}
+                    </div>
+                  )}
+
+                  {authMode === 'register' && (
+                    <p className="text-[11px] text-zinc-500 leading-relaxed">
+                      By creating an account, you agree to our Terms of Service (Authorized Scanning
+                      Rules) and Privacy Policy.
+                    </p>
+                  )}
+
+                  <button
+                    type="submit"
+                    disabled={authLoading}
+                    className="w-full flex items-center justify-center gap-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 disabled:opacity-60 disabled:cursor-not-allowed text-zinc-950 font-semibold text-sm py-2.5 px-4 transition cursor-pointer"
+                  >
+                    {authLoading ? (
+                      <>
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                        {authMode === 'register' ? 'Creating Account...' : 'Signing In...'}
+                      </>
+                    ) : authMode === 'register' ? (
+                      'Create ShipCheck Account'
+                    ) : (
+                      'Sign In to Dashboard'
+                    )}
+                  </button>
+                </form>
               </div>
 
-              {authError && (
-                <div
-                  role="alert"
-                  className="rounded-lg bg-red-950/60 border border-red-800 p-3 text-xs text-red-300"
+              {/* Guest Live Sample Report CTA */}
+              <div className="text-center space-y-1.5">
+                <button
+                  type="button"
+                  onClick={() => setAuthView('sample')}
+                  className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 hover:border-zinc-700 text-xs font-medium text-zinc-200 py-2.5 px-4 transition cursor-pointer"
                 >
-                  {authError}
-                </div>
-              )}
-
-              {authMode === 'register' && (
-                <p className="text-[11px] text-zinc-500 leading-relaxed">
-                  By creating an account, you agree to our Terms of Service (Authorized Scanning
-                  Rules) and Privacy Policy.
+                  <Eye className="w-3.5 h-3.5 text-emerald-400" />
+                  View Live Sample Report (Local Dukaan Finder)
+                </button>
+                <p className="text-[11px] text-zinc-500">
+                  Explore a real 92/100 pre-launch audit without creating an account
                 </p>
-              )}
-
-              <button
-                type="submit"
-                disabled={authLoading}
-                className="w-full flex items-center justify-center gap-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 disabled:opacity-60 disabled:cursor-not-allowed text-zinc-950 font-semibold text-sm py-2.5 px-4 transition cursor-pointer"
-              >
-                {authLoading ? (
-                  <>
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                    {authMode === 'register' ? 'Creating Account...' : 'Signing In...'}
-                  </>
-                ) : authMode === 'register' ? (
-                  'Create ShipCheck Account'
-                ) : (
-                  'Sign In to Dashboard'
-                )}
-              </button>
-            </form>
-          </div>
+              </div>
+            </>
+          )}
         </div>
       </div>
     );

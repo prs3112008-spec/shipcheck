@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { Router } from 'express';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
@@ -28,6 +29,35 @@ const loginSchema = z
     password: z.string().min(1, 'Password is required').max(72),
   })
   .strict();
+
+const forgotPasswordSchema = z
+  .object({
+    email: z.string().trim().email('Valid email is required').max(255).toLowerCase(),
+  })
+  .strict();
+
+const resetPasswordSchema = z
+  .object({
+    token: z.string().trim().min(16, 'Valid reset token is required').max(256),
+    password: z
+      .string()
+      .min(8, 'Password must be at least 8 characters')
+      .max(72, 'Password cannot exceed 72 characters'),
+  })
+  .strict();
+
+let resetColumnsEnsured = false;
+async function ensurePasswordResetColumns() {
+  if (resetColumnsEnsured) return;
+
+  await pool.query(`
+    ALTER TABLE users
+      ADD COLUMN IF NOT EXISTS reset_token_hash TEXT,
+      ADD COLUMN IF NOT EXISTS reset_token_expires_at TIMESTAMPTZ;
+  `);
+
+  resetColumnsEnsured = true;
+}
 
 function signToken(user) {
   const secret = process.env.JWT_SECRET;
@@ -120,6 +150,83 @@ router.post('/login', authLimiter, async (req, res, next) => {
         email: user.email,
         created_at: user.created_at,
       },
+    });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// POST /api/auth/forgot-password
+router.post('/forgot-password', authLimiter, async (req, res, next) => {
+  const parsed = forgotPasswordSchema.safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({
+      error: 'Validation failed',
+      details: parsed.error.issues.map((i) => ({ field: i.path.join('.'), message: i.message })),
+    });
+  }
+
+  const { email } = parsed.data;
+  const emailConfigured = Boolean(process.env.RESEND_API_KEY || process.env.SMTP_HOST);
+
+  try {
+    await ensurePasswordResetColumns();
+
+    const rawToken = crypto.randomBytes(32).toString('hex');
+    const tokenHash = crypto.createHash('sha256').update(rawToken).digest('hex');
+
+    await pool.query(
+      `UPDATE users
+       SET reset_token_hash = $1,
+           reset_token_expires_at = NOW() + INTERVAL '15 minutes'
+       WHERE email = $2`,
+      [tokenHash, email]
+    );
+
+    return res.status(200).json({
+      message:
+        'If an account exists for that email, a password reset link has been generated (valid for 15 minutes).',
+      emailConfigured,
+    });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// POST /api/auth/reset-password
+router.post('/reset-password', authLimiter, async (req, res, next) => {
+  const parsed = resetPasswordSchema.safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({
+      error: 'Validation failed',
+      details: parsed.error.issues.map((i) => ({ field: i.path.join('.'), message: i.message })),
+    });
+  }
+
+  const { token, password } = parsed.data;
+
+  try {
+    await ensurePasswordResetColumns();
+
+    const tokenHash = crypto.createHash('sha256').update(token).digest('hex');
+    const passwordHash = await bcrypt.hash(password, 12);
+
+    const { rowCount } = await pool.query(
+      `UPDATE users
+       SET password_hash = $1,
+           reset_token_hash = NULL,
+           reset_token_expires_at = NULL
+       WHERE reset_token_hash = $2
+         AND reset_token_expires_at > NOW()`,
+      [passwordHash, tokenHash]
+    );
+
+    if (rowCount === 0) {
+      return res.status(400).json({ error: 'Invalid or expired password reset token.' });
+    }
+
+    return res.status(200).json({
+      message: 'Password updated successfully. You can now sign in with your new password.',
     });
   } catch (err) {
     return next(err);
