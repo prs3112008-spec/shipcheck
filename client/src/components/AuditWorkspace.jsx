@@ -455,6 +455,7 @@ function getSavedLoadTest(scan) {
 export default function AuditWorkspace({ prefillProject = null }) {
   const [projects, setProjects] = useState([]);
   const [selectedProjectId, setSelectedProjectId] = useState('');
+  const [activeAuditSubTab, setActiveAuditSubTab] = useState('audit');
   const [showNewProject, setShowNewProject] = useState(false);
 
   // New / Edit project form state
@@ -1604,11 +1605,56 @@ export default function AuditWorkspace({ prefillProject = null }) {
           )}
         </div>
 
-        {/* Audit Runner Form */}
-        <form
-          onSubmit={handleRunScan}
-          className="bg-zinc-900 border border-zinc-800 rounded-xl p-5 space-y-4"
+        {/* Workspace Sub-Tabs */}
+        <div
+          role="tablist"
+          aria-label="Audit workspace sections"
+          className="bg-zinc-950 border border-zinc-800 rounded-xl p-1 flex flex-wrap gap-1"
         >
+          {[
+            { key: 'audit', label: 'Audit' },
+            { key: 'load', label: 'Load Test' },
+            { key: 'polish', label: 'Copy & SEO' },
+            { key: 'cicd', label: 'CI/CD' },
+            { key: 'history', label: 'History', badge: scans.length },
+          ].map((tab) => {
+            const isActive = activeAuditSubTab === tab.key;
+            return (
+              <button
+                key={tab.key}
+                type="button"
+                role="tab"
+                aria-selected={isActive}
+                onClick={() => setActiveAuditSubTab(tab.key)}
+                className={`flex-1 min-w-fit inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium transition cursor-pointer ${
+                  isActive
+                    ? 'bg-zinc-800 text-zinc-100 font-semibold shadow-sm'
+                    : 'text-zinc-400 hover:text-zinc-200 hover:bg-zinc-900/60'
+                }`}
+              >
+                <span>{tab.label}</span>
+                {tab.badge !== undefined && (
+                  <span
+                    className={`text-[10px] font-mono tabular-nums px-1.5 rounded-full border ${
+                      isActive
+                        ? 'bg-zinc-900 text-emerald-400 border-zinc-700'
+                        : 'bg-zinc-900 text-zinc-400 border-zinc-800'
+                    }`}
+                  >
+                    {tab.badge}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Audit Runner Form */}
+        {activeAuditSubTab === 'audit' && (
+          <form
+            onSubmit={handleRunScan}
+            className="bg-zinc-900 border border-zinc-800 rounded-xl p-5 space-y-4"
+          >
           <h2 className="text-base font-semibold text-zinc-100 flex items-center gap-2">
             <ShieldCheck className="w-4 h-4 text-emerald-400" />
             Run Pre-Launch Security & Readiness Audit
@@ -1646,6 +1692,8 @@ export default function AuditWorkspace({ prefillProject = null }) {
             </label>
             <input
               type="url"
+              name="live_deployment_url"
+              autoComplete="off"
               placeholder="https://your-app.vercel.app"
               value={liveUrl}
               onChange={(e) => setLiveUrl(e.target.value)}
@@ -1712,7 +1760,8 @@ export default function AuditWorkspace({ prefillProject = null }) {
               </label>
               <input
                 type="password"
-                autoComplete="off"
+                name="ephemeral_bearer_token"
+                autoComplete="new-password"
                 placeholder="eyJhbGciOi... (sent in-memory only, never stored)"
                 value={probeBearerToken}
                 onChange={(e) => setProbeBearerToken(e.target.value)}
@@ -1749,10 +1798,12 @@ export default function AuditWorkspace({ prefillProject = null }) {
               </>
             )}
           </button>
-        </form>
+          </form>
+        )}
 
         {/* Load & Stress Test */}
-        <section className="bg-zinc-900 border border-zinc-800 rounded-xl p-5 space-y-4">
+        {activeAuditSubTab === 'load' && (
+          <section className="bg-zinc-900 border border-zinc-800 rounded-xl p-5 space-y-4">
           <div className="flex items-center gap-2">
             <Activity className="w-4 h-4 text-emerald-400" />
             <h2 className="text-sm font-semibold text-zinc-100">Load &amp; Stress Test</h2>
@@ -1921,10 +1972,12 @@ export default function AuditWorkspace({ prefillProject = null }) {
               </div>
             </div>
           )}
-        </section>
+          </section>
+        )}
 
         {/* UI, Performance & Copy Polish */}
-        <section className="bg-zinc-900 border border-zinc-800 rounded-xl p-5 space-y-4">
+        {activeAuditSubTab === 'polish' && (
+          <section className="bg-zinc-900 border border-zinc-800 rounded-xl p-5 space-y-4">
           <div className="flex items-center justify-between gap-3">
             <div className="flex items-center gap-2">
               <Activity className="w-4 h-4 text-emerald-400" />
@@ -2184,10 +2237,12 @@ export default function AuditWorkspace({ prefillProject = null }) {
               Run the audit to review this project’s saved launch polish results.
             </p>
           )}
-        </section>
+          </section>
+        )}
 
         {/* Recent Scans */}
-        <div className="bg-zinc-900 border border-zinc-800 rounded-xl p-5">
+        {activeAuditSubTab === 'history' && (
+          <div className="bg-zinc-900 border border-zinc-800 rounded-xl p-5">
           <h3 className="text-sm font-semibold text-zinc-200 mb-3 flex items-center gap-1.5">
             <Clock className="w-4 h-4 text-zinc-400" />
             Scan History
@@ -2253,9 +2308,12 @@ export default function AuditWorkspace({ prefillProject = null }) {
               })}
             </div>
           )}
-        </div>
+          </div>
+        )}
 
-        <div className="rounded-2xl bg-zinc-900/80 border border-zinc-800 p-5 space-y-4">
+        {activeAuditSubTab === 'cicd' && (
+          <>
+            <div className="rounded-2xl bg-zinc-900/80 border border-zinc-800 p-5 space-y-4">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <KeyRound className="w-4 h-4 text-emerald-400" />
@@ -2455,7 +2513,7 @@ export default function AuditWorkspace({ prefillProject = null }) {
           </div>
         </div>
 
-        {selectedProject?.id && (
+        {selectedProject?.id ? (
           <div className="rounded-2xl bg-zinc-900/80 border border-zinc-800 p-5 space-y-4">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
@@ -2549,8 +2607,20 @@ export default function AuditWorkspace({ prefillProject = null }) {
                 {webhookFeedback.text}
               </div>
             )}
-          </div>
-        )}
+            </div>
+          ) : (
+            <div className="rounded-2xl bg-zinc-900/80 border border-zinc-800 p-5 space-y-2">
+              <div className="flex items-center gap-2">
+                <Bell className="w-4 h-4 text-zinc-500" />
+                <h2 className="text-sm font-semibold text-zinc-200">Release Gate Alerts</h2>
+              </div>
+              <p className="text-xs text-zinc-400">
+                Select a saved project above to configure Discord or Slack Release Gate Alerts.
+              </p>
+            </div>
+          )}
+        </>
+      )}
       </div>
 
       {/* Right Column: Launch Readiness Report */}
