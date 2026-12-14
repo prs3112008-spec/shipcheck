@@ -39,7 +39,9 @@ export async function apiRequest(path, { method = 'GET', body, isFormData = fals
       response.status === 401 &&
       token &&
       !path.startsWith('/api/auth/login') &&
-      !path.startsWith('/api/auth/register')
+      !path.startsWith('/api/auth/register') &&
+      !path.startsWith('/api/auth/change-password') &&
+      !path.startsWith('/api/auth/account')
     ) {
       setStoredToken('');
       if (typeof window !== 'undefined') {

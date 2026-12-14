@@ -15,6 +15,7 @@ import {
   AlertTriangle,
   KeyRound,
   ArrowLeft,
+  Settings,
 } from 'lucide-react';
 import { apiRequest, getStoredToken, setStoredToken } from './lib/api';
 import BlueprintWorkspace from './components/BlueprintWorkspace';
@@ -23,6 +24,7 @@ import PublicReportView from './components/PublicReportView';
 import SampleReportView from './components/SampleReportView';
 import StaticPagesView from './components/StaticPagesView';
 import LandingPageView from './components/LandingPageView';
+import AccountSettingsView from './components/AccountSettingsView';
 
 const STATIC_ROUTES = new Set(['/terms', '/privacy-policy', '/about', '/docs']);
 
@@ -119,15 +121,19 @@ export default function App() {
     typeof window !== 'undefined' ? window.location.pathname : '/'
   );
   const staticRoute = getNormalizedStaticRoute(currentPath);
+  const isSettingsRoute = currentPath.replace(/\/+$/, '') === '/settings';
   const [user, setUser] = useState(null);
   const [checkingSession, setCheckingSession] = useState(!publicSlug && !staticRoute);
   const [activeTab, setActiveTab] = useState('audit'); // 'audit' | 'blueprint'
   const [auditPrefill, setAuditPrefill] = useState(null);
+  const [auditInitialSubTab, setAuditInitialSubTab] = useState('audit');
   const [serverStatus, setServerStatus] = useState('waking');
   const [healthTimestamp, setHealthTimestamp] = useState('');
 
   // Auth form state
-  const [unauthView, setUnauthView] = useState(initialResetToken ? 'auth' : 'landing'); // 'landing' | 'auth' | 'sample'
+  const [unauthView, setUnauthView] = useState(
+    initialResetToken || isSettingsRoute ? 'auth' : 'landing'
+  ); // 'landing' | 'auth' | 'sample'
   const [authView, setAuthView] = useState(initialResetToken ? 'reset' : 'auth'); // 'auth' | 'reset' | 'sample'
   const [authMode, setAuthMode] = useState('login'); // 'login' | 'register'
   const [fullName, setFullName] = useState('');
@@ -234,6 +240,12 @@ export default function App() {
 
   function navigateTo(path) {
     if (typeof window === 'undefined') return;
+    const normalized = path.replace(/\/+$/, '') || '/';
+    if (!user && normalized === '/settings') {
+      setUnauthView('auth');
+      setAuthView('auth');
+      setAuthMode('login');
+    }
     if (window.location.pathname !== path) {
       window.history.pushState({}, '', path);
     }
@@ -289,6 +301,9 @@ export default function App() {
     setCapsLockOn(false);
     setUnauthView('landing');
     setAuthView('auth');
+    if (isSettingsRoute) {
+      navigateTo('/');
+    }
   }
 
   function handlePasswordKeyEvent(e) {
@@ -419,7 +434,7 @@ export default function App() {
       );
     }
 
-    if (unauthView === 'landing') {
+    if (unauthView === 'landing' && !isSettingsRoute) {
       return (
         <LandingPageView
           serverStatus={serverStatus}
@@ -905,6 +920,37 @@ export default function App() {
     );
   }
 
+  if (isSettingsRoute) {
+    return (
+      <AccountSettingsView
+        user={user}
+        onBackWorkspace={() => {
+          setAuditInitialSubTab('audit');
+          navigateTo('/');
+        }}
+        onUserUpdated={(updatedUser) => setUser(updatedUser)}
+        onManageApiKeys={() => {
+          setActiveTab('audit');
+          setAuditInitialSubTab('cicd');
+          setAuditPrefill({ nonce: `cicd-${Date.now()}` });
+          navigateTo('/');
+        }}
+        onAccountDeleted={() => {
+          setStoredToken('');
+          setUser(null);
+          setEmail('');
+          setPassword('');
+          setFullName('');
+          setAuthError('');
+          setUnauthView('landing');
+          setAuthView('auth');
+          navigateTo('/');
+        }}
+        footer={<GlobalFooter onNavigate={navigateTo} />}
+      />
+    );
+  }
+
   return (
     <div className="min-h-screen bg-zinc-950 text-zinc-100 flex flex-col">
       {/* Top Navbar */}
@@ -981,9 +1027,15 @@ export default function App() {
           </div>
 
           <div className="flex items-center gap-3 ml-auto">
-            <span className="hidden sm:inline text-xs text-zinc-400 truncate max-w-[200px]">
-              {user.email}
-            </span>
+            <button
+              type="button"
+              onClick={() => navigateTo('/settings')}
+              title="Account Settings"
+              className="inline-flex items-center gap-1.5 text-xs text-zinc-400 hover:text-emerald-400 transition cursor-pointer max-w-[220px]"
+            >
+              <Settings className="w-3.5 h-3.5 shrink-0" />
+              <span className="hidden sm:inline truncate">{user.email}</span>
+            </button>
             <button
               type="button"
               onClick={handleLogout}
@@ -1000,7 +1052,7 @@ export default function App() {
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-6">
         {activeTab === 'audit' ? (
           <AuditWorkspaceErrorBoundary key={auditPrefill?.nonce || 'default'}>
-            <AuditWorkspace prefillProject={auditPrefill} />
+            <AuditWorkspace prefillProject={auditPrefill} initialSubTab={auditInitialSubTab} />
           </AuditWorkspaceErrorBoundary>
         ) : (
           <BlueprintWorkspace onLaunchAudit={handleLaunchAuditFromBlueprint} />

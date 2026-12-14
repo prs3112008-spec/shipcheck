@@ -6,6 +6,11 @@ import { z } from 'zod';
 import pool from '../config/db.js';
 import { authenticate } from '../middleware/auth.js';
 import { authLimiter } from '../middleware/rateLimiter.js';
+import {
+  validateProfileUpdate,
+  validateChangePassword,
+  validateAccountDeletion,
+} from '../modules/auth/accountValidation.js';
 
 const router = Router();
 
@@ -308,6 +313,229 @@ router.get('/me', authenticate, async (req, res, next) => {
     return res.status(200).json({ user: rows[0] });
   } catch (err) {
     return next(err);
+  }
+});
+
+// PATCH /api/auth/profile
+router.patch('/profile', authenticate, async (req, res, next) => {
+  if (req.user?.authType === 'api_key') {
+    return res.status(403).json({ error: 'API keys cannot modify account profile settings.' });
+  }
+
+  const parsed = validateProfileUpdate(req.body);
+  if (!parsed.ok) {
+    return res.status(400).json({ error: parsed.error, details: parsed.details });
+  }
+
+  try {
+    const { rows } = await pool.query(
+      `UPDATE users
+       SET full_name = $1
+       WHERE id = $2
+       RETURNING id, full_name, email, created_at`,
+      [parsed.data.fullName, req.user.id]
+    );
+
+    if (!rows[0]) {
+      return res.status(404).json({ error: 'User not found' });
+    }
+
+    const row = rows[0];
+    return res.status(200).json({
+      user: {
+        id: row.id,
+        email: row.email,
+        fullName: row.full_name,
+        full_name: row.full_name,
+        created_at: row.created_at,
+      },
+    });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// POST /api/auth/change-password
+router.post('/change-password', authenticate, async (req, res, next) => {
+  if (req.user?.authType === 'api_key') {
+    return res.status(403).json({ error: 'API keys cannot change account passwords.' });
+  }
+
+  const parsed = validateChangePassword(req.body);
+  if (!parsed.ok) {
+    return res.status(400).json({ error: parsed.error, details: parsed.details });
+  }
+
+  const { currentPassword, newPassword } = parsed.data;
+
+  try {
+    const { rows } = await pool.query(
+      `SELECT id, password_hash
+       FROM users
+       WHERE id = $1`,
+      [req.user.id]
+    );
+
+    const user = rows[0];
+    if (!user) {
+      return res.status(404).json({ error: 'User not found' });
+    }
+
+    const isMatch = await bcrypt.compare(currentPassword, user.password_hash);
+    if (!isMatch) {
+      return res.status(401).json({ error: 'Current password is incorrect' });
+    }
+
+    const newHash = await bcrypt.hash(newPassword, 12);
+    await pool.query(
+      `UPDATE users
+       SET password_hash = $1
+       WHERE id = $2`,
+      [newHash, req.user.id]
+    );
+
+    return res.status(200).json({ ok: true });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// GET /api/auth/export
+router.get('/export', authenticate, async (req, res, next) => {
+  if (req.user?.authType === 'api_key') {
+    return res.status(403).json({ error: 'API keys cannot export full account data.' });
+  }
+
+  try {
+    const [userRes, projectsRes, scansRes, blueprintsRes, apiKeysRes] = await Promise.all([
+      pool.query(
+        `SELECT id, full_name, email, created_at
+         FROM users
+         WHERE id = $1`,
+        [req.user.id]
+      ),
+      pool.query(
+        `SELECT id, name, repo_url, live_url, alert_webhook_url, is_verified, verified_at, created_at
+         FROM projects
+         WHERE user_id = $1
+         ORDER BY created_at DESC`,
+        [req.user.id]
+      ),
+      pool.query(
+        `SELECT id, project_id, project_name, target_repo, target_url,
+                overall_score, code_score, live_score, verdict,
+                public_slug, is_public, report_json, created_at
+         FROM scan_runs
+         WHERE user_id = $1
+         ORDER BY created_at DESC`,
+        [req.user.id]
+      ),
+      pool.query(
+        `SELECT id, app_name, prompt_summary, docs_json, created_at
+         FROM project_blueprints
+         WHERE user_id = $1
+         ORDER BY created_at DESC`,
+        [req.user.id]
+      ),
+      pool.query(
+        `SELECT id, name, key_prefix, last_used_at, revoked_at, created_at
+         FROM user_api_keys
+         WHERE user_id = $1
+         ORDER BY created_at DESC`,
+        [req.user.id]
+      ),
+    ]);
+
+    const profileRow = userRes.rows[0];
+    if (!profileRow) {
+      return res.status(404).json({ error: 'User not found' });
+    }
+
+    return res.status(200).json({
+      exportedAt: new Date().toISOString(),
+      profile: {
+        id: profileRow.id,
+        email: profileRow.email,
+        fullName: profileRow.full_name,
+        createdAt: profileRow.created_at,
+      },
+      projects: projectsRes.rows,
+      scanReports: scansRes.rows,
+      blueprints: blueprintsRes.rows,
+      apiKeys: apiKeysRes.rows,
+    });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// DELETE /api/auth/account
+router.delete('/account', authenticate, async (req, res, next) => {
+  if (req.user?.authType === 'api_key') {
+    return res.status(403).json({ error: 'API keys cannot delete accounts.' });
+  }
+
+  const parsed = validateAccountDeletion(req.body);
+  if (!parsed.ok) {
+    return res.status(400).json({ error: parsed.error, details: parsed.details });
+  }
+
+  let client;
+  try {
+    const { rows } = await pool.query(
+      `SELECT id, password_hash
+       FROM users
+       WHERE id = $1`,
+      [req.user.id]
+    );
+
+    const user = rows[0];
+    if (!user) {
+      return res.status(404).json({ error: 'User not found' });
+    }
+
+    const isMatch = await bcrypt.compare(parsed.data.password, user.password_hash);
+    if (!isMatch) {
+      return res.status(401).json({ error: 'Incorrect password' });
+    }
+
+    client = await pool.connect();
+    await client.query('BEGIN');
+
+    await client.query('DELETE FROM scan_runs WHERE user_id = $1', [req.user.id]);
+
+    // Handle optional legacy `scans` table if present in DB schema
+    await client.query('SAVEPOINT sp_legacy_scans');
+    try {
+      await client.query(
+        'DELETE FROM scans WHERE project_id IN (SELECT id FROM projects WHERE user_id = $1)',
+        [req.user.id]
+      );
+      await client.query('RELEASE SAVEPOINT sp_legacy_scans');
+    } catch (legacyErr) {
+      if (legacyErr.code === '42P01' || legacyErr.code === '42703') {
+        await client.query('ROLLBACK TO SAVEPOINT sp_legacy_scans');
+      } else {
+        throw legacyErr;
+      }
+    }
+
+    await client.query('DELETE FROM project_blueprints WHERE user_id = $1', [req.user.id]);
+    await client.query('DELETE FROM user_api_keys WHERE user_id = $1', [req.user.id]);
+    await client.query('DELETE FROM projects WHERE user_id = $1', [req.user.id]);
+    await client.query('DELETE FROM users WHERE id = $1', [req.user.id]);
+
+    await client.query('COMMIT');
+    return res.status(200).json({ ok: true });
+  } catch (err) {
+    if (client) {
+      await client.query('ROLLBACK').catch(() => {});
+    }
+    return next(err);
+  } finally {
+    if (client) {
+      client.release();
+    }
   }
 });
 

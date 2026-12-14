@@ -456,10 +456,10 @@ function getSavedLoadTest(scan) {
   return { loadTest, findings };
 }
 
-export default function AuditWorkspace({ prefillProject = null }) {
+export default function AuditWorkspace({ prefillProject = null, initialSubTab = 'audit' }) {
   const [projects, setProjects] = useState([]);
   const [selectedProjectId, setSelectedProjectId] = useState('');
-  const [activeAuditSubTab, setActiveAuditSubTab] = useState('audit');
+  const [activeAuditSubTab, setActiveAuditSubTab] = useState(initialSubTab || 'audit');
   const [showNewProject, setShowNewProject] = useState(false);
 
   // New / Edit project form state

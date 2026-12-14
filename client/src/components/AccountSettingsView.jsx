@@ -1,0 +1,633 @@
+import { useEffect, useState } from 'react';
+import {
+  Terminal,
+  ArrowLeft,
+  User,
+  Lock,
+  KeyRound,
+  Download,
+  Trash2,
+  Eye,
+  EyeOff,
+  Check,
+  Circle,
+  Loader2,
+  AlertTriangle,
+  ArrowRight,
+  Clock,
+} from 'lucide-react';
+import { apiRequest } from '../lib/api';
+
+function formatKeyDate(iso) {
+  if (!iso) return '';
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return '';
+  return date.toLocaleDateString('en-GB', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+  });
+}
+
+export default function AccountSettingsView({
+  user,
+  onBackWorkspace,
+  onUserUpdated,
+  onManageApiKeys,
+  onAccountDeleted,
+  footer = null,
+}) {
+  // Profile state
+  const [fullName, setFullName] = useState(user?.fullName || user?.full_name || '');
+  const [savingProfile, setSavingProfile] = useState(false);
+  const [profileSuccess, setProfileSuccess] = useState('');
+  const [profileError, setProfileError] = useState('');
+
+  // Change password state
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [showCurrentPassword, setShowCurrentPassword] = useState(false);
+  const [showNewPassword, setShowNewPassword] = useState(false);
+  const [updatingPassword, setUpdatingPassword] = useState(false);
+  const [passwordSuccess, setPasswordSuccess] = useState('');
+  const [passwordError, setPasswordError] = useState('');
+
+  // API keys overview state
+  const [apiKeys, setApiKeys] = useState([]);
+  const [loadingKeys, setLoadingKeys] = useState(true);
+  const [keysError, setKeysError] = useState('');
+
+  // Data export state
+  const [exportingData, setExportingData] = useState(false);
+  const [exportSuccess, setExportSuccess] = useState('');
+  const [exportError, setExportError] = useState('');
+
+  // Delete account state
+  const [deletePassword, setDeletePassword] = useState('');
+  const [showDeletePassword, setShowDeletePassword] = useState(false);
+  const [confirmDeletion, setConfirmDeletion] = useState(false);
+  const [deletingAccount, setDeletingAccount] = useState(false);
+  const [deleteError, setDeleteError] = useState('');
+
+  useEffect(() => {
+    let active = true;
+
+    apiRequest('/api/keys')
+      .then((data) => {
+        if (active) {
+          setApiKeys(Array.isArray(data?.keys) ? data.keys : []);
+        }
+      })
+      .catch((err) => {
+        if (active) {
+          setKeysError(err.message || 'Failed to load API keys.');
+        }
+      })
+      .finally(() => {
+        if (active) {
+          setLoadingKeys(false);
+        }
+      });
+
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const passwordChecks = [
+    { label: '8+ characters', met: newPassword.length >= 8 },
+    { label: '1 number', met: /\d/.test(newPassword) },
+    { label: '1 symbol', met: /[^A-Za-z0-9\s]/.test(newPassword) },
+  ];
+
+  async function handleSaveProfile(e) {
+    e.preventDefault();
+    if (savingProfile) return;
+    setProfileError('');
+    setProfileSuccess('');
+    setSavingProfile(true);
+
+    try {
+      const data = await apiRequest('/api/auth/profile', {
+        method: 'PATCH',
+        body: { fullName: fullName.trim() },
+      });
+      if (data?.user && typeof onUserUpdated === 'function') {
+        onUserUpdated(data.user);
+        setFullName(data.user.fullName || data.user.full_name || fullName.trim());
+      }
+      setProfileSuccess('Profile updated successfully.');
+    } catch (err) {
+      setProfileError(err.message || 'Failed to update profile.');
+    } finally {
+      setSavingProfile(false);
+    }
+  }
+
+  async function handleChangePassword(e) {
+    e.preventDefault();
+    if (updatingPassword) return;
+    setPasswordError('');
+    setPasswordSuccess('');
+    setUpdatingPassword(true);
+
+    try {
+      await apiRequest('/api/auth/change-password', {
+        method: 'POST',
+        body: { currentPassword, newPassword },
+      });
+      setCurrentPassword('');
+      setNewPassword('');
+      setShowCurrentPassword(false);
+      setShowNewPassword(false);
+      setPasswordSuccess('Password updated successfully.');
+    } catch (err) {
+      setPasswordError(err.message || 'Failed to update password.');
+    } finally {
+      setUpdatingPassword(false);
+    }
+  }
+
+  async function handleExportData() {
+    if (exportingData) return;
+    setExportError('');
+    setExportSuccess('');
+    setExportingData(true);
+
+    try {
+      const payload = await apiRequest('/api/auth/export');
+      const blob = new Blob([JSON.stringify(payload, null, 2)], {
+        type: 'application/json;charset=utf-8',
+      });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = 'shipcheck-account-export.json';
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      setExportSuccess('Export downloaded as shipcheck-account-export.json.');
+    } catch (err) {
+      setExportError(err.message || 'Failed to export account data.');
+    } finally {
+      setExportingData(false);
+    }
+  }
+
+  async function handleDeleteAccount(e) {
+    e.preventDefault();
+    if (deletingAccount || !confirmDeletion) return;
+    setDeleteError('');
+    setDeletingAccount(true);
+
+    try {
+      await apiRequest('/api/auth/account', {
+        method: 'DELETE',
+        body: { password: deletePassword },
+      });
+      if (typeof onAccountDeleted === 'function') {
+        onAccountDeleted();
+      }
+    } catch (err) {
+      setDeleteError(err.message || 'Failed to delete account.');
+      setDeletingAccount(false);
+    }
+  }
+
+  return (
+    <div className="min-h-screen bg-zinc-950 text-zinc-100 flex flex-col">
+      {/* Top Header */}
+      <header className="border-b border-zinc-800 bg-zinc-900/90 backdrop-blur sticky top-0 z-20">
+        <div className="max-w-5xl mx-auto px-4 sm:px-6 min-h-14 py-2 flex flex-wrap items-center justify-between gap-3">
+          <button
+            type="button"
+            onClick={onBackWorkspace}
+            className="flex items-center gap-2 cursor-pointer"
+          >
+            <div className="w-8 h-8 rounded-lg bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center text-emerald-400">
+              <Terminal className="w-4 h-4" />
+            </div>
+            <span className="font-bold text-base tracking-tight text-zinc-100">
+              Ship<span className="text-emerald-400">Check</span>
+            </span>
+            <span className="text-[11px] font-mono px-1.5 py-0.5 rounded bg-zinc-800 text-zinc-400 border border-zinc-700">
+              v5.1.0
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onBackWorkspace}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-xs font-medium text-zinc-200 transition cursor-pointer"
+          >
+            <ArrowLeft className="w-3.5 h-3.5" />
+            Back to Workspace
+          </button>
+        </div>
+      </header>
+
+      <main className="flex-1 max-w-5xl w-full mx-auto px-4 sm:px-6 py-8 space-y-6">
+        <div>
+          <h1 className="text-xl font-bold text-zinc-100">Account Settings</h1>
+          <p className="text-xs text-zinc-400 mt-1">
+            Manage your ShipCheck profile, password, CI/CD API key overview, data export, and
+            account lifecycle.
+          </p>
+        </div>
+
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+          {/* 1. Profile */}
+          <section className="bg-zinc-900 border border-zinc-800 rounded-2xl p-6 space-y-4">
+            <div className="flex items-center gap-2">
+              <User className="w-4 h-4 text-emerald-400" />
+              <h2 className="text-sm font-semibold text-zinc-100">Profile</h2>
+            </div>
+
+            <form onSubmit={handleSaveProfile} className="space-y-4">
+              <div>
+                <label className="block text-xs font-medium text-zinc-300 mb-1">
+                  Account Email
+                </label>
+                <input
+                  type="email"
+                  readOnly
+                  value={user?.email || ''}
+                  className="w-full rounded-lg bg-zinc-950/70 border border-zinc-800 px-3 py-2 text-sm text-zinc-400 cursor-not-allowed"
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="settings-full-name"
+                  className="block text-xs font-medium text-zinc-300 mb-1"
+                >
+                  Full Name
+                </label>
+                <input
+                  id="settings-full-name"
+                  type="text"
+                  required
+                  minLength={1}
+                  maxLength={100}
+                  value={fullName}
+                  onChange={(e) => setFullName(e.target.value)}
+                  placeholder="Your full name"
+                  className="w-full rounded-lg bg-zinc-950 border border-zinc-800 px-3 py-2 text-sm text-zinc-100 placeholder-zinc-600 focus:outline-none focus:border-emerald-500"
+                />
+              </div>
+
+              {profileError && (
+                <div
+                  role="alert"
+                  className="rounded-lg bg-red-950/60 border border-red-800 p-2.5 text-xs text-red-300"
+                >
+                  {profileError}
+                </div>
+              )}
+
+              {profileSuccess && (
+                <div
+                  role="status"
+                  className="rounded-lg bg-emerald-950/50 border border-emerald-800 p-2.5 text-xs text-emerald-300"
+                >
+                  {profileSuccess}
+                </div>
+              )}
+
+              <button
+                type="submit"
+                disabled={savingProfile}
+                className="inline-flex items-center justify-center gap-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 disabled:opacity-60 text-zinc-950 font-semibold text-xs py-2 px-4 transition cursor-pointer"
+              >
+                {savingProfile && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                {savingProfile ? 'Saving...' : 'Save Profile'}
+              </button>
+            </form>
+          </section>
+
+          {/* 2. Change Password */}
+          <section className="bg-zinc-900 border border-zinc-800 rounded-2xl p-6 space-y-4">
+            <div className="flex items-center gap-2">
+              <Lock className="w-4 h-4 text-emerald-400" />
+              <h2 className="text-sm font-semibold text-zinc-100">Change Password</h2>
+            </div>
+
+            <form onSubmit={handleChangePassword} className="space-y-4">
+              <div>
+                <label
+                  htmlFor="settings-current-password"
+                  className="block text-xs font-medium text-zinc-300 mb-1"
+                >
+                  Current Password
+                </label>
+                <div className="relative">
+                  <input
+                    id="settings-current-password"
+                    type={showCurrentPassword ? 'text' : 'password'}
+                    required
+                    autoComplete="current-password"
+                    value={currentPassword}
+                    onChange={(e) => setCurrentPassword(e.target.value)}
+                    placeholder="Enter current password"
+                    className="w-full rounded-lg bg-zinc-950 border border-zinc-800 pl-3 pr-9 py-2 text-sm text-zinc-100 placeholder-zinc-600 focus:outline-none focus:border-emerald-500"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowCurrentPassword((prev) => !prev)}
+                    aria-label={showCurrentPassword ? 'Hide current password' : 'Show current password'}
+                    className="absolute right-2.5 top-2.5 text-zinc-500 hover:text-zinc-300 cursor-pointer"
+                  >
+                    {showCurrentPassword ? (
+                      <EyeOff className="w-4 h-4" />
+                    ) : (
+                      <Eye className="w-4 h-4" />
+                    )}
+                  </button>
+                </div>
+              </div>
+
+              <div>
+                <label
+                  htmlFor="settings-new-password"
+                  className="block text-xs font-medium text-zinc-300 mb-1"
+                >
+                  New Password
+                </label>
+                <div className="relative">
+                  <input
+                    id="settings-new-password"
+                    type={showNewPassword ? 'text' : 'password'}
+                    required
+                    minLength={8}
+                    maxLength={72}
+                    autoComplete="new-password"
+                    value={newPassword}
+                    onChange={(e) => setNewPassword(e.target.value)}
+                    placeholder="Minimum 8 characters"
+                    className="w-full rounded-lg bg-zinc-950 border border-zinc-800 pl-3 pr-9 py-2 text-sm text-zinc-100 placeholder-zinc-600 focus:outline-none focus:border-emerald-500"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowNewPassword((prev) => !prev)}
+                    aria-label={showNewPassword ? 'Hide new password' : 'Show new password'}
+                    className="absolute right-2.5 top-2.5 text-zinc-500 hover:text-zinc-300 cursor-pointer"
+                  >
+                    {showNewPassword ? (
+                      <EyeOff className="w-4 h-4" />
+                    ) : (
+                      <Eye className="w-4 h-4" />
+                    )}
+                  </button>
+                </div>
+
+                <div className="mt-2.5 flex flex-wrap items-center gap-x-3 gap-y-1">
+                  {passwordChecks.map((check) => (
+                    <span
+                      key={check.label}
+                      className={`inline-flex items-center gap-1 text-[11px] transition-colors ${
+                        check.met ? 'text-emerald-400' : 'text-zinc-500'
+                      }`}
+                    >
+                      {check.met ? <Check className="w-3 h-3" /> : <Circle className="w-3 h-3" />}
+                      {check.label}
+                    </span>
+                  ))}
+                </div>
+              </div>
+
+              {passwordError && (
+                <div
+                  role="alert"
+                  className="rounded-lg bg-red-950/60 border border-red-800 p-2.5 text-xs text-red-300"
+                >
+                  {passwordError}
+                </div>
+              )}
+
+              {passwordSuccess && (
+                <div
+                  role="status"
+                  className="rounded-lg bg-emerald-950/50 border border-emerald-800 p-2.5 text-xs text-emerald-300"
+                >
+                  {passwordSuccess}
+                </div>
+              )}
+
+              <button
+                type="submit"
+                disabled={updatingPassword}
+                className="inline-flex items-center justify-center gap-2 rounded-lg bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 disabled:opacity-60 text-zinc-100 font-semibold text-xs py-2 px-4 transition cursor-pointer"
+              >
+                {updatingPassword && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                {updatingPassword ? 'Updating...' : 'Update Password'}
+              </button>
+            </form>
+          </section>
+
+          {/* 3. CI/CD API Keys Overview */}
+          <section className="bg-zinc-900 border border-zinc-800 rounded-2xl p-6 space-y-4 flex flex-col justify-between">
+            <div className="space-y-4">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <KeyRound className="w-4 h-4 text-emerald-400" />
+                  <h2 className="text-sm font-semibold text-zinc-100">CI/CD API Keys Overview</h2>
+                </div>
+                <span className="text-[11px] font-mono text-zinc-400 tabular-nums">
+                  {apiKeys.filter((k) => !k.revoked_at).length} active
+                </span>
+              </div>
+
+              {loadingKeys ? (
+                <div className="flex items-center gap-2 text-xs text-zinc-400 py-3">
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  Loading CI/CD keys...
+                </div>
+              ) : keysError ? (
+                <div className="rounded-lg bg-red-950/60 border border-red-800 p-2.5 text-xs text-red-300">
+                  {keysError}
+                </div>
+              ) : apiKeys.length === 0 ? (
+                <p className="text-xs text-zinc-500 py-2">
+                  No scoped <span className="font-mono text-zinc-300">sc_live_...</span> API keys
+                  created yet.
+                </p>
+              ) : (
+                <div className="space-y-2 max-h-52 overflow-y-auto pr-1">
+                  {apiKeys.map((item) => (
+                    <div
+                      key={item.id}
+                      className="flex items-center justify-between gap-3 rounded-lg bg-zinc-950 border border-zinc-800 px-3 py-2"
+                    >
+                      <div className="min-w-0">
+                        <p className="text-xs font-medium text-zinc-200 truncate">{item.name}</p>
+                        <p className="text-[11px] font-mono text-zinc-400 truncate">
+                          {item.key_prefix}
+                        </p>
+                      </div>
+                      <div className="text-right shrink-0 space-y-0.5">
+                        <span
+                          className={`inline-block text-[10px] font-mono uppercase px-1.5 py-0.5 rounded border ${
+                            item.revoked_at
+                              ? 'bg-zinc-900 text-zinc-500 border-zinc-800'
+                              : 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30'
+                          }`}
+                        >
+                          {item.revoked_at ? 'Revoked' : 'Active'}
+                        </span>
+                        {item.created_at && (
+                          <p className="flex items-center justify-end gap-1 text-[10px] font-mono text-zinc-500 tabular-nums">
+                            <Clock className="w-2.5 h-2.5" />
+                            {formatKeyDate(item.created_at)}
+                          </p>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="pt-2">
+              <button
+                type="button"
+                onClick={onManageApiKeys}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-zinc-950 hover:bg-zinc-800 border border-emerald-500/30 text-emerald-400 font-semibold text-xs py-2 px-3.5 transition cursor-pointer"
+              >
+                Manage Keys in Pre-Launch Audit
+                <ArrowRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </section>
+
+          {/* 4. Data Export & Danger Zone */}
+          <section className="bg-zinc-900 border border-zinc-800 rounded-2xl p-6 space-y-5">
+            <div className="space-y-3 pb-5 border-b border-zinc-800">
+              <div className="flex items-center gap-2">
+                <Download className="w-4 h-4 text-emerald-400" />
+                <h2 className="text-sm font-semibold text-zinc-100">Export Account Data</h2>
+              </div>
+              <p className="text-xs text-zinc-400 leading-relaxed">
+                Download a complete JSON archive of your profile, saved projects, scan reports,
+                6-doc blueprints, and CI/CD key metadata.
+              </p>
+
+              {exportError && (
+                <div
+                  role="alert"
+                  className="rounded-lg bg-red-950/60 border border-red-800 p-2.5 text-xs text-red-300"
+                >
+                  {exportError}
+                </div>
+              )}
+
+              {exportSuccess && (
+                <div
+                  role="status"
+                  className="rounded-lg bg-emerald-950/50 border border-emerald-800 p-2.5 text-xs text-emerald-300"
+                >
+                  {exportSuccess}
+                </div>
+              )}
+
+              <button
+                type="button"
+                onClick={handleExportData}
+                disabled={exportingData}
+                className="inline-flex items-center gap-2 rounded-lg bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 disabled:opacity-60 text-zinc-100 font-semibold text-xs py-2 px-4 transition cursor-pointer"
+              >
+                {exportingData ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Download className="w-3.5 h-3.5 text-emerald-400" />
+                )}
+                {exportingData ? 'Preparing JSON...' : 'Export My Data (.json)'}
+              </button>
+            </div>
+
+            <form onSubmit={handleDeleteAccount} className="space-y-3">
+              <div className="flex items-center gap-2 text-red-400">
+                <AlertTriangle className="w-4 h-4" />
+                <h2 className="text-sm font-semibold">Danger Zone — Delete Account</h2>
+              </div>
+              <p className="text-xs text-zinc-400 leading-relaxed">
+                Permanently deletes your user account, saved projects, scan history, blueprints, and
+                CI/CD API keys. This action cannot be undone.
+              </p>
+
+              <div>
+                <label
+                  htmlFor="settings-delete-password"
+                  className="block text-xs font-medium text-zinc-300 mb-1"
+                >
+                  Confirm with Current Password
+                </label>
+                <div className="relative">
+                  <input
+                    id="settings-delete-password"
+                    type={showDeletePassword ? 'text' : 'password'}
+                    required
+                    autoComplete="current-password"
+                    value={deletePassword}
+                    onChange={(e) => setDeletePassword(e.target.value)}
+                    placeholder="Enter password to confirm deletion"
+                    className="w-full rounded-lg bg-zinc-950 border border-zinc-800 pl-3 pr-9 py-2 text-sm text-zinc-100 placeholder-zinc-600 focus:outline-none focus:border-red-500"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowDeletePassword((prev) => !prev)}
+                    aria-label={showDeletePassword ? 'Hide password' : 'Show password'}
+                    className="absolute right-2.5 top-2.5 text-zinc-500 hover:text-zinc-300 cursor-pointer"
+                  >
+                    {showDeletePassword ? (
+                      <EyeOff className="w-4 h-4" />
+                    ) : (
+                      <Eye className="w-4 h-4" />
+                    )}
+                  </button>
+                </div>
+              </div>
+
+              <label className="flex items-start gap-2 text-xs text-zinc-300 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={confirmDeletion}
+                  onChange={(e) => setConfirmDeletion(e.target.checked)}
+                  className="mt-0.5 rounded border-zinc-700 bg-zinc-950 accent-red-500"
+                />
+                <span>
+                  I understand that all ShipCheck projects, reports, and blueprints will be
+                  permanently deleted.
+                </span>
+              </label>
+
+              {deleteError && (
+                <div
+                  role="alert"
+                  className="rounded-lg bg-red-950/60 border border-red-800 p-2.5 text-xs text-red-300"
+                >
+                  {deleteError}
+                </div>
+              )}
+
+              <button
+                type="submit"
+                disabled={deletingAccount || !confirmDeletion || !deletePassword}
+                className="inline-flex items-center gap-2 rounded-lg bg-red-600/90 hover:bg-red-500 disabled:opacity-50 disabled:cursor-not-allowed text-white font-semibold text-xs py-2 px-4 transition cursor-pointer"
+              >
+                {deletingAccount ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Trash2 className="w-3.5 h-3.5" />
+                )}
+                {deletingAccount ? 'Deleting Account...' : 'Delete Account'}
+              </button>
+            </form>
+          </section>
+        </div>
+      </main>
+
+      {footer}
+    </div>
+  );
+}
