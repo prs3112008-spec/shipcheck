@@ -10,8 +10,69 @@ import {
   FolderArchive,
   AlertCircle,
   Loader2,
+  Plus,
 } from 'lucide-react';
 import { apiRequest, downloadBlueprintZip } from '../lib/api';
+
+const DEFAULT_STACK = 'React, Vite, Tailwind CSS, Node.js, Express, PostgreSQL';
+const DEFAULT_FEATURES_TEXT =
+  'JWT Authentication\nRole-based Access Control\nCRUD Dashboard\nRate Limiting & Input Validation';
+
+function extractSectionBullets(markdown, headingPattern, limit = 6) {
+  if (typeof markdown !== 'string' || !markdown.trim()) return [];
+  const lines = markdown.split(/\r?\n/);
+  let inSection = false;
+  let sectionLevel = 0;
+  const items = [];
+
+  for (const rawLine of lines) {
+    const headingMatch = rawLine.match(/^(#{1,6})\s+(.+)$/);
+    if (headingMatch) {
+      const level = headingMatch[1].length;
+      const title = headingMatch[2].trim();
+      if (headingPattern.test(title)) {
+        inSection = true;
+        sectionLevel = level;
+        continue;
+      }
+      if (inSection && level <= sectionLevel) break;
+    }
+    if (!inSection) continue;
+
+    const bulletMatch = rawLine.match(/^\s*(?:[-*]|\d+\.)\s+(.+)$/);
+    if (bulletMatch) {
+      const cleaned = bulletMatch[1]
+        .replace(/\*\*([^*]+)\*\*/g, '$1')
+        .replace(/`([^`]+)`/g, '$1')
+        .trim();
+      if (cleaned) items.push(cleaned);
+      if (items.length >= limit) break;
+    }
+  }
+
+  return items;
+}
+
+function extractStackFromDocs(docsJson) {
+  const candidates = [
+    ...extractSectionBullets(docsJson?.memory, /stack|tech/i, 5),
+    ...extractSectionBullets(docsJson?.architecture, /tech\s*stack|stack/i, 5),
+  ];
+  if (candidates.length === 0) return '';
+  return candidates
+    .map((line) => line.replace(/^[^:]{2,30}:\s*/, '').trim())
+    .filter(Boolean)
+    .slice(0, 5)
+    .join(', ');
+}
+
+function extractFeaturesFromDocs(docsJson) {
+  const candidates = [
+    ...extractSectionBullets(docsJson?.prd, /functional requirements|core features|features/i, 6),
+    ...extractSectionBullets(docsJson?.prd, /user stories/i, 6),
+  ];
+  return candidates.length > 0 ? candidates.join('\n') : '';
+}
 
 const DOC_TABS = [
   { key: 'prd', label: 'PRD.md' },
@@ -68,10 +129,8 @@ function buildBlueprintBundleMarkdown(blueprint) {
 export default function BlueprintWorkspace({ onLaunchAudit }) {
   const [appName, setAppName] = useState('');
   const [description, setDescription] = useState('');
-  const [stack, setStack] = useState('React, Vite, Tailwind CSS, Node.js, Express, PostgreSQL');
-  const [featuresText, setFeaturesText] = useState(
-    'JWT Authentication\nRole-based Access Control\nCRUD Dashboard\nRate Limiting & Input Validation'
-  );
+  const [stack, setStack] = useState(DEFAULT_STACK);
+  const [featuresText, setFeaturesText] = useState(DEFAULT_FEATURES_TEXT);
 
   const [blueprints, setBlueprints] = useState([]);
   const [activeBlueprint, setActiveBlueprint] = useState(null);
@@ -84,6 +143,28 @@ export default function BlueprintWorkspace({ onLaunchAudit }) {
   const [downloading, setDownloading] = useState(false);
   const [copiedDoc, setCopiedDoc] = useState('');
   const [error, setError] = useState('');
+
+  function populateFormFromBlueprint(bp) {
+    if (!bp) return;
+    setAppName(bp.app_name || bp.project_name || '');
+    setDescription(bp.description || bp.prompt_summary || '');
+    setStack(bp.stack || extractStackFromDocs(bp.docs_json) || DEFAULT_STACK);
+    if (Array.isArray(bp.features) && bp.features.length > 0) {
+      setFeaturesText(bp.features.join('\n'));
+    } else {
+      setFeaturesText(extractFeaturesFromDocs(bp.docs_json) || DEFAULT_FEATURES_TEXT);
+    }
+  }
+
+  function handleNewBlueprint() {
+    setActiveBlueprint(null);
+    setActiveDocKey('prd');
+    setError('');
+    setAppName('');
+    setDescription('');
+    setStack(DEFAULT_STACK);
+    setFeaturesText(DEFAULT_FEATURES_TEXT);
+  }
 
   async function loadBlueprints() {
     try {
@@ -106,9 +187,10 @@ export default function BlueprintWorkspace({ onLaunchAudit }) {
         setBlueprints(list);
         if (list.length > 0) {
           const detail = await apiRequest(`/api/blueprints/${list[0].id}`);
-          if (active) {
-            setActiveBlueprint((prev) => prev || detail.blueprint);
+          if (active && detail?.blueprint) {
+            setActiveBlueprint(detail.blueprint);
             setActiveDocKey('prd');
+            populateFormFromBlueprint(detail.blueprint);
           }
         }
       })
@@ -164,6 +246,7 @@ export default function BlueprintWorkspace({ onLaunchAudit }) {
       const data = await apiRequest(`/api/blueprints/${id}`);
       setActiveBlueprint(data.blueprint);
       setActiveDocKey('prd');
+      populateFormFromBlueprint(data.blueprint);
     } catch (err) {
       setError(err.message);
     } finally {
@@ -243,14 +326,24 @@ export default function BlueprintWorkspace({ onLaunchAudit }) {
           onSubmit={handleGenerate}
           className="bg-zinc-900 border border-zinc-800 rounded-xl p-5 space-y-4"
         >
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between gap-2">
             <h2 className="text-base font-semibold text-zinc-100 flex items-center gap-2">
               <Sparkles className="w-4 h-4 text-emerald-400" />
               6-Doc Engineering Blueprint
             </h2>
-            <span className="text-xs font-mono px-2 py-0.5 rounded bg-zinc-800 text-zinc-400">
-              Gemini AI
-            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={handleNewBlueprint}
+                className="inline-flex items-center gap-1 text-xs font-medium text-emerald-400 hover:text-emerald-300 cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                New Blueprint
+              </button>
+              <span className="text-xs font-mono px-2 py-0.5 rounded bg-zinc-800 text-zinc-400">
+                Gemini AI
+              </span>
+            </div>
           </div>
 
           <p className="text-xs text-zinc-400 leading-relaxed">
