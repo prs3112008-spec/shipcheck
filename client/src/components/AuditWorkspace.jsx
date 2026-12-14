@@ -1287,6 +1287,13 @@ export default function AuditWorkspace({ prefillProject = null, initialSubTab = 
       }
 
       activateScan(data.scan);
+      const completedProjectName =
+        data?.scan?.project_name && data.scan.project_name !== 'Untitled Project'
+          ? data.scan.project_name
+          : resolvedScanProjectName;
+      if (completedProjectName) {
+        setProjectName(completedProjectName);
+      }
       setSeverityFilter('all');
       setZipFile(null);
       setZipSlimMeta(null);

@@ -296,6 +296,12 @@ function scanSecretsInText(text, targetLocation, findings, seenKeys) {
 
 const IGNORED_HTTP_URL_PATTERNS = [
   /^http:\/\/(?:[a-z0-9-]+\.)?android\.com\b/i,
+  /^http:\/\/ns\.adobe\.com\b/i,
+  /^http:\/\/(?:www\.)?xmlpull\.org\b/i,
+  /^http:\/\/(?:www\.)?purl\.org\b/i,
+  /^http:\/\/(?:www\.)?xml\.org\b/i,
+  /^http:\/\/java\.sun\.com\b/i,
+  /^http:\/\/(?:www\.)?javax\.xml(?:\.[a-z0-9-]+)*\b/i,
   /^http:\/\/www\.w3\.org\b/i,
   /^http:\/\/schemas\.xmlsoap\.org\b/i,
   /^http:\/\/(?:localhost|127\.0\.0\.1|10\.0\.2\.2)(?::\d+)?\b/i,
@@ -481,7 +487,7 @@ function scanCodeAndConfigText(text, targetLocation, findings, seenKeys) {
 
   // 7. Weak cryptography or broken TLS verification
   const weakHashOrCipher =
-    /MessageDigest\.getInstance\s*\(\s*["'](?:MD5|SHA-?1)["']\s*\)|Cipher\.getInstance\s*\(\s*["']AES(?:\/ECB[^"']*)?["']\s*\)/i.test(
+    /MessageDigest\.getInstance\s*\(\s*["'](?:MD5|SHA-?1)["']\s*\)|Cipher\.getInstance\s*\(\s*["'](?:AES(?:\/ECB[^"']*)?|DES(?:ede)?(?:\/[^"']*)?|RC4|ARCFOUR)["']\s*\)/i.test(
       text
     );
   const insecureTrustManager =
@@ -560,15 +566,36 @@ function scanDexSignals(dexText, targetLocation, findings, seenKeys) {
     });
   }
 
-  // Check weak crypto / custom TrustManager signals inside DEX
-  if (/AES\/ECB/i.test(dexText) || /\b(?:MD5|SHA-1)\b/.test(dexText) && dexText.includes('MessageDigest')) {
+  // Check high-confidence weak crypto / permissive TLS signals inside DEX
+  const hasHighRiskDexCrypto =
+    /AES\/ECB/i.test(dexText) ||
+    /\bDESede\b/i.test(dexText) ||
+    /\b(?:RC4|ARCFOUR)\b/i.test(dexText) ||
+    /ALLOW_ALL_HOSTNAME_VERIFIER|AllowAllHostnameVerifier|TrustAllX509TrustManager/i.test(dexText);
+
+  if (hasHighRiskDexCrypto) {
     addFinding(findings, seenKeys, {
       severity: 'high',
-      title: 'Weak cryptographic algorithm (MD5 / SHA-1 / AES-ECB)',
-      description: `Compiled DEX (${targetLocation}) references weak cryptographic primitives (MD5, SHA-1, or AES/ECB).`,
+      title: 'Weak cryptographic algorithm or permissive TLS verifier in bytecode',
+      description: `Compiled DEX (${targetLocation}) references insecure cipher modes or TLS verification bypasses (AES/ECB, DESede, RC4, or ALLOW_ALL_HOSTNAME_VERIFIER).`,
       target_location: targetLocation,
-      remediation_hint: 'Upgrade hashing and encryption to SHA-256+ and AES/GCM/NoPadding.',
-      ai_fix_prompt: `Replace MD5, SHA-1, or AES/ECB usages (compiled into ${targetLocation}) with SHA-256 and AES/GCM/NoPadding.`,
+      remediation_hint: 'Use AES/GCM/NoPadding and strict default X509TrustManager / HostnameVerifier.',
+      ai_fix_prompt: `Replace AES/ECB, DESede, RC4, or ALLOW_ALL_HOSTNAME_VERIFIER usages (compiled into ${targetLocation}) with AES/GCM/NoPadding and strict TLS hostname verification.`,
+      cweId: 'CWE-327',
+      cweName: 'Use of a Broken or Risky Cryptographic Algorithm',
+      owaspCategory: 'OWASP A02:2021',
+    });
+  }
+
+  // Bare MD5 / SHA-1 strings in DEX often come from bundled SDKs (OkHttp, AndroidX, ML Kit)
+  if (/\b(?:MD5|SHA-?1)\b/.test(dexText)) {
+    addFinding(findings, seenKeys, {
+      severity: 'info',
+      title: 'Third-party SDK or bytecode reference to MD5/SHA-1',
+      description: `Compiled DEX (${targetLocation}) contains MD5 or SHA-1 string references, commonly bundled by AndroidX, OkHttp, or cache hashing utilities.`,
+      target_location: targetLocation,
+      remediation_hint: 'Confirm MD5/SHA-1 is only used for non-security cache keys or third-party SDK compatibility, and use SHA-256+ for passwords or tokens.',
+      ai_fix_prompt: `Review MD5/SHA-1 references compiled into ${targetLocation}; migrate any authentication or signature hashing to SHA-256+.`,
       cweId: 'CWE-327',
       cweName: 'Use of a Broken or Risky Cryptographic Algorithm',
       owaspCategory: 'OWASP A02:2021',
@@ -678,7 +705,7 @@ export async function scanAndroidApk(apkBuffer, apkFilename = 'app.apk') {
       }
     } else if (isDex) {
       const bounded = data.length > MAX_DEX_SCAN_BYTES ? data.subarray(0, MAX_DEX_SCAN_BYTES) : data;
-      const dexStrings = extractReadableStrings(bounded, 6);
+      const dexStrings = extractReadableStrings(bounded, 3);
       scanDexSignals(dexStrings, entryLocation, findings, seenKeys);
     } else if (isXmlConfig) {
       const decoded = decodeBinaryAxmlAttributes(data) || extractReadableStrings(data, 4);

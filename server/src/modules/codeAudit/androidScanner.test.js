@@ -119,6 +119,37 @@ describe('androidScanner', () => {
     assert.ok(res.findings.every((f) => f.module === 'androidAudit' && f.cweId && f.owaspCategory));
   });
 
+  it('ignores XMP/XML namespace http:// URIs and reports bare DEX MD5/SHA-1 references as INFO', async () => {
+    const zip = new AdmZip();
+    zip.addFile(
+      'AndroidManifest.xml',
+      Buffer.from('<manifest package="com.camera.app"><application android:allowBackup="false" /></manifest>')
+    );
+    zip.addFile(
+      'classes.dex',
+      Buffer.from(
+        'http://ns.adobe.com/xap/1.0/\0http://xmlpull.org/v1/doc/\0http://purl.org/dc/elements/1.1/\0http://10.0.2.2:8080/dev\0'
+      )
+    );
+    zip.addFile(
+      'classes2.dex',
+      Buffer.from('okhttp3/internal/cache\0MessageDigest\0MD5\0SHA-1\0androidx/camera/core\0')
+    );
+
+    const res = await scanAndroidApk(zip.toBuffer(), 'camera-release.apk');
+    assert.equal(res.isAndroidProject, true);
+    assert.equal(
+      res.findings.some((f) => f.cweId === 'CWE-319'),
+      false
+    );
+
+    const dexMd5Findings = res.findings.filter((f) => f.cweId === 'CWE-327');
+    assert.equal(dexMd5Findings.length, 1);
+    assert.equal(dexMd5Findings[0].severity, 'info');
+    assert.match(dexMd5Findings[0].title, /Third-party SDK or bytecode reference to MD5\/SHA-1/);
+    assert.equal(res.score, 100);
+  });
+
   it('rejects APK files exceeding 500 entries before reading payload contents', async () => {
     const zip = new AdmZip();
     for (let i = 0; i <= MAX_APK_ENTRIES; i += 1) {
