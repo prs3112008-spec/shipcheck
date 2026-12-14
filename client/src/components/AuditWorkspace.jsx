@@ -43,6 +43,11 @@ import { buildMasterFixPlan } from '../lib/masterFixPlan';
 import { mapFindingStandards } from '../lib/standardsMapper';
 import { buildReportJsonExport, buildSarifReport } from '../lib/reportExporters';
 import { deriveProjectName } from '../lib/projectNaming';
+import {
+  MAX_APK_INPUT_BYTES,
+  MAX_ZIP_UPLOAD_BYTES,
+  prepareUploadArchive,
+} from '../lib/apkSlimmer';
 import { LoadLatencyChart, HistoryScoreChart } from './AuditCharts';
 
 const LOAD_TEST_PRESETS = [
@@ -487,6 +492,8 @@ export default function AuditWorkspace({ prefillProject = null, initialSubTab = 
   const [repoUrl, setRepoUrl] = useState(prefillProject?.repo_url || '');
   const [liveUrl, setLiveUrl] = useState(prefillProject?.live_url || '');
   const [zipFile, setZipFile] = useState(null);
+  const [zipSlimMeta, setZipSlimMeta] = useState(null);
+  const [slimmingApk, setSlimmingApk] = useState(false);
   const [isDraggingZip, setIsDraggingZip] = useState(false);
   const [zipDropError, setZipDropError] = useState('');
   const zipInputRef = useRef(null);
@@ -588,21 +595,41 @@ export default function AuditWorkspace({ prefillProject = null, initialSubTab = 
     }
   }
 
-  function handleSelectedZipFile(file) {
+  async function handleSelectedZipFile(file) {
     if (!file) return;
-    const isArchiveName = /\.(zip|apk)$/i.test(file.name || '');
-    const maxBytes = 15 * 1024 * 1024;
-    if (!isArchiveName) {
+    const isApkName = /\.apk$/i.test(file.name || '');
+    const isZipName = /\.zip$/i.test(file.name || '');
+    if (!isApkName && !isZipName) {
       setZipDropError('Only .zip or .apk archives are supported.');
       return;
     }
-    if (file.size > maxBytes) {
-      setZipDropError('Uploaded archive exceeds the 15 MB limit.');
+    if (isZipName && file.size > MAX_ZIP_UPLOAD_BYTES) {
+      setZipDropError('ZIP file exceeds the 15 MB limit.');
       return;
     }
+    if (isApkName && file.size > MAX_APK_INPUT_BYTES) {
+      setZipDropError('Android APK exceeds the 150 MB limit.');
+      return;
+    }
+
     setZipDropError('');
-    setZipFile(file);
-    syncDerivedProjectLabel({ nextZipName: file.name });
+    setZipSlimMeta(null);
+    if (isApkName) {
+      setSlimmingApk(true);
+    }
+
+    try {
+      const prepared = await prepareUploadArchive(file);
+      setZipFile(prepared.uploadFile);
+      setZipSlimMeta(prepared.wasSlimmed ? prepared : null);
+      syncDerivedProjectLabel({ nextZipName: prepared.originalName });
+    } catch (err) {
+      setZipFile(null);
+      setZipSlimMeta(null);
+      setZipDropError(err.message || 'Failed to prepare archive for upload.');
+    } finally {
+      setSlimmingApk(false);
+    }
   }
   const [apiKeys, setApiKeys] = useState([]);
   const [newKeyName, setNewKeyName] = useState('');
@@ -1262,6 +1289,7 @@ export default function AuditWorkspace({ prefillProject = null, initialSubTab = 
       activateScan(data.scan);
       setSeverityFilter('all');
       setZipFile(null);
+      setZipSlimMeta(null);
       if (zipInputRef.current) zipInputRef.current.value = '';
 
       const scanListData = await apiRequest('/api/scans');
@@ -1974,7 +2002,7 @@ export default function AuditWorkspace({ prefillProject = null, initialSubTab = 
           <div>
             <label className="block text-xs font-medium text-zinc-300 mb-1.5 flex items-center gap-1.5">
               <Upload className="w-3.5 h-3.5 text-zinc-400" />
-              Or Upload Local Project ZIP or Android APK (Max 15 MB)
+              Or Upload Local Project ZIP or Android APK
             </label>
             <input
               ref={zipInputRef}
@@ -1986,11 +2014,11 @@ export default function AuditWorkspace({ prefillProject = null, initialSubTab = 
             <div
               role="button"
               tabIndex={0}
-              onClick={() => zipInputRef.current?.click()}
+              onClick={() => !slimmingApk && zipInputRef.current?.click()}
               onKeyDown={(e) => {
                 if (e.key === 'Enter' || e.key === ' ') {
                   e.preventDefault();
-                  zipInputRef.current?.click();
+                  if (!slimmingApk) zipInputRef.current?.click();
                 }
               }}
               onDragOver={(e) => {
@@ -2001,7 +2029,9 @@ export default function AuditWorkspace({ prefillProject = null, initialSubTab = 
               onDrop={(e) => {
                 e.preventDefault();
                 setIsDraggingZip(false);
-                handleSelectedZipFile(e.dataTransfer?.files?.[0] || null);
+                if (!slimmingApk) {
+                  handleSelectedZipFile(e.dataTransfer?.files?.[0] || null);
+                }
               }}
               className={`rounded-xl border border-dashed p-3.5 transition cursor-pointer ${
                 isDraggingZip
@@ -2009,32 +2039,48 @@ export default function AuditWorkspace({ prefillProject = null, initialSubTab = 
                   : 'border-zinc-700 hover:border-emerald-500/60 bg-zinc-950/60'
               }`}
             >
-              {zipFile ? (
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <FileArchive className="w-4 h-4 text-emerald-400 shrink-0" />
-                    <div className="min-w-0">
-                      <p className="text-xs font-mono text-zinc-200 truncate">{zipFile.name}</p>
-                      <p className="text-[11px] font-mono tabular-nums text-zinc-400">
-                        {(zipFile.size / (1024 * 1024)).toFixed(2)} MB
-                      </p>
+              {slimmingApk ? (
+                <div className="flex items-center justify-center gap-2 py-2 text-xs text-emerald-300">
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                  Extracting manifest &amp; DEX bytecode in browser...
+                </div>
+              ) : zipFile ? (
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <FileArchive className="w-4 h-4 text-emerald-400 shrink-0" />
+                      <div className="min-w-0">
+                        <p className="text-xs font-mono text-zinc-200 truncate">
+                          {zipSlimMeta?.originalName || zipFile.name}
+                        </p>
+                        <p className="text-[11px] font-mono tabular-nums text-zinc-400">
+                          {(zipFile.size / (1024 * 1024)).toFixed(2)} MB
+                        </p>
+                      </div>
                     </div>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setZipFile(null);
+                        setZipSlimMeta(null);
+                        setZipDropError('');
+                        if (zipInputRef.current) zipInputRef.current.value = '';
+                        syncDerivedProjectLabel({ nextZipName: '' });
+                      }}
+                      aria-label="Remove selected ZIP file"
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-[11px] text-zinc-300 transition cursor-pointer shrink-0"
+                    >
+                      <X className="w-3 h-3" />
+                      Remove
+                    </button>
                   </div>
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setZipFile(null);
-                      setZipDropError('');
-                      if (zipInputRef.current) zipInputRef.current.value = '';
-                      syncDerivedProjectLabel({ nextZipName: '' });
-                    }}
-                    aria-label="Remove selected ZIP file"
-                    className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-[11px] text-zinc-300 transition cursor-pointer shrink-0"
-                  >
-                    <X className="w-3 h-3" />
-                    Remove
-                  </button>
+                  {zipSlimMeta?.wasSlimmed && (
+                    <p className="inline-flex items-center gap-1.5 rounded-md bg-emerald-500/10 border border-emerald-500/30 px-2 py-1 text-[11px] font-mono tabular-nums text-emerald-300">
+                      Slimmed {zipSlimMeta.originalSizeMb} MB APK → {zipSlimMeta.slimmedSizeMb} MB
+                      manifest &amp; DEX bundle
+                    </p>
+                  )}
                 </div>
               ) : (
                 <div className="text-center space-y-1 py-1">
@@ -2044,7 +2090,10 @@ export default function AuditWorkspace({ prefillProject = null, initialSubTab = 
                     <span className="font-mono text-emerald-400">.apk</span> here, or{' '}
                     <span className="text-emerald-400 underline">browse files</span>
                   </p>
-                  <p className="text-[10px] text-zinc-500">Analyzed in memory up to 15 MB</p>
+                  <p className="text-[10px] text-zinc-500">
+                    Local Project ZIP (up to 15 MB) or Android APK (up to 150 MB — auto-trimmed in
+                    browser)
+                  </p>
                 </div>
               )}
             </div>

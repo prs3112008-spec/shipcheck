@@ -4,8 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import fs from 'node:fs/promises';
 import AdmZip from 'adm-zip';
-import { scanAndroidApk, scanAndroidProject } from './androidScanner.js';
-import { MAX_ZIP_ENTRIES } from './gitFetcher.js';
+import { MAX_APK_ENTRIES, scanAndroidApk, scanAndroidProject } from './androidScanner.js';
 
 function buildMinimalAxml({ strings, tagName, attrs }) {
   // Encode UTF-16LE RES_STRING_POOL_TYPE (0x0001)
@@ -122,7 +121,7 @@ describe('androidScanner', () => {
 
   it('rejects APK files exceeding 500 entries before reading payload contents', async () => {
     const zip = new AdmZip();
-    for (let i = 0; i <= MAX_ZIP_ENTRIES; i += 1) {
+    for (let i = 0; i <= MAX_APK_ENTRIES; i += 1) {
       zip.addFile(`res/raw/item_${i}.txt`, Buffer.from('ok'));
     }
 
@@ -191,6 +190,58 @@ describe('androidScanner', () => {
       assert.ok(res.findings.some((f) => f.cweId === 'CWE-319'));
       assert.ok(res.findings.some((f) => f.cweId === 'CWE-749'));
       assert.ok(res.findings.some((f) => f.cweId === 'CWE-327'));
+    } finally {
+      await fs.rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('ignores boilerplate doc URLs in Android comments while flagging real http:// API endpoints', async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'shipcheck-android-docs-'));
+    try {
+      await fs.mkdir(path.join(tmpDir, 'app/src/test/java/com/vote/app'), { recursive: true });
+      await fs.mkdir(path.join(tmpDir, 'app/src/main/java/com/vote/app'), { recursive: true });
+
+      await fs.writeFile(
+        path.join(tmpDir, 'app/src/main/AndroidManifest.xml'),
+        `<manifest package="com.vote.app">
+          <application android:allowBackup="false" />
+        </manifest>`
+      );
+
+      await fs.writeFile(
+        path.join(tmpDir, 'app/src/test/java/com/vote/app/ExampleUnitTest.kt'),
+        `package com.vote.app
+        /**
+         * Example local unit test, which will execute on the development machine (host).
+         * See [testing documentation](http://d.android.com/tools/testing).
+         */
+        class ExampleUnitTest {
+          // Reference: http://developer.android.com/guide/topics/testing
+        }`
+      );
+
+      const cleanRes = await scanAndroidProject(tmpDir);
+      assert.equal(cleanRes.isAndroidProject, true);
+      assert.equal(
+        cleanRes.findings.some((f) => f.cweId === 'CWE-319'),
+        false
+      );
+
+      await fs.writeFile(
+        path.join(tmpDir, 'app/src/main/java/com/vote/app/ApiClient.kt'),
+        `package com.vote.app
+        object ApiClient {
+          const val BASE_URL = "http://api.example.com/v1/ballots"
+        }`
+      );
+
+      const flaggedRes = await scanAndroidProject(tmpDir);
+      assert.equal(
+        flaggedRes.findings.some(
+          (f) => f.cweId === 'CWE-319' && f.target_location.includes('ApiClient.kt')
+        ),
+        true
+      );
     } finally {
       await fs.rm(tmpDir, { recursive: true, force: true });
     }

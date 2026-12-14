@@ -1,7 +1,9 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import AdmZip from 'adm-zip';
-import { MAX_UNCOMPRESSED_BYTES, MAX_ZIP_ENTRIES } from './gitFetcher.js';
+
+export const MAX_APK_ENTRIES = 500;
+export const MAX_APK_UNCOMPRESSED_BYTES = 120 * 1024 * 1024; // 120 MB ceiling for multi-dex APKs
 
 const IGNORED_DIRS = new Set([
   '.git',
@@ -293,13 +295,29 @@ function scanSecretsInText(text, targetLocation, findings, seenKeys) {
 }
 
 const IGNORED_HTTP_URL_PATTERNS = [
-  /^http:\/\/schemas\.android\.com\b/i,
+  /^http:\/\/(?:[a-z0-9-]+\.)?android\.com\b/i,
   /^http:\/\/www\.w3\.org\b/i,
   /^http:\/\/schemas\.xmlsoap\.org\b/i,
   /^http:\/\/(?:localhost|127\.0\.0\.1|10\.0\.2\.2)(?::\d+)?\b/i,
-  /^http:\/\/(?:www\.)?apache\.org\b/i,
-  /^http:\/\/(?:www\.)?example\.(?:com|org|net)\b/i,
+  /^http:\/\/(?:[a-z0-9-]+\.)?apache\.org\b/i,
+  /^http:\/\/(?:www\.)?opensource\.org\b/i,
+  /^http:\/\/(?:www\.)?github\.com\b/i,
+  /^http:\/\/(?:www\.)?kotlinlang\.org\b/i,
+  /^http:\/\/(?:[a-z0-9-]+\.)?gradle\.org\b/i,
 ];
+
+function stripDocCommentsForHttpCheck(text) {
+  return String(text || '')
+    .replace(/\/\*[\s\S]*?\*\//g, ' ')
+    .replace(/<!--[\s\S]*?-->/g, ' ')
+    .split(/\r?\n/)
+    .filter((line) => {
+      const trimmed = line.trim();
+      return !trimmed.startsWith('//') && !trimmed.startsWith('*');
+    })
+    .map((line) => line.replace(/(\s)\/\/.*$/, '$1'))
+    .join('\n');
+}
 
 function scanManifestXmlText(xmlText, targetLocation, findings, seenKeys) {
   if (!xmlText) return;
@@ -396,10 +414,11 @@ function scanManifestXmlText(xmlText, targetLocation, findings, seenKeys) {
 function scanCodeAndConfigText(text, targetLocation, findings, seenKeys) {
   if (!text) return;
 
-  // Hardcoded cleartext http:// URLs (excluding XML namespaces & emulator loopback)
+  // Hardcoded cleartext http:// URLs (excluding comments, XML namespaces & doc domains)
+  const uncommentedText = stripDocCommentsForHttpCheck(text);
   const httpUrlRegex = /http:\/\/[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}(?::\d+)?(?:\/[^\s"'`<>)]*)?/g;
   let httpMatch;
-  while ((httpMatch = httpUrlRegex.exec(text)) !== null) {
+  while ((httpMatch = httpUrlRegex.exec(uncommentedText)) !== null) {
     const candidate = httpMatch[0];
     if (IGNORED_HTTP_URL_PATTERNS.some((pattern) => pattern.test(candidate))) {
       continue;
@@ -590,9 +609,9 @@ export async function scanAndroidApk(apkBuffer, apkFilename = 'app.apk') {
   if (entries.length === 0) {
     throw createArchiveError('Uploaded APK archive is empty');
   }
-  if (entries.length > MAX_ZIP_ENTRIES) {
+  if (entries.length > MAX_APK_ENTRIES) {
     throw createArchiveError(
-      `APK archive exceeds maximum allowed entry count (${MAX_ZIP_ENTRIES})`
+      `APK archive exceeds maximum allowed entry count (${MAX_APK_ENTRIES})`
     );
   }
 
@@ -603,8 +622,8 @@ export async function scanAndroidApk(apkBuffer, apkFilename = 'app.apk') {
       throw createArchiveError('Invalid APK entry size detected');
     }
     totalDeclaredBytes += declaredSize;
-    if (totalDeclaredBytes > MAX_UNCOMPRESSED_BYTES) {
-      throw createArchiveError('APK archive exceeds 50 MB uncompressed safety limit');
+    if (totalDeclaredBytes > MAX_APK_UNCOMPRESSED_BYTES) {
+      throw createArchiveError('APK archive exceeds 120 MB uncompressed safety limit');
     }
   }
 
@@ -622,7 +641,8 @@ export async function scanAndroidApk(apkBuffer, apkFilename = 'app.apk') {
     const isCert = /^META-INF\/.+\.(?:RSA|DSA|EC)$/i.test(normalizedName);
     const isXmlConfig =
       /^res\/xml\/.*\.xml$/i.test(normalizedName) ||
-      /^res\/values\/strings\.xml$/i.test(normalizedName);
+      /^res\/values\/strings\.xml$/i.test(normalizedName) ||
+      /^assets\/.+\.(?:json|xml)$/i.test(normalizedName);
 
     if (!isManifest && !isDex && !isCert && !isXmlConfig) {
       continue;
@@ -630,8 +650,8 @@ export async function scanAndroidApk(apkBuffer, apkFilename = 'app.apk') {
 
     const data = entry.getData();
     totalReadBytes += data.length;
-    if (totalReadBytes > MAX_UNCOMPRESSED_BYTES) {
-      throw createArchiveError('APK archive exceeds 50 MB uncompressed safety limit');
+    if (totalReadBytes > MAX_APK_UNCOMPRESSED_BYTES) {
+      throw createArchiveError('APK archive exceeds 120 MB uncompressed safety limit');
     }
 
     filesScanned += 1;
