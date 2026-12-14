@@ -11,6 +11,7 @@ import {
   Eye,
   EyeOff,
   Check,
+  Circle,
   AlertTriangle,
   KeyRound,
   ArrowLeft,
@@ -757,7 +758,7 @@ export default function App() {
                                 check.met ? 'text-emerald-400' : 'text-zinc-500'
                               }`}
                             >
-                              <Check className="w-3 h-3" />
+                              {check.met ? <Check className="w-3 h-3" /> : <Circle className="w-3 h-3" />}
                               {check.label}
                             </span>
                           ))}

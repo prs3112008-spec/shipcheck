@@ -32,6 +32,10 @@ import {
   Send,
   Activity,
   Pencil,
+  Eye,
+  EyeOff,
+  X,
+  FileArchive,
 } from 'lucide-react';
 import { apiRequest } from '../lib/api';
 
@@ -473,9 +477,12 @@ export default function AuditWorkspace({ prefillProject = null }) {
   const [repoUrl, setRepoUrl] = useState(prefillProject?.repo_url || '');
   const [liveUrl, setLiveUrl] = useState(prefillProject?.live_url || '');
   const [zipFile, setZipFile] = useState(null);
+  const [isDraggingZip, setIsDraggingZip] = useState(false);
+  const [zipDropError, setZipDropError] = useState('');
   const zipInputRef = useRef(null);
   const [protectedPathsInput, setProtectedPathsInput] = useState('');
   const [probeBearerToken, setProbeBearerToken] = useState('');
+  const [showBearerToken, setShowBearerToken] = useState(false);
 
   // Domain verification state
   const [verifyInfo, setVerifyInfo] = useState(null);
@@ -508,6 +515,30 @@ export default function AuditWorkspace({ prefillProject = null }) {
   const [copiedShareType, setCopiedShareType] = useState('');
   const [shareError, setShareError] = useState('');
   const [error, setError] = useState('');
+
+  useEffect(() => {
+    if (!verifyInfo?.verified) return;
+    const timer = setTimeout(() => {
+      setVerifyInfo(null);
+    }, 4000);
+    return () => clearTimeout(timer);
+  }, [verifyInfo]);
+
+  function handleSelectedZipFile(file) {
+    if (!file) return;
+    const isZipName = /\.zip$/i.test(file.name || '');
+    const maxBytes = 15 * 1024 * 1024;
+    if (!isZipName) {
+      setZipDropError('Only .zip archives are supported.');
+      return;
+    }
+    if (file.size > maxBytes) {
+      setZipDropError('ZIP file exceeds the 15 MB limit.');
+      return;
+    }
+    setZipDropError('');
+    setZipFile(file);
+  }
   const [apiKeys, setApiKeys] = useState([]);
   const [newKeyName, setNewKeyName] = useState('');
   const [creatingKey, setCreatingKey] = useState(false);
@@ -1716,7 +1747,7 @@ export default function AuditWorkspace({ prefillProject = null }) {
           </div>
 
           <div>
-            <label className="block text-xs font-medium text-zinc-300 mb-1 flex items-center gap-1.5">
+            <label className="block text-xs font-medium text-zinc-300 mb-1.5 flex items-center gap-1.5">
               <Upload className="w-3.5 h-3.5 text-zinc-400" />
               Or Upload Local Project ZIP (Max 15 MB)
             </label>
@@ -1724,23 +1755,74 @@ export default function AuditWorkspace({ prefillProject = null }) {
               ref={zipInputRef}
               type="file"
               accept=".zip"
-              onChange={(e) => setZipFile(e.target.files?.[0] || null)}
-              className="w-full text-xs text-zinc-400 file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-semibold file:bg-zinc-800 file:text-zinc-200 hover:file:bg-zinc-700"
+              onChange={(e) => handleSelectedZipFile(e.target.files?.[0] || null)}
+              className="hidden"
             />
-            {zipFile && (
-              <div className="mt-1.5 flex items-center justify-between gap-2 text-[11px] text-zinc-400">
-                <span className="truncate font-mono">{zipFile.name}</span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setZipFile(null);
-                    if (zipInputRef.current) zipInputRef.current.value = '';
-                  }}
-                  className="text-zinc-400 hover:text-zinc-200 underline cursor-pointer shrink-0"
-                >
-                  Clear
-                </button>
-              </div>
+            <div
+              role="button"
+              tabIndex={0}
+              onClick={() => zipInputRef.current?.click()}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  zipInputRef.current?.click();
+                }
+              }}
+              onDragOver={(e) => {
+                e.preventDefault();
+                setIsDraggingZip(true);
+              }}
+              onDragLeave={() => setIsDraggingZip(false)}
+              onDrop={(e) => {
+                e.preventDefault();
+                setIsDraggingZip(false);
+                handleSelectedZipFile(e.dataTransfer?.files?.[0] || null);
+              }}
+              className={`rounded-xl border border-dashed p-3.5 transition cursor-pointer ${
+                isDraggingZip
+                  ? 'border-emerald-400 bg-emerald-950/20'
+                  : 'border-zinc-700 hover:border-emerald-500/60 bg-zinc-950/60'
+              }`}
+            >
+              {zipFile ? (
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <FileArchive className="w-4 h-4 text-emerald-400 shrink-0" />
+                    <div className="min-w-0">
+                      <p className="text-xs font-mono text-zinc-200 truncate">{zipFile.name}</p>
+                      <p className="text-[11px] font-mono tabular-nums text-zinc-400">
+                        {(zipFile.size / (1024 * 1024)).toFixed(2)} MB
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setZipFile(null);
+                      setZipDropError('');
+                      if (zipInputRef.current) zipInputRef.current.value = '';
+                    }}
+                    aria-label="Remove selected ZIP file"
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-[11px] text-zinc-300 transition cursor-pointer shrink-0"
+                  >
+                    <X className="w-3 h-3" />
+                    Remove
+                  </button>
+                </div>
+              ) : (
+                <div className="text-center space-y-1 py-1">
+                  <Upload className="w-4 h-4 text-zinc-400 mx-auto" />
+                  <p className="text-xs text-zinc-300">
+                    Drag &amp; drop <span className="font-mono text-emerald-400">.zip</span> here,
+                    or <span className="text-emerald-400 underline">browse files</span>
+                  </p>
+                  <p className="text-[10px] text-zinc-500">Analyzed in memory up to 15 MB</p>
+                </div>
+              )}
+            </div>
+            {zipDropError && (
+              <p className="mt-1.5 text-[11px] text-red-400">{zipDropError}</p>
             )}
           </div>
 
@@ -1772,15 +1854,25 @@ export default function AuditWorkspace({ prefillProject = null }) {
               <label className="block text-[11px] font-medium text-zinc-400 mb-1">
                 Ephemeral Bearer Token (Verified Domains Only)
               </label>
-              <input
-                type="password"
-                name="ephemeral_bearer_token"
-                autoComplete="new-password"
-                placeholder="eyJhbGciOi... (sent in-memory only, never stored)"
-                value={probeBearerToken}
-                onChange={(e) => setProbeBearerToken(e.target.value)}
-                className="w-full rounded-lg bg-zinc-900 border border-zinc-800 px-3 py-1.5 text-xs font-mono text-zinc-100 placeholder-zinc-600 focus:outline-none focus:border-emerald-500"
-              />
+              <div className="relative">
+                <input
+                  type={showBearerToken ? 'text' : 'password'}
+                  name="ephemeral_bearer_token"
+                  autoComplete="new-password"
+                  placeholder="eyJhbGciOi... (sent in-memory only, never stored)"
+                  value={probeBearerToken}
+                  onChange={(e) => setProbeBearerToken(e.target.value)}
+                  className="w-full rounded-lg bg-zinc-900 border border-zinc-800 pl-3 pr-9 py-1.5 text-xs font-mono text-zinc-100 placeholder-zinc-600 focus:outline-none focus:border-emerald-500"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowBearerToken((prev) => !prev)}
+                  aria-label={showBearerToken ? 'Hide bearer token' : 'Show bearer token'}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-zinc-200 cursor-pointer"
+                >
+                  {showBearerToken ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                </button>
+              </div>
               <p className="text-[10px] text-zinc-500 mt-1">
                 Anonymous access-control checks run on any Live URL. Bearer tokens are only sent
                 after domain verification and are wiped immediately after the scan.

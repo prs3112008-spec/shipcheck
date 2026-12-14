@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import ReactMarkdown from 'react-markdown';
 import {
   FileText,
   Download,
@@ -11,6 +12,10 @@ import {
   AlertCircle,
   Loader2,
   Plus,
+  ChevronDown,
+  Eye,
+  Code,
+  Clock,
 } from 'lucide-react';
 import { apiRequest, downloadBlueprintZip } from '../lib/api';
 
@@ -74,6 +79,22 @@ function extractFeaturesFromDocs(docsJson) {
   return candidates.length > 0 ? candidates.join('\n') : '';
 }
 
+function formatBlueprintTimestamp(iso) {
+  if (!iso) return '';
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return '';
+  const dayMonth = date.toLocaleDateString('en-GB', {
+    day: '2-digit',
+    month: 'short',
+  });
+  const time = date.toLocaleTimeString('en-GB', {
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  });
+  return `${dayMonth} · ${time}`;
+}
+
 const DOC_TABS = [
   { key: 'prd', label: 'PRD.md' },
   { key: 'architecture', label: 'Architecture.md' },
@@ -135,14 +156,29 @@ export default function BlueprintWorkspace({ onLaunchAudit }) {
   const [blueprints, setBlueprints] = useState([]);
   const [activeBlueprint, setActiveBlueprint] = useState(null);
   const [activeDocKey, setActiveDocKey] = useState('prd');
+  const [viewMode, setViewMode] = useState('preview');
+  const [showDownloadMenu, setShowDownloadMenu] = useState(false);
+  const downloadMenuRef = useRef(null);
 
   const [loadingList, setLoadingList] = useState(true);
   const [selectingId, setSelectingId] = useState('');
+  const [confirmDeleteId, setConfirmDeleteId] = useState('');
   const [deletingId, setDeletingId] = useState('');
   const [generating, setGenerating] = useState(false);
   const [downloading, setDownloading] = useState(false);
   const [copiedDoc, setCopiedDoc] = useState('');
   const [error, setError] = useState('');
+
+  useEffect(() => {
+    if (!showDownloadMenu) return;
+    function handleOutsideClick(event) {
+      if (downloadMenuRef.current && !downloadMenuRef.current.contains(event.target)) {
+        setShowDownloadMenu(false);
+      }
+    }
+    document.addEventListener('mousedown', handleOutsideClick);
+    return () => document.removeEventListener('mousedown', handleOutsideClick);
+  }, [showDownloadMenu]);
 
   function populateFormFromBlueprint(bp) {
     if (!bp) return;
@@ -241,6 +277,7 @@ export default function BlueprintWorkspace({ onLaunchAudit }) {
   async function handleSelectBlueprint(id) {
     if (!id || selectingId) return;
     setError('');
+    setConfirmDeleteId('');
     setSelectingId(id);
     try {
       const data = await apiRequest(`/api/blueprints/${id}`);
@@ -261,6 +298,7 @@ export default function BlueprintWorkspace({ onLaunchAudit }) {
     setDeletingId(id);
     try {
       await apiRequest(`/api/blueprints/${id}`, { method: 'DELETE' });
+      setConfirmDeleteId('');
       if (activeBlueprint?.id === id) {
         setActiveBlueprint(null);
       }
@@ -447,6 +485,8 @@ export default function BlueprintWorkspace({ onLaunchAudit }) {
             <div className="space-y-2 max-h-64 overflow-y-auto pr-1">
               {blueprints.map((bp) => {
                 const selected = activeBlueprint?.id === bp.id;
+                const formattedTime = formatBlueprintTimestamp(bp.created_at || bp.updated_at);
+                const awaitingConfirm = confirmDeleteId === bp.id;
                 return (
                   <div
                     key={bp.id}
@@ -457,28 +497,63 @@ export default function BlueprintWorkspace({ onLaunchAudit }) {
                         : 'bg-zinc-950 border-zinc-800 hover:border-zinc-700'
                     }`}
                   >
-                    <div className="min-w-0">
-                      <p className="text-sm font-medium text-zinc-100 truncate">
-                        {bp.app_name}
-                        {selectingId === bp.id && (
-                          <Loader2 className="inline w-3 h-3 ml-1.5 animate-spin text-emerald-400" />
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <p className="text-sm font-medium text-zinc-100 truncate">
+                          {bp.app_name}
+                          {selectingId === bp.id && (
+                            <Loader2 className="inline w-3 h-3 ml-1.5 animate-spin text-emerald-400" />
+                          )}
+                        </p>
+                        {formattedTime && (
+                          <span className="inline-flex items-center gap-1 text-[10px] font-mono tabular-nums text-zinc-500 shrink-0">
+                            <Clock className="w-2.5 h-2.5" />
+                            {formattedTime}
+                          </span>
                         )}
-                      </p>
-                      <p className="text-xs text-zinc-500 truncate">{bp.prompt_summary}</p>
+                      </div>
+                      <p className="text-xs text-zinc-500 truncate mt-0.5">{bp.prompt_summary}</p>
                     </div>
-                    <button
-                      type="button"
-                      disabled={deletingId === bp.id}
-                      onClick={(e) => handleDeleteBlueprint(bp.id, e)}
-                      title="Delete blueprint"
-                      className="p-1.5 text-zinc-500 hover:text-red-400 disabled:opacity-50 rounded transition cursor-pointer"
-                    >
-                      {deletingId === bp.id ? (
-                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                      ) : (
+                    {awaitingConfirm ? (
+                      <div
+                        className="flex items-center gap-1 shrink-0"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <button
+                          type="button"
+                          disabled={deletingId === bp.id}
+                          onClick={(e) => handleDeleteBlueprint(bp.id, e)}
+                          className="px-2 py-1 rounded bg-red-500/20 hover:bg-red-500/30 border border-red-500/40 text-[10px] font-semibold text-red-300 disabled:opacity-50 transition cursor-pointer"
+                        >
+                          {deletingId === bp.id ? 'Deleting...' : 'Confirm'}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={deletingId === bp.id}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setConfirmDeleteId('');
+                          }}
+                          className="px-2 py-1 rounded bg-zinc-800 hover:bg-zinc-700 text-[10px] font-medium text-zinc-300 transition cursor-pointer"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={deletingId === bp.id}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setConfirmDeleteId(bp.id);
+                        }}
+                        title="Delete blueprint"
+                        aria-label={`Delete ${bp.app_name}`}
+                        className="p-1.5 text-zinc-500 hover:text-red-400 disabled:opacity-50 rounded transition cursor-pointer shrink-0"
+                      >
                         <Trash2 className="w-3.5 h-3.5" />
-                      )}
-                    </button>
+                      </button>
+                    )}
                   </div>
                 );
               })}
@@ -511,15 +586,6 @@ export default function BlueprintWorkspace({ onLaunchAudit }) {
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  onClick={handleDownloadAllBlueprintDocs}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 text-xs font-medium text-zinc-100 transition cursor-pointer"
-                >
-                  <Download className="w-3.5 h-3.5 text-emerald-400" />
-                  Download All 6 Docs (.md)
-                </button>
-
                 {typeof onLaunchAudit === 'function' && (
                   <button
                     type="button"
@@ -534,7 +600,7 @@ export default function BlueprintWorkspace({ onLaunchAudit }) {
                         live_url: activeBlueprint.live_url || '',
                       })
                     }
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 text-emerald-400 border border-emerald-500/30 font-semibold text-xs transition cursor-pointer"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 text-emerald-400 border border-emerald-500/30 font-semibold text-xs transition cursor-pointer"
                   >
                     <ShieldCheck className="w-3.5 h-3.5" />
                     Audit This Project
@@ -559,48 +625,115 @@ export default function BlueprintWorkspace({ onLaunchAudit }) {
                   )}
                 </button>
 
+                <div ref={downloadMenuRef} className="relative inline-flex items-stretch">
+                  <button
+                    type="button"
+                    onClick={handleDownloadZip}
+                    disabled={downloading}
+                    className="flex items-center gap-1.5 pl-3 pr-2.5 py-1.5 rounded-l-lg bg-zinc-900 hover:bg-zinc-800 border border-emerald-500/30 text-xs font-semibold text-emerald-400 disabled:opacity-50 disabled:cursor-not-allowed transition cursor-pointer"
+                  >
+                    {downloading ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Download className="w-3.5 h-3.5" />
+                    )}
+                    Download ZIP
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowDownloadMenu((prev) => !prev)}
+                    aria-label="More download options"
+                    aria-expanded={showDownloadMenu}
+                    className="px-2 py-1.5 rounded-r-lg bg-zinc-900 hover:bg-zinc-800 border-y border-r border-emerald-500/30 text-emerald-400 transition cursor-pointer"
+                  >
+                    <ChevronDown className="w-3.5 h-3.5" />
+                  </button>
+                  {showDownloadMenu && (
+                    <div className="absolute right-0 top-full mt-1.5 w-52 rounded-xl bg-zinc-900 border border-zinc-700 shadow-xl py-1 z-20">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowDownloadMenu(false);
+                          handleDownloadAllBlueprintDocs();
+                        }}
+                        className="w-full flex items-center gap-2 px-3 py-2 text-left text-xs text-zinc-200 hover:bg-zinc-800 transition cursor-pointer"
+                      >
+                        <Download className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                        Download Combined (.md)
+                      </button>
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            {/* 6 File Tabs + Preview/Raw Toggle */}
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-800 bg-zinc-950 px-2 pt-2">
+              <div className="flex overflow-x-auto gap-1">
+                {DOC_TABS.map((tab) => {
+                  const active = activeDocKey === tab.key;
+                  return (
+                    <button
+                      key={tab.key}
+                      type="button"
+                      onClick={() => setActiveDocKey(tab.key)}
+                      className={`px-3 py-2 text-xs font-mono rounded-t-lg border-t border-x transition whitespace-nowrap cursor-pointer ${
+                        active
+                          ? 'bg-zinc-900 text-emerald-400 border-zinc-800 font-semibold'
+                          : 'bg-transparent text-zinc-400 border-transparent hover:text-zinc-200'
+                      }`}
+                    >
+                      {tab.label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div
+                role="group"
+                aria-label="Markdown view mode"
+                className="inline-flex items-center rounded-lg bg-zinc-900 border border-zinc-800 p-0.5 mb-1.5 shrink-0"
+              >
                 <button
                   type="button"
-                  onClick={handleDownloadZip}
-                  disabled={downloading}
-                  className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-emerald-500/30 text-xs font-semibold text-emerald-400 disabled:opacity-50 disabled:cursor-not-allowed transition cursor-pointer"
+                  onClick={() => setViewMode('preview')}
+                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-medium transition cursor-pointer ${
+                    viewMode === 'preview'
+                      ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30'
+                      : 'text-zinc-400 hover:text-zinc-200 border border-transparent'
+                  }`}
                 >
-                  {downloading ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  ) : (
-                    <Download className="w-3.5 h-3.5" />
-                  )}
-                  Download 6-Doc ZIP
+                  <Eye className="w-3 h-3" />
+                  Preview
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setViewMode('raw')}
+                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-medium transition cursor-pointer ${
+                    viewMode === 'raw'
+                      ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30'
+                      : 'text-zinc-400 hover:text-zinc-200 border border-transparent'
+                  }`}
+                >
+                  <Code className="w-3 h-3" />
+                  Raw
                 </button>
               </div>
             </div>
 
-            {/* 6 File Tabs */}
-            <div className="flex overflow-x-auto border-b border-zinc-800 bg-zinc-950 px-2 pt-2 gap-1">
-              {DOC_TABS.map((tab) => {
-                const active = activeDocKey === tab.key;
-                return (
-                  <button
-                    key={tab.key}
-                    type="button"
-                    onClick={() => setActiveDocKey(tab.key)}
-                    className={`px-3 py-2 text-xs font-mono rounded-t-lg border-t border-x transition whitespace-nowrap cursor-pointer ${
-                      active
-                        ? 'bg-zinc-900 text-emerald-400 border-zinc-800 font-semibold'
-                        : 'bg-transparent text-zinc-400 border-transparent hover:text-zinc-200'
-                    }`}
-                  >
-                    {tab.label}
-                  </button>
-                );
-              })}
-            </div>
-
             {/* Markdown Content Viewer */}
             <div className="p-5 bg-zinc-950/70 max-h-[620px] overflow-y-auto">
-              <pre className="text-xs font-mono text-zinc-200 whitespace-pre-wrap leading-relaxed">
-                {activeBlueprint.docs_json?.[activeDocKey] || 'Document empty.'}
-              </pre>
+              {viewMode === 'preview' ? (
+                <div className="prose prose-invert prose-sm max-w-none prose-headings:text-zinc-100 prose-p:text-zinc-300 prose-strong:text-zinc-100 prose-a:text-emerald-400 prose-code:text-emerald-300 prose-pre:bg-zinc-900 prose-pre:border prose-pre:border-zinc-800 prose-li:text-zinc-300">
+                  <ReactMarkdown>
+                    {activeBlueprint.docs_json?.[activeDocKey] || 'Document empty.'}
+                  </ReactMarkdown>
+                </div>
+              ) : (
+                <pre className="text-xs font-mono text-zinc-200 whitespace-pre-wrap leading-relaxed">
+                  {activeBlueprint.docs_json?.[activeDocKey] || 'Document empty.'}
+                </pre>
+              )}
             </div>
           </div>
         )}
