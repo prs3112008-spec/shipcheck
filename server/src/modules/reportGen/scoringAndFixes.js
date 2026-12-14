@@ -22,7 +22,15 @@ export function calculateReadinessScore({ codeAudit, liveProbe }) {
     const d = codeAudit.depRes?.score ?? 100;
     const h = codeAudit.hygieneRes?.score ?? 100;
     const u = codeAudit.uxRes?.score ?? 100;
-    codeScore = Math.round(s * 0.4 + d * 0.3 + h * 0.15 + u * 0.15);
+    const a = codeAudit.androidRes?.score ?? 100;
+
+    if (codeAudit.sourceType === 'apk' && codeAudit.androidRes?.isAndroidProject) {
+      codeScore = a;
+    } else if (codeAudit.androidRes?.isAndroidProject) {
+      codeScore = Math.round(s * 0.3 + d * 0.2 + h * 0.1 + u * 0.1 + a * 0.3);
+    } else {
+      codeScore = Math.round(s * 0.4 + d * 0.3 + h * 0.15 + u * 0.15);
+    }
   }
 
   if (liveProbe) {
@@ -46,6 +54,7 @@ export function calculateReadinessScore({ codeAudit, liveProbe }) {
     ...(codeAudit?.depRes?.findings || []),
     ...(codeAudit?.hygieneRes?.findings || []),
     ...(codeAudit?.uxRes?.findings || []),
+    ...(codeAudit?.androidRes?.findings || []),
     ...(liveProbe?.edgeRes?.findings || []),
     ...(liveProbe?.trustRes?.findings || []),
     ...(liveProbe?.errorRes?.findings || []),

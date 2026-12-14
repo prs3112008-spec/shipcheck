@@ -470,6 +470,7 @@ export default function AuditWorkspace({ prefillProject = null, initialSubTab = 
 
   // New / Edit project form state
   const [newProjName, setNewProjName] = useState('');
+  const [isNewProjNameManual, setIsNewProjNameManual] = useState(false);
   const [newProjRepo, setNewProjRepo] = useState('');
   const [newProjUrl, setNewProjUrl] = useState('');
   const [creatingProj, setCreatingProj] = useState(false);
@@ -568,16 +569,35 @@ export default function AuditWorkspace({ prefillProject = null, initialSubTab = 
     }
   }
 
+  function syncNewProjectName({ nextRepo = newProjRepo, nextUrl = newProjUrl } = {}) {
+    if (editingProj) return;
+    if (isNewProjNameManual && newProjName.trim() !== '') return;
+
+    const derived = deriveProjectName({
+      projectLabel: '',
+      repoUrl: nextRepo,
+      liveUrl: nextUrl,
+      zipFileName: '',
+      selectedProjectName: '',
+    });
+    if (derived !== 'your project') {
+      setNewProjName(derived);
+      setIsNewProjNameManual(false);
+    } else if (!isNewProjNameManual) {
+      setNewProjName('');
+    }
+  }
+
   function handleSelectedZipFile(file) {
     if (!file) return;
-    const isZipName = /\.zip$/i.test(file.name || '');
+    const isArchiveName = /\.(zip|apk)$/i.test(file.name || '');
     const maxBytes = 15 * 1024 * 1024;
-    if (!isZipName) {
-      setZipDropError('Only .zip archives are supported.');
+    if (!isArchiveName) {
+      setZipDropError('Only .zip or .apk archives are supported.');
       return;
     }
     if (file.size > maxBytes) {
-      setZipDropError('ZIP file exceeds the 15 MB limit.');
+      setZipDropError('Uploaded archive exceeds the 15 MB limit.');
       return;
     }
     setZipDropError('');
@@ -916,6 +936,7 @@ export default function AuditWorkspace({ prefillProject = null, initialSubTab = 
     setConfirmDeleteProj(false);
     setProjectFormError('');
     setNewProjName('');
+    setIsNewProjNameManual(false);
     setNewProjRepo('');
     setNewProjUrl('');
   }
@@ -926,6 +947,7 @@ export default function AuditWorkspace({ prefillProject = null, initialSubTab = 
     setConfirmDeleteProj(false);
     setProjectFormError('');
     setNewProjName(selectedProject.name || '');
+    setIsNewProjNameManual(true);
     setNewProjRepo(selectedProject.repo_url || '');
     setNewProjUrl(selectedProject.live_url || '');
     setEditingProj(true);
@@ -1648,21 +1670,33 @@ export default function AuditWorkspace({ prefillProject = null, initialSubTab = 
                 minLength={2}
                 placeholder="Project Name (e.g., Secure Voting System)"
                 value={newProjName}
-                onChange={(e) => setNewProjName(e.target.value)}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setNewProjName(val);
+                  setIsNewProjNameManual(val.trim().length > 0);
+                }}
                 className="w-full rounded-lg bg-zinc-950 border border-zinc-800 px-3 py-2 text-xs text-zinc-100"
               />
               <input
                 type="url"
                 placeholder="GitHub Repo URL (https://github.com/user/repo)"
                 value={newProjRepo}
-                onChange={(e) => setNewProjRepo(e.target.value)}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setNewProjRepo(val);
+                  syncNewProjectName({ nextRepo: val });
+                }}
                 className="w-full rounded-lg bg-zinc-950 border border-zinc-800 px-3 py-2 text-xs text-zinc-100"
               />
               <input
                 type="url"
                 placeholder="Live Deployment URL (https://your-app.vercel.app)"
                 value={newProjUrl}
-                onChange={(e) => setNewProjUrl(e.target.value)}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setNewProjUrl(val);
+                  syncNewProjectName({ nextUrl: val });
+                }}
                 className="w-full rounded-lg bg-zinc-950 border border-zinc-800 px-3 py-2 text-xs text-zinc-100"
               />
               {projectFormError && (
@@ -1940,12 +1974,12 @@ export default function AuditWorkspace({ prefillProject = null, initialSubTab = 
           <div>
             <label className="block text-xs font-medium text-zinc-300 mb-1.5 flex items-center gap-1.5">
               <Upload className="w-3.5 h-3.5 text-zinc-400" />
-              Or Upload Local Project ZIP (Max 15 MB)
+              Or Upload Local Project ZIP or Android APK (Max 15 MB)
             </label>
             <input
               ref={zipInputRef}
               type="file"
-              accept=".zip"
+              accept=".zip,.apk"
               onChange={(e) => handleSelectedZipFile(e.target.files?.[0] || null)}
               className="hidden"
             />
@@ -2006,8 +2040,9 @@ export default function AuditWorkspace({ prefillProject = null, initialSubTab = 
                 <div className="text-center space-y-1 py-1">
                   <Upload className="w-4 h-4 text-zinc-400 mx-auto" />
                   <p className="text-xs text-zinc-300">
-                    Drag &amp; drop <span className="font-mono text-emerald-400">.zip</span> here,
-                    or <span className="text-emerald-400 underline">browse files</span>
+                    Drag &amp; drop <span className="font-mono text-emerald-400">.zip</span> or{' '}
+                    <span className="font-mono text-emerald-400">.apk</span> here, or{' '}
+                    <span className="text-emerald-400 underline">browse files</span>
                   </p>
                   <p className="text-[10px] text-zinc-500">Analyzed in memory up to 15 MB</p>
                 </div>

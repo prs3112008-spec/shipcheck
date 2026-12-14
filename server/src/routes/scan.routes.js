@@ -1,3 +1,4 @@
+import path from 'node:path';
 import crypto from 'node:crypto';
 import { Router } from 'express';
 import { z } from 'zod';
@@ -12,6 +13,7 @@ import { scanSecrets } from '../modules/codeAudit/secretScanner.js';
 import { scanDependencies } from '../modules/codeAudit/depScanner.js';
 import { scanSchemaAndHygiene } from '../modules/codeAudit/schemaHygiene.js';
 import { scanUxResilience } from '../modules/codeAudit/uxResilience.js';
+import { scanAndroidApk, scanAndroidProject } from '../modules/codeAudit/androidScanner.js';
 import { verifyDomainOwnership } from '../modules/liveProbe/domainVerify.js';
 import { auditEdgeAndHeaders } from '../modules/liveProbe/edgeAndHeaders.js';
 import { auditTrustAndLegal } from '../modules/liveProbe/trustAndLegal.js';
@@ -235,6 +237,9 @@ router.post('/run', scanLimiter, handleProjectZipUpload, async (req, res, next) 
         : '';
     const isVerified = Boolean(project?.is_verified && liveUrl && liveUrl === project.live_url);
     const hasZip = Boolean(req.file?.buffer);
+    const isApk = Boolean(
+      hasZip && path.extname(req.file?.originalname || '').toLowerCase() === '.apk'
+    );
 
     if (protectedPaths.length > 0 && !liveUrl) {
       return res.status(400).json({
@@ -244,7 +249,7 @@ router.post('/run', scanLimiter, handleProjectZipUpload, async (req, res, next) 
 
     if (!repoUrl && !liveUrl && !hasZip) {
       return res.status(400).json({
-        error: 'Provide at least one scan target: repo_url, live_url, or a project_zip file',
+        error: 'Provide at least one scan target: repo_url, live_url, or a .zip/.apk file',
       });
     }
 
@@ -256,9 +261,19 @@ router.post('/run', scanLimiter, handleProjectZipUpload, async (req, res, next) 
       }
     }
 
-    // 1. Run Code Audit (ZIP upload takes priority over repo_url if both supplied)
+    // 1. Run Code Audit (APK/ZIP upload takes priority over repo_url if both supplied)
     let codeAudit = null;
-    if (hasZip || repoUrl) {
+    if (isApk) {
+      try {
+        const androidRes = await scanAndroidApk(req.file.buffer, req.file.originalname);
+        codeAudit = {
+          sourceType: 'apk',
+          androidRes,
+        };
+      } catch (apkErr) {
+        return res.status(apkErr?.statusCode || 400).json({ error: apkErr.message });
+      }
+    } else if (hasZip || repoUrl) {
       const workspaceDir = await createTempWorkspace();
       try {
         let fetched;
@@ -273,11 +288,12 @@ router.post('/run', scanLimiter, handleProjectZipUpload, async (req, res, next) 
           throw fetchErr;
         }
 
-        const [secretRes, depRes, hygieneRes, uxRes] = await Promise.all([
+        const [secretRes, depRes, hygieneRes, uxRes, androidRes] = await Promise.all([
           scanSecrets(fetched.projectRoot),
           scanDependencies(fetched.projectRoot),
           scanSchemaAndHygiene(fetched.projectRoot),
           scanUxResilience(fetched.projectRoot),
+          scanAndroidProject(fetched.projectRoot),
         ]);
 
         codeAudit = {
@@ -286,6 +302,7 @@ router.post('/run', scanLimiter, handleProjectZipUpload, async (req, res, next) 
           depRes,
           hygieneRes,
           uxRes,
+          androidRes,
         };
       } finally {
         await cleanupTempWorkspace(workspaceDir);
@@ -344,7 +361,11 @@ router.post('/run', scanLimiter, handleProjectZipUpload, async (req, res, next) 
       `${projectName} (${[repoUrl, liveUrl].filter(Boolean).join(' | ') || 'ZIP archive'})`
     );
 
-    const resolvedTargetRepo = hasZip ? `zip:${req.file.originalname}` : repoUrl;
+    const resolvedTargetRepo = isApk
+      ? `apk:${req.file.originalname}`
+      : hasZip
+        ? `zip:${req.file.originalname}`
+        : repoUrl;
 
     const prevQuery = project?.id
       ? await pool.query(
@@ -400,7 +421,9 @@ router.post('/run', scanLimiter, handleProjectZipUpload, async (req, res, next) 
       auth_probe: authProbeResult.meta,
       diff: diffSummary,
       meta: {
-        files_scanned: codeAudit?.secretRes?.filesScanned ?? 0,
+        files_scanned:
+          (codeAudit?.secretRes?.filesScanned ?? 0) +
+          (codeAudit?.androidRes?.filesScanned ?? 0),
         packages_checked: codeAudit?.depRes?.packagesChecked ?? 0,
         headers_summary: liveProbe?.edgeRes?.headersSummary ?? null,
         trust_checks: liveProbe?.trustRes?.checks ?? null,
@@ -421,7 +444,11 @@ router.post('/run', scanLimiter, handleProjectZipUpload, async (req, res, next) 
         req.user.id,
         project?.id || null,
         projectName,
-        hasZip ? `zip:${req.file.originalname}` : repoUrl,
+        isApk
+          ? `apk:${req.file.originalname}`
+          : hasZip
+            ? `zip:${req.file.originalname}`
+            : repoUrl,
         liveUrl,
         scored.overallScore,
         scored.codeScore,

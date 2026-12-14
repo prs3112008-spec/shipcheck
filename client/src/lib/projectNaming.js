@@ -17,7 +17,7 @@ export function deriveProjectName({
   const trimmedZip = String(zipFileName || '').trim();
   if (trimmedZip) {
     const baseName = trimmedZip.split(/[\\/]/).pop() || '';
-    const withoutExt = baseName.replace(/\.zip$/i, '').trim();
+    const withoutExt = baseName.replace(/\.(zip|apk)$/i, '').trim();
     if (withoutExt) {
       return withoutExt;
     }
