@@ -20,6 +20,47 @@ import BlueprintWorkspace from './components/BlueprintWorkspace';
 import AuditWorkspace from './components/AuditWorkspace';
 import PublicReportView from './components/PublicReportView';
 import SampleReportView from './components/SampleReportView';
+import StaticPagesView from './components/StaticPagesView';
+
+const STATIC_ROUTES = new Set(['/terms', '/privacy-policy', '/about', '/docs']);
+
+function getNormalizedStaticRoute(pathname) {
+  if (!pathname) return null;
+  const normalized = pathname.replace(/\/+$/, '') || '/';
+  return STATIC_ROUTES.has(normalized) ? normalized : null;
+}
+
+function GlobalFooter({ onNavigate }) {
+  const links = [
+    { path: '/about', label: 'About' },
+    { path: '/docs', label: 'Docs' },
+    { path: '/terms', label: 'Terms & Scanning Rules' },
+    { path: '/privacy-policy', label: 'Privacy Policy' },
+  ];
+
+  return (
+    <footer className="border-t border-zinc-800/80 bg-zinc-950 py-4 px-4 sm:px-6">
+      <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-3 text-[11px] text-zinc-500">
+        <span className="font-mono">ShipCheck v5.1.0</span>
+        <nav aria-label="Footer links" className="flex flex-wrap items-center gap-4">
+          {links.map((item) => (
+            <a
+              key={item.path}
+              href={item.path}
+              onClick={(e) => {
+                e.preventDefault();
+                onNavigate(item.path);
+              }}
+              className="hover:text-zinc-300 transition"
+            >
+              {item.label}
+            </a>
+          ))}
+        </nav>
+      </div>
+    </footer>
+  );
+}
 
 function getPublicReportSlug() {
   if (typeof window === 'undefined') return null;
@@ -72,8 +113,12 @@ class AuditWorkspaceErrorBoundary extends Component {
 export default function App() {
   const publicSlug = getPublicReportSlug();
   const initialResetToken = getInitialResetToken();
+  const [currentPath, setCurrentPath] = useState(() =>
+    typeof window !== 'undefined' ? window.location.pathname : '/'
+  );
+  const staticRoute = getNormalizedStaticRoute(currentPath);
   const [user, setUser] = useState(null);
-  const [checkingSession, setCheckingSession] = useState(!publicSlug);
+  const [checkingSession, setCheckingSession] = useState(!publicSlug && !staticRoute);
   const [activeTab, setActiveTab] = useState('audit'); // 'audit' | 'blueprint'
   const [auditPrefill, setAuditPrefill] = useState(null);
   const [serverStatus, setServerStatus] = useState('waking');
@@ -104,7 +149,20 @@ export default function App() {
   const [resetSuccess, setResetSuccess] = useState('');
 
   useEffect(() => {
-    if (publicSlug) return;
+    if (typeof window === 'undefined') return undefined;
+
+    function handlePopState() {
+      setCurrentPath(window.location.pathname);
+    }
+
+    window.addEventListener('popstate', handlePopState);
+    return () => {
+      window.removeEventListener('popstate', handlePopState);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (publicSlug || staticRoute) return;
     let active = true;
 
     apiRequest('/api/health')
@@ -124,7 +182,7 @@ export default function App() {
     return () => {
       active = false;
     };
-  }, [publicSlug]);
+  }, [publicSlug, staticRoute]);
 
   useEffect(() => {
     if (publicSlug) return undefined;
@@ -143,7 +201,7 @@ export default function App() {
   }, [publicSlug]);
 
   useEffect(() => {
-    if (publicSlug) return;
+    if (publicSlug || staticRoute) return;
     let active = true;
     const token = getStoredToken();
 
@@ -167,10 +225,29 @@ export default function App() {
     return () => {
       active = false;
     };
-  }, [publicSlug]);
+  }, [publicSlug, staticRoute]);
+
+  function navigateTo(path) {
+    if (typeof window === 'undefined') return;
+    if (window.location.pathname !== path) {
+      window.history.pushState({}, '', path);
+    }
+    setCurrentPath(path);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
 
   if (publicSlug) {
     return <PublicReportView slug={publicSlug} />;
+  }
+
+  if (staticRoute) {
+    return (
+      <StaticPagesView
+        activePath={staticRoute}
+        onNavigate={navigateTo}
+        onBackHome={() => navigateTo('/')}
+      />
+    );
   }
 
   async function handleAuthSubmit(e) {
@@ -328,8 +405,9 @@ export default function App() {
     const metCount = passwordChecks.filter((item) => item.met).length;
 
     return (
-      <div className="min-h-screen w-full bg-zinc-950 text-zinc-100 flex items-center justify-center px-4 py-12">
-        <div className="max-w-md w-full space-y-6">
+      <div className="min-h-screen w-full bg-zinc-950 text-zinc-100 flex flex-col">
+        <div className="flex-1 flex items-center justify-center px-4 py-12">
+          <div className="max-w-md w-full space-y-6">
           {/* Brand Header */}
           <div className="text-center space-y-2.5">
             <div className="inline-flex items-center justify-center w-12 h-12 rounded-2xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 mx-auto">
@@ -699,8 +777,25 @@ export default function App() {
 
                   {authMode === 'register' && (
                     <p className="text-[11px] text-zinc-500 leading-relaxed">
-                      By creating an account, you agree to our Terms of Service (Authorized Scanning
-                      Rules) and Privacy Policy.
+                      By creating an account, you agree to our{' '}
+                      <a
+                        href="/terms"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="text-emerald-400 hover:text-emerald-300 underline"
+                      >
+                        Terms of Service (Authorized Scanning Rules)
+                      </a>{' '}
+                      and{' '}
+                      <a
+                        href="/privacy-policy"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="text-emerald-400 hover:text-emerald-300 underline"
+                      >
+                        Privacy Policy
+                      </a>
+                      .
                     </p>
                   )}
 
@@ -739,7 +834,9 @@ export default function App() {
               </div>
             </>
           )}
+          </div>
         </div>
+        <GlobalFooter onNavigate={navigateTo} />
       </div>
     );
   }
@@ -845,6 +942,8 @@ export default function App() {
           <BlueprintWorkspace onLaunchAudit={handleLaunchAuditFromBlueprint} />
         )}
       </main>
+
+      <GlobalFooter onNavigate={navigateTo} />
     </div>
   );
 }
