@@ -38,6 +38,7 @@ import {
   FileArchive,
 } from 'lucide-react';
 import { apiRequest } from '../lib/api';
+import { buildMasterFixPlan } from '../lib/masterFixPlan';
 
 const LOAD_TEST_PRESETS = [
   { name: 'Light', connections: 10, duration: 5 },
@@ -509,6 +510,7 @@ export default function AuditWorkspace({ prefillProject = null, initialSubTab = 
   const [hideCheckedFindings, setHideCheckedFindings] = useState(false);
   const [severityFilter, setSeverityFilter] = useState('all');
   const [copiedIdx, setCopiedIdx] = useState(null);
+  const [copiedMasterPrompt, setCopiedMasterPrompt] = useState(false);
   const [promptCopyError, setPromptCopyError] = useState('');
   const [sharingScan, setSharingScan] = useState(false);
   const sharingLockRef = useRef(false);
@@ -1381,6 +1383,53 @@ export default function AuditWorkspace({ prefillProject = null, initialSubTab = 
     severityFilter === 'all'
       ? findings
       : findings.filter((f) => f.severity === severityFilter);
+
+  const openVisibleFindings = filteredFindings.filter((item, idx) => {
+    const checklistKey = getFindingChecklistKey(item, item.checklistIndex ?? idx);
+    return !checkedKeySet.has(checklistKey);
+  });
+
+  const masterFixPlan = buildMasterFixPlan({
+    projectName: activeScan?.project_name || selectedProject?.name || 'ShipCheck Project',
+    repoUrl: activeScan?.target_repo || selectedProject?.repo_url || '',
+    liveUrl: activeScan?.target_url || selectedProject?.live_url || '',
+    overallScore: activeScan?.overall_score ?? null,
+    findings: openVisibleFindings,
+    severityFilter,
+  });
+
+  async function handleCopyMasterFixPrompt() {
+    if (!masterFixPlan.issueCount) return;
+    setPromptCopyError('');
+    try {
+      await navigator.clipboard.writeText(masterFixPlan.promptText);
+      setCopiedMasterPrompt(true);
+      setTimeout(() => setCopiedMasterPrompt(false), 2000);
+    } catch (err) {
+      setPromptCopyError(err.message || 'Failed to copy master fix prompt to clipboard.');
+    }
+  }
+
+  function handleDownloadAgentFixPlan() {
+    if (!activeScan || !masterFixPlan.issueCount) return;
+    const slug =
+      String(activeScan.project_name || selectedProject?.name || 'shipcheck')
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-|-$/g, '') || 'shipcheck';
+
+    const blob = new Blob([masterFixPlan.markdownFileContent], {
+      type: 'text/markdown;charset=utf-8',
+    });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `${slug}-AGENT_FIX_PLAN.md`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
 
   const verdictBadge = {
     ready_to_ship: {
@@ -3046,23 +3095,56 @@ export default function AuditWorkspace({ prefillProject = null, initialSubTab = 
               </div>
             )}
 
-            {/* Severity Filter Pills */}
-            <div className="flex flex-wrap items-center gap-2">
-              {['all', 'critical', 'high', 'medium', 'low', 'info'].map((sev) => (
-                <button
-                  key={sev}
-                  type="button"
-                  onClick={() => setSeverityFilter(sev)}
-                  className={`px-3 py-1 rounded-full text-xs font-mono uppercase border transition cursor-pointer ${
-                    severityFilter === sev
-                      ? 'bg-emerald-500 text-zinc-950 border-emerald-400 font-semibold'
-                      : 'bg-zinc-900 text-zinc-400 border-zinc-800 hover:text-zinc-200'
-                  }`}
-                >
-                  {sev}{' '}
-                  {sev === 'all' ? `(${findings.length})` : `(${activeSeverityCounts[sev] || 0})`}
-                </button>
-              ))}
+            {/* Severity Filter Pills + Master Fix Actions */}
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-2">
+                {['all', 'critical', 'high', 'medium', 'low', 'info'].map((sev) => (
+                  <button
+                    key={sev}
+                    type="button"
+                    onClick={() => setSeverityFilter(sev)}
+                    className={`px-3 py-1 rounded-full text-xs font-mono uppercase border transition cursor-pointer ${
+                      severityFilter === sev
+                        ? 'bg-emerald-500 text-zinc-950 border-emerald-400 font-semibold'
+                        : 'bg-zinc-900 text-zinc-400 border-zinc-800 hover:text-zinc-200'
+                    }`}
+                  >
+                    {sev}{' '}
+                    {sev === 'all' ? `(${findings.length})` : `(${activeSeverityCounts[sev] || 0})`}
+                  </button>
+                ))}
+              </div>
+
+              {masterFixPlan.issueCount > 0 && (
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={handleCopyMasterFixPrompt}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-emerald-500/30 text-xs font-semibold text-emerald-400 transition cursor-pointer"
+                  >
+                    {copiedMasterPrompt ? (
+                      <>
+                        <Check className="w-3.5 h-3.5 text-emerald-400" />
+                        Copied!
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3.5 h-3.5" />
+                        Copy Master Fix Prompt
+                      </>
+                    )}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={handleDownloadAgentFixPlan}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-xs font-medium text-zinc-200 transition cursor-pointer"
+                  >
+                    <Download className="w-3.5 h-3.5 text-emerald-400" />
+                    Download AGENT_FIX_PLAN.md
+                  </button>
+                </div>
+              )}
             </div>
 
             {/* Findings List with One-Click AI Fix Prompts */}
