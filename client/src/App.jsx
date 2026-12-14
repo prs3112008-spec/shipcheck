@@ -905,7 +905,7 @@ export default function App() {
                   className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 hover:border-zinc-700 text-xs font-medium text-zinc-200 py-2.5 px-4 transition cursor-pointer"
                 >
                   <Eye className="w-3.5 h-3.5 text-emerald-400" />
-                  View Live Sample Report (Local Dukaan Finder)
+                  View Live Sample Report
                 </button>
                 <p className="text-[11px] text-zinc-500">
                   Explore a real pre-launch audit without creating an account

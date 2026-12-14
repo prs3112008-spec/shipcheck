@@ -76,7 +76,7 @@ const fixtureServer = http.createServer((request, response) => {
   response.end(`<!doctype html>
     <html>
       <head>
-        <title>Local Dukaan Finder</title>
+        <title>CloudPulse API</title>
         <meta content="Short" name="description" />
         <meta content="OG Title" property="og:title" />
         <meta content="OG Desc" property="og:description" />
@@ -109,7 +109,7 @@ test.after(
 );
 
 test('auditTrustAndLegal parses reversed meta tags and avoids misleading SPA React Router 404 advice', async () => {
-  const result = await auditTrustAndLegal('https://local-dukaan-finder.vercel.app/');
+  const result = await auditTrustAndLegal('https://cloudpulse-api.vercel.app/');
 
   assert.equal(result.checks.hasTitle, true);
   assert.equal(result.checks.hasDescription, true);
@@ -126,7 +126,7 @@ test('auditTrustAndLegal parses reversed meta tags and avoids misleading SPA Rea
 });
 
 test('auditEdgeAndHeaders suppresses Cloudflare warning on .vercel.app and .onrender.com hosts', async () => {
-  const vercelRes = await auditEdgeAndHeaders('https://local-dukaan-finder.vercel.app/');
+  const vercelRes = await auditEdgeAndHeaders('https://cloudpulse-api.vercel.app/');
   assert.equal(vercelRes.headersSummary.edgeProvider, 'Vercel Edge');
   assert.equal(
     vercelRes.findings.some((f) => f.title.includes('Cloudflare Edge Proxy / WAF not detected')),

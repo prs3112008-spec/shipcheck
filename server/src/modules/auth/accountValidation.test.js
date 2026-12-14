@@ -8,9 +8,9 @@ import {
 
 describe('validateProfileUpdate', () => {
   it('trims valid fullName and accepts 1-100 characters', () => {
-    const result = validateProfileUpdate({ fullName: '  Rudra Patel  ' });
+    const result = validateProfileUpdate({ fullName: '  Alex Mercer  ' });
     assert.equal(result.ok, true);
-    assert.equal(result.data.fullName, 'Rudra Patel');
+    assert.equal(result.data.fullName, 'Alex Mercer');
   });
 
   it('rejects empty or whitespace-only fullName', () => {

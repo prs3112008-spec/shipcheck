@@ -20,9 +20,9 @@ const SEVERITY_STYLES = {
 };
 
 const SAMPLE_REPORT = {
-  project_name: 'Local Dukaan Finder',
-  target_repo: 'https://github.com/prs3112008-spec/local-dukaan-finder',
-  target_url: 'https://local-dukaan-finder.vercel.app',
+  project_name: 'CloudPulse API',
+  target_repo: 'https://github.com/shipcheck-demo/cloudpulse-api',
+  target_url: 'https://cloudpulse-api.vercel.app',
   overall_score: 92,
   code_score: 98,
   live_score: 85,
@@ -34,7 +34,7 @@ const SAMPLE_REPORT = {
       module: 'liveProbe',
       severity: 'medium',
       title: 'Missing Content-Security-Policy (CSP) header',
-      target_location: 'https://local-dukaan-finder.vercel.app',
+      target_location: 'https://cloudpulse-api.vercel.app',
       description:
         'No CSP header was detected on the production edge response, increasing exposure to cross-site scripting (XSS) and unauthorized script injection.',
       remediation_hint:
@@ -46,13 +46,13 @@ const SAMPLE_REPORT = {
       module: 'liveProbe',
       severity: 'low',
       title: 'Unknown routes return HTTP 200 instead of 404',
-      target_location: 'https://local-dukaan-finder.vercel.app/shipcheck-nonexistent-route-404-probe',
+      target_location: 'https://cloudpulse-api.vercel.app/shipcheck-nonexistent-route-404-probe',
       description:
         'Requesting a nonexistent path returned HTTP 200. On Vite + Vercel catch-all rewrites, unknown paths serve index.html with 200 OK—treat as expected for client-routed SPAs or configure edge-level 404 handling.',
       remediation_hint:
         'Use server/edge-level 404 handling if true HTTP 404 status codes are needed for SEO; a client-side React Router "*" route alone will not change the edge status code.',
       ai_fix_prompt:
-        'Review vercel.json catch-all rewrites for https://local-dukaan-finder.vercel.app. Keep client-side 404 UI as intentional SPA routing or configure explicit edge 404 rules if SEO crawlers require HTTP 404 status codes.',
+        'Review vercel.json catch-all rewrites for https://cloudpulse-api.vercel.app. Keep client-side 404 UI as intentional SPA routing or configure explicit edge 404 rules if SEO crawlers require HTTP 404 status codes.',
     },
     {
       module: 'codeAudit',
@@ -70,7 +70,7 @@ const SAMPLE_REPORT = {
       module: 'uiPolish',
       severity: 'info',
       title: 'Third-party brand assets used without trademark attribution',
-      target_location: 'https://local-dukaan-finder.vercel.app',
+      target_location: 'https://cloudpulse-api.vercel.app',
       description:
         'Third-party brand names appear in image or SVG labels without a visible trademark or affiliation disclaimer on the page.',
       remediation_hint:

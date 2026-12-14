@@ -22,7 +22,7 @@ const PREVIEW_TABS = [
 ];
 
 const SAMPLE_README_BADGE =
-  '[![ShipCheck Audit](https://shipcheck.vercel.app/api/badge/local-dukaan.svg)](https://shipcheck.vercel.app/report/local-dukaan)';
+  '[![ShipCheck Audit](https://shipcheck.vercel.app/api/badge/cloudpulse-api.svg)](https://shipcheck.vercel.app/report/cloudpulse-api)';
 
 const SAMPLE_WORKFLOW_YAML = `name: ShipCheck Release Gate
 on: [push, pull_request]
@@ -36,7 +36,7 @@ jobs:
           curl -fsSL -X POST "$SHIPCHECK_API_URL/api/ci/scan" \\
             -H "x-shipcheck-key: \${{ secrets.SHIPCHECK_API_KEY }}" \\
             -H "Content-Type: application/json" \\
-            -d '{"project_id":"proj_local_dukaan","fail_below":80}'`;
+            -d '{"project_id":"proj_cloudpulse_api","fail_below":80}'`;
 
 const WORKFLOW_STEPS = [
   {
@@ -244,7 +244,7 @@ export default function LandingPageView({
                     <span className="w-2.5 h-2.5 rounded-full bg-amber-500/70" />
                     <span className="w-2.5 h-2.5 rounded-full bg-emerald-500/70" />
                     <span className="text-[11px] font-mono text-zinc-400 ml-1">
-                      local-dukaan-finder
+                      cloudpulse-api
                     </span>
                   </div>
 
@@ -285,7 +285,7 @@ export default function LandingPageView({
                             Launch Readiness Report
                           </p>
                           <h2 className="text-base font-semibold text-zinc-100">
-                            Local Dukaan Finder
+                            CloudPulse API
                           </h2>
                         </div>
                         <div className="flex items-center gap-2.5">

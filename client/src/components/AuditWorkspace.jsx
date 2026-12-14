@@ -42,6 +42,7 @@ import { apiRequest } from '../lib/api';
 import { buildMasterFixPlan } from '../lib/masterFixPlan';
 import { mapFindingStandards } from '../lib/standardsMapper';
 import { buildReportJsonExport, buildSarifReport } from '../lib/reportExporters';
+import { deriveProjectName } from '../lib/projectNaming';
 import { LoadLatencyChart, HistoryScoreChart } from './AuditCharts';
 
 const LOAD_TEST_PRESETS = [
@@ -479,6 +480,9 @@ export default function AuditWorkspace({ prefillProject = null, initialSubTab = 
 
   // Ad-hoc / override scan inputs
   const [projectName, setProjectName] = useState(prefillProject?.project_name || '');
+  const [isLabelManuallyEdited, setIsLabelManuallyEdited] = useState(
+    Boolean(prefillProject?.project_name)
+  );
   const [repoUrl, setRepoUrl] = useState(prefillProject?.repo_url || '');
   const [liveUrl, setLiveUrl] = useState(prefillProject?.live_url || '');
   const [zipFile, setZipFile] = useState(null);
@@ -543,6 +547,27 @@ export default function AuditWorkspace({ prefillProject = null, initialSubTab = 
     return () => clearTimeout(timer);
   }, [verifyInfo]);
 
+  function syncDerivedProjectLabel({
+    nextRepoUrl = repoUrl,
+    nextLiveUrl = liveUrl,
+    nextZipName = zipFile?.name || '',
+  } = {}) {
+    if (isLabelManuallyEdited && projectName.trim() !== '') return;
+    const derived = deriveProjectName({
+      projectLabel: '',
+      repoUrl: nextRepoUrl,
+      liveUrl: nextLiveUrl,
+      zipFileName: nextZipName,
+      selectedProjectName: '',
+    });
+    if (derived !== 'your project') {
+      setProjectName(derived);
+      setIsLabelManuallyEdited(false);
+    } else if (!isLabelManuallyEdited) {
+      setProjectName('');
+    }
+  }
+
   function handleSelectedZipFile(file) {
     if (!file) return;
     const isZipName = /\.zip$/i.test(file.name || '');
@@ -557,6 +582,7 @@ export default function AuditWorkspace({ prefillProject = null, initialSubTab = 
     }
     setZipDropError('');
     setZipFile(file);
+    syncDerivedProjectLabel({ nextZipName: file.name });
   }
   const [apiKeys, setApiKeys] = useState([]);
   const [newKeyName, setNewKeyName] = useState('');
@@ -614,6 +640,7 @@ export default function AuditWorkspace({ prefillProject = null, initialSubTab = 
           const first = projList[0];
           setSelectedProjectId(first.id);
           setProjectName(first.name || '');
+          setIsLabelManuallyEdited(Boolean(first.name));
           setRepoUrl(first.repo_url || '');
           setLiveUrl(first.live_url || '');
         }
@@ -799,7 +826,7 @@ export default function AuditWorkspace({ prefillProject = null, initialSubTab = 
         method: 'POST',
         body: {
           webhookUrl: webhookUrlInput.trim(),
-          projectName: selectedProject?.name || 'ShipCheck Project',
+          projectName: activeProjectDisplayName,
         },
       });
 
@@ -872,10 +899,12 @@ export default function AuditWorkspace({ prefillProject = null, initialSubTab = 
     const found = projects.find((p) => p.id === id);
     if (found) {
       setProjectName(found.name || '');
+      setIsLabelManuallyEdited(Boolean(found.name));
       setRepoUrl(found.repo_url || '');
       setLiveUrl(found.live_url || '');
     } else {
       setProjectName('');
+      setIsLabelManuallyEdited(false);
       setRepoUrl('');
       setLiveUrl('');
     }
@@ -1147,12 +1176,24 @@ export default function AuditWorkspace({ prefillProject = null, initialSubTab = 
     setError('');
 
     try {
+      const effectiveProjectName =
+        projectName.trim() ||
+        deriveProjectName({
+          projectLabel: '',
+          repoUrl,
+          liveUrl,
+          zipFileName: zipFile?.name || '',
+          selectedProjectName: selectedProject?.name || '',
+        });
+      const resolvedScanProjectName =
+        effectiveProjectName !== 'your project' ? effectiveProjectName : '';
+
       let data;
       if (zipFile) {
         const formData = new FormData();
         formData.append('project_zip', zipFile);
         if (selectedProjectId) formData.append('project_id', selectedProjectId);
-        if (projectName.trim()) formData.append('project_name', projectName.trim());
+        if (resolvedScanProjectName) formData.append('project_name', resolvedScanProjectName);
         if (repoUrl.trim()) formData.append('repo_url', repoUrl.trim());
         if (liveUrl.trim()) formData.append('live_url', liveUrl.trim());
         if (protectedPathsInput.trim()) {
@@ -1170,7 +1211,7 @@ export default function AuditWorkspace({ prefillProject = null, initialSubTab = 
       } else {
         const payload = {};
         if (selectedProjectId) payload.project_id = selectedProjectId;
-        if (projectName.trim()) payload.project_name = projectName.trim();
+        if (resolvedScanProjectName) payload.project_name = resolvedScanProjectName;
         if (repoUrl.trim()) payload.repo_url = repoUrl.trim();
         if (liveUrl.trim()) payload.live_url = liveUrl.trim();
         if (protectedPathsInput.trim()) payload.protected_paths = protectedPathsInput.trim();
@@ -1236,7 +1277,7 @@ export default function AuditWorkspace({ prefillProject = null, initialSubTab = 
 
   function getReportSlug() {
     return (
-      String(activeScan?.project_name || 'shipcheck')
+      String(activeReportProjectName || 'shipcheck')
         .toLowerCase()
         .replace(/[^a-z0-9]+/g, '-')
         .replace(/^-|-$/g, '') || 'shipcheck'
@@ -1336,6 +1377,23 @@ export default function AuditWorkspace({ prefillProject = null, initialSubTab = 
   }
 
   const selectedProject = projects.find((p) => p.id === selectedProjectId);
+  const activeProjectDisplayName = deriveProjectName({
+    projectLabel: projectName,
+    repoUrl,
+    liveUrl,
+    zipFileName: zipFile?.name || '',
+    selectedProjectName: selectedProject?.name || '',
+  });
+  const activeReportProjectName = deriveProjectName({
+    projectLabel:
+      activeScan?.project_name && activeScan.project_name !== 'Untitled Project'
+        ? activeScan.project_name
+        : projectName,
+    repoUrl: activeScan?.target_repo || repoUrl,
+    liveUrl: activeScan?.target_url || liveUrl,
+    zipFileName: zipFile?.name || '',
+    selectedProjectName: selectedProject?.name || '',
+  });
   const latestProjectScan = scans.find((scan) => scan.project_id === selectedProjectId);
   useEffect(() => {
     let active = true;
@@ -1466,7 +1524,7 @@ export default function AuditWorkspace({ prefillProject = null, initialSubTab = 
   });
 
   const masterFixPlan = buildMasterFixPlan({
-    projectName: activeScan?.project_name || selectedProject?.name || 'ShipCheck Project',
+    projectName: activeReportProjectName,
     repoUrl: activeScan?.target_repo || selectedProject?.repo_url || '',
     liveUrl: activeScan?.target_url || selectedProject?.live_url || '',
     overallScore: activeScan?.overall_score ?? null,
@@ -1488,11 +1546,7 @@ export default function AuditWorkspace({ prefillProject = null, initialSubTab = 
 
   function handleDownloadAgentFixPlan() {
     if (!activeScan || !masterFixPlan.issueCount) return;
-    const slug =
-      String(activeScan.project_name || selectedProject?.name || 'shipcheck')
-        .toLowerCase()
-        .replace(/[^a-z0-9]+/g, '-')
-        .replace(/^-|-$/g, '') || 'shipcheck';
+    const slug = getReportSlug();
 
     const blob = new Blob([masterFixPlan.markdownFileContent], {
       type: 'text/markdown;charset=utf-8',
@@ -1834,9 +1888,13 @@ export default function AuditWorkspace({ prefillProject = null, initialSubTab = 
             <label className="block text-xs font-medium text-zinc-300 mb-1">Project Label</label>
             <input
               type="text"
-              placeholder="e.g., Local Dukaan Finder"
+              placeholder="e.g., CloudPulse API"
               value={projectName}
-              onChange={(e) => setProjectName(e.target.value)}
+              onChange={(e) => {
+                const val = e.target.value;
+                setProjectName(val);
+                setIsLabelManuallyEdited(val.trim().length > 0);
+              }}
               className="w-full rounded-lg bg-zinc-950 border border-zinc-800 px-3 py-2 text-sm text-zinc-100 placeholder-zinc-600"
             />
           </div>
@@ -1850,7 +1908,11 @@ export default function AuditWorkspace({ prefillProject = null, initialSubTab = 
               type="url"
               placeholder="https://github.com/username/repository"
               value={repoUrl}
-              onChange={(e) => setRepoUrl(e.target.value)}
+              onChange={(e) => {
+                const val = e.target.value;
+                setRepoUrl(val);
+                syncDerivedProjectLabel({ nextRepoUrl: val });
+              }}
               className="w-full rounded-lg bg-zinc-950 border border-zinc-800 px-3 py-2 text-sm text-zinc-100 placeholder-zinc-600"
             />
           </div>
@@ -1866,7 +1928,11 @@ export default function AuditWorkspace({ prefillProject = null, initialSubTab = 
               autoComplete="off"
               placeholder="https://your-app.vercel.app"
               value={liveUrl}
-              onChange={(e) => setLiveUrl(e.target.value)}
+              onChange={(e) => {
+                const val = e.target.value;
+                setLiveUrl(val);
+                syncDerivedProjectLabel({ nextLiveUrl: val });
+              }}
               className="w-full rounded-lg bg-zinc-950 border border-zinc-800 px-3 py-2 text-sm text-zinc-100 placeholder-zinc-600"
             />
           </div>
@@ -1927,6 +1993,7 @@ export default function AuditWorkspace({ prefillProject = null, initialSubTab = 
                       setZipFile(null);
                       setZipDropError('');
                       if (zipInputRef.current) zipInputRef.current.value = '';
+                      syncDerivedProjectLabel({ nextZipName: '' });
                     }}
                     aria-label="Remove selected ZIP file"
                     className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-[11px] text-zinc-300 transition cursor-pointer shrink-0"
@@ -2771,7 +2838,7 @@ export default function AuditWorkspace({ prefillProject = null, initialSubTab = 
 
             <p className="text-xs text-zinc-400">
               Notify Discord or Slack automatically whenever{' '}
-              <strong className="text-zinc-200">{selectedProject.name}</strong> finishes{' '}
+              <strong className="text-zinc-200">{activeProjectDisplayName}</strong> finishes{' '}
               <code className="text-zinc-200">BLOCKED</code>, fails a CI score gate, or regresses.
             </p>
 

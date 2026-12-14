@@ -71,20 +71,20 @@ describe('Security Hardening', () => {
   it('formats test webhook ping payloads per provider and blocks unallowed URLs', async () => {
     const discordPing = buildTestWebhookPingPayload(
       'https://discord.com/api/webhooks/123456/abcdef',
-      'Local Dukaan Finder'
+      'CloudPulse API'
     );
     assert.deepEqual(discordPing.payload, {
-      content: '✅ ShipCheck Release Gate: Webhook verified for Local Dukaan Finder.',
+      content: '✅ ShipCheck Release Gate: Webhook verified for CloudPulse API.',
     });
 
     const slackPing = buildTestWebhookPingPayload(
       'https://hooks.slack.com/services/T000/B000/XXXX',
-      'Local Dukaan Finder'
+      'CloudPulse API'
     );
     assert.deepEqual(slackPing.payload, {
-      text: '✅ ShipCheck Release Gate: Webhook verified for Local Dukaan Finder.',
+      text: '✅ ShipCheck Release Gate: Webhook verified for CloudPulse API.',
       event: 'webhook.test',
-      project: 'Local Dukaan Finder',
+      project: 'CloudPulse API',
     });
 
     const zapierPing = buildTestWebhookPingPayload(
@@ -121,7 +121,7 @@ describe('Security Hardening', () => {
 
     const okResult = await sendTestWebhookPing(
       'https://discord.com/api/webhooks/123456/abcdef',
-      'Local Dukaan Finder',
+      'CloudPulse API',
       {
         fetchFn: okFetch,
         validator: async (url) => ({ valid: true, url }),
@@ -138,7 +138,7 @@ describe('Security Hardening', () => {
     });
 
     await assert.rejects(
-      sendTestWebhookPing('https://discord.com/api/webhooks/123456/abcdef', 'Local Dukaan Finder', {
+      sendTestWebhookPing('https://discord.com/api/webhooks/123456/abcdef', 'CloudPulse API', {
         fetchFn: rateLimitedWithHeader,
         validator: async (url) => ({ valid: true, url }),
       }),
@@ -152,7 +152,7 @@ describe('Security Hardening', () => {
 
     const releaseGateRes = await sendReleaseGateWebhook(
       'https://discord.com/api/webhooks/123456/abcdef',
-      { projectName: 'Local Dukaan Finder', overallScore: 65, verdict: 'needs_fixes' },
+      { projectName: 'CloudPulse API', overallScore: 65, verdict: 'needs_fixes' },
       {
         fetchFn: async (_url, options) => {
           assert.equal(options.headers['User-Agent'], WEBHOOK_USER_AGENT);
