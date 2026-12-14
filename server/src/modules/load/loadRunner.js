@@ -20,8 +20,22 @@ function createFinding(severity, title, description, targetUrl, remediation, aiF
   };
 }
 
-function buildFindings(targetUrl, coldStartMs, metrics) {
+export function buildFindings(targetUrl, coldStartMs, metrics) {
   const findings = [];
+
+  if (metrics.totalRequests > 0 && metrics.status2xx / metrics.totalRequests < 0.5) {
+    const successRatePct = Math.round((metrics.status2xx / metrics.totalRequests) * 100);
+    findings.push(
+      createFinding(
+        'low',
+        'Low 2xx response rate during load test',
+        `Only ${metrics.status2xx} of ${metrics.totalRequests} requests (${successRatePct}%) returned HTTP 2xx; edge WAF/bot protection (such as HTTP 403) or non-2xx responses intercepted most synthetic load requests.`,
+        targetUrl,
+        'Check CDN/WAF bot protection rules, custom User-Agent allowlists, or route availability if synthetic load traffic should reach the origin.',
+        `Investigate why only ${successRatePct}% (${metrics.status2xx}/${metrics.totalRequests}) of load-test requests to ${targetUrl} returned HTTP 2xx. Verify whether edge WAF/bot protection (e.g., HTTP 403) or route/auth handling rejected synthetic traffic, and adjust rules or target a public health endpoint if needed.`
+      )
+    );
+  }
 
   if (metrics.status5xx > 0) {
     findings.push(

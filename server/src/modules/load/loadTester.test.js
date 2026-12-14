@@ -31,7 +31,7 @@ registerHooks({
   },
 });
 
-const { runLoadTest } = await import('./loadRunner.js');
+const { buildFindings, runLoadTest } = await import('./loadRunner.js');
 
 const verifiedProject = (liveUrl) => ({
   is_verified: true,
@@ -149,4 +149,79 @@ test('runLoadTest sends a five-second burst to a local server and reports metric
   assert.ok(result.findings.some((finding) => finding.title === 'Server errors observed under load'));
   assert.ok(result.findings.some((finding) => finding.title === 'Requests were rate limited'));
   assert.ok(result.findings.some((finding) => finding.title === 'High tail latency under load'));
+});
+
+test('buildFindings flags low 2xx response rate only when totalRequests > 0 and ratio < 0.5', () => {
+  const baseMetrics = {
+    latency: { avg: 10, p50: 10, p95: 20, p99: 30 },
+    status429: 0,
+    status5xx: 0,
+    timeouts: 0,
+  };
+
+  const zeroTotal = buildFindings('https://example.com', 100, {
+    ...baseMetrics,
+    totalRequests: 0,
+    status2xx: 0,
+  });
+  assert.equal(
+    zeroTotal.some((f) => f.title === 'Low 2xx response rate during load test'),
+    false
+  );
+
+  const exactHalf = buildFindings('https://example.com', 100, {
+    ...baseMetrics,
+    totalRequests: 100,
+    status2xx: 50,
+  });
+  assert.equal(
+    exactHalf.some((f) => f.title === 'Low 2xx response rate during load test'),
+    false
+  );
+
+  const belowHalf = buildFindings('https://example.com', 100, {
+    ...baseMetrics,
+    totalRequests: 100,
+    status2xx: 49,
+  });
+  const low2xx = belowHalf.find((f) => f.title === 'Low 2xx response rate during load test');
+  assert.ok(low2xx);
+  assert.equal(low2xx.module, 'loadTester');
+  assert.equal(low2xx.severity, 'low');
+  assert.match(low2xx.description, /403|WAF|non-2xx/i);
+  assert.ok(low2xx.ai_fix_prompt);
+});
+
+test('runLoadTest reports low 2xx response rate when WAF/403 blocks requests', async (t) => {
+  const server = http.createServer((_request, response) => {
+    response.writeHead(403, { 'Content-Type': 'text/plain' });
+    response.end('Forbidden by WAF');
+  });
+
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', resolve);
+  });
+  t.after(
+    () =>
+      new Promise((resolve, reject) => {
+        server.close((error) => (error ? reject(error) : resolve()));
+      })
+  );
+
+  const { port } = server.address();
+  const result = await runLoadTest({
+    targetUrl: `http://127.0.0.1:${port}/`,
+    connections: 5,
+    duration: 5,
+  });
+
+  assert.ok(result.totalRequests > 0);
+  assert.equal(result.status2xx, 0);
+  const low2xx = result.findings.find(
+    (finding) => finding.title === 'Low 2xx response rate during load test'
+  );
+  assert.ok(low2xx);
+  assert.equal(low2xx.module, 'loadTester');
+  assert.equal(low2xx.severity, 'low');
 });
