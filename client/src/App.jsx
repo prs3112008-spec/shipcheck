@@ -8,6 +8,10 @@ import {
   User,
   Loader2,
   Terminal,
+  Eye,
+  EyeOff,
+  Check,
+  AlertTriangle,
 } from 'lucide-react';
 import { apiRequest, getStoredToken, setStoredToken } from './lib/api';
 import BlueprintWorkspace from './components/BlueprintWorkspace';
@@ -73,6 +77,8 @@ export default function App() {
   const [password, setPassword] = useState('');
   const [authLoading, setAuthLoading] = useState(false);
   const [authError, setAuthError] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
+  const [capsLockOn, setCapsLockOn] = useState(false);
 
   useEffect(() => {
     if (publicSlug) return;
@@ -140,22 +146,6 @@ export default function App() {
     };
   }, [publicSlug]);
 
-  useEffect(() => {
-    if (publicSlug) return undefined;
-
-    function handleAuthExpired(event) {
-      setStoredToken('');
-      setUser(null);
-      setPassword('');
-      setAuthError(event?.detail?.message || 'Session expired. Please sign in again.');
-    }
-
-    window.addEventListener('shipcheck:auth-expired', handleAuthExpired);
-    return () => {
-      window.removeEventListener('shipcheck:auth-expired', handleAuthExpired);
-    };
-  }, [publicSlug]);
-
   if (publicSlug) {
     return <PublicReportView slug={publicSlug} />;
   }
@@ -190,6 +180,12 @@ export default function App() {
     setPassword('');
     setFullName('');
     setAuthError('');
+    setShowPassword(false);
+    setCapsLockOn(false);
+  }
+
+  function handlePasswordKeyEvent(e) {
+    setCapsLockOn(Boolean(e.getModifierState?.('CapsLock')));
   }
 
   function handleLaunchAuditFromBlueprint(projectData) {
@@ -214,11 +210,18 @@ export default function App() {
   }
 
   if (!user) {
+    const passwordChecks = [
+      { label: '8+ characters', met: password.length >= 8 },
+      { label: '1 number', met: /\d/.test(password) },
+      { label: '1 symbol', met: /[^A-Za-z0-9\s]/.test(password) },
+    ];
+    const metCount = passwordChecks.filter((item) => item.met).length;
+
     return (
-      <div className="min-h-screen bg-zinc-950 text-zinc-100 flex flex-col justify-center px-4 py-12">
-        <div className="max-w-md w-full mx-auto space-y-6">
+      <div className="min-h-screen w-full bg-zinc-950 text-zinc-100 flex items-center justify-center px-4 py-12">
+        <div className="max-w-md w-full space-y-6">
           {/* Brand Header */}
-          <div className="text-center space-y-2">
+          <div className="text-center space-y-2.5">
             <div className="inline-flex items-center justify-center w-12 h-12 rounded-2xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 mx-auto">
               <ShieldCheck className="w-6 h-6" />
             </div>
@@ -227,6 +230,25 @@ export default function App() {
               Pre-launch security, dependency, and live deployment auditor with AI-ready fix
               prompts and 6-doc project blueprints.
             </p>
+            <div className="pt-0.5">
+              <span
+                aria-live="polite"
+                className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-medium ${
+                  serverStatus === 'online'
+                    ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30'
+                    : serverStatus === 'offline'
+                      ? 'bg-red-500/10 text-red-300 border-red-500/30'
+                      : 'bg-zinc-900 text-zinc-400 border-zinc-800'
+                }`}
+              >
+                {serverStatus === 'waking' && <Loader2 className="w-3 h-3 animate-spin text-amber-400" />}
+                {serverStatus === 'online'
+                  ? 'Audit server online'
+                  : serverStatus === 'offline'
+                    ? 'Audit server offline'
+                    : 'Waking up audit server (~20s)...'}
+              </span>
+            </div>
           </div>
 
           {/* Auth Card */}
@@ -237,6 +259,7 @@ export default function App() {
                 onClick={() => {
                   setAuthMode('login');
                   setAuthError('');
+                  setShowPassword(false);
                 }}
                 className={`py-1.5 text-xs font-semibold rounded-md transition cursor-pointer ${
                   authMode === 'login'
@@ -251,6 +274,7 @@ export default function App() {
                 onClick={() => {
                   setAuthMode('register');
                   setAuthError('');
+                  setShowPassword(false);
                 }}
                 className={`py-1.5 text-xs font-semibold rounded-md transition cursor-pointer ${
                   authMode === 'register'
@@ -272,7 +296,7 @@ export default function App() {
                       type="text"
                       required
                       minLength={2}
-                      placeholder="Rudra Patel"
+                      placeholder="Alex Morgan"
                       value={fullName}
                       onChange={(e) => setFullName(e.target.value)}
                       className="w-full rounded-lg bg-zinc-950 border border-zinc-800 pl-9 pr-3 py-2 text-sm text-zinc-100 placeholder-zinc-600 focus:outline-none focus:border-emerald-500"
@@ -288,7 +312,7 @@ export default function App() {
                   <input
                     type="email"
                     required
-                    placeholder="rudra@shipcheck.dev"
+                    placeholder="you@company.com"
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
                     className="w-full rounded-lg bg-zinc-950 border border-zinc-800 pl-9 pr-3 py-2 text-sm text-zinc-100 placeholder-zinc-600 focus:outline-none focus:border-emerald-500"
@@ -301,27 +325,87 @@ export default function App() {
                 <div className="relative">
                   <Lock className="w-4 h-4 text-zinc-500 absolute left-3 top-2.5" />
                   <input
-                    type="password"
+                    type={showPassword ? 'text' : 'password'}
                     required
                     minLength={8}
                     placeholder="Min 8 characters"
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
-                    className="w-full rounded-lg bg-zinc-950 border border-zinc-800 pl-9 pr-3 py-2 text-sm text-zinc-100 placeholder-zinc-600 focus:outline-none focus:border-emerald-500"
+                    onKeyDown={handlePasswordKeyEvent}
+                    onKeyUp={handlePasswordKeyEvent}
+                    onBlur={() => setCapsLockOn(false)}
+                    className="w-full rounded-lg bg-zinc-950 border border-zinc-800 pl-9 pr-10 py-2 text-sm text-zinc-100 placeholder-zinc-600 focus:outline-none focus:border-emerald-500"
                   />
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword((prev) => !prev)}
+                    aria-label={showPassword ? 'Hide password' : 'Show password'}
+                    className="absolute right-2.5 top-2 p-1 rounded text-zinc-400 hover:text-zinc-200 cursor-pointer"
+                  >
+                    {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
                 </div>
+
+                {capsLockOn && (
+                  <p className="mt-1.5 flex items-center gap-1.5 text-[11px] text-amber-300">
+                    <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                    Caps Lock is on
+                  </p>
+                )}
+
+                {authMode === 'register' && (
+                  <div className="mt-2.5 space-y-2">
+                    <div className="grid grid-cols-3 gap-1.5" aria-hidden="true">
+                      {[1, 2, 3].map((step) => (
+                        <div
+                          key={step}
+                          className={`h-1 rounded-full transition-colors ${
+                            metCount >= step
+                              ? metCount === 3
+                                ? 'bg-emerald-500'
+                                : 'bg-amber-400'
+                              : 'bg-zinc-800'
+                          }`}
+                        />
+                      ))}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                      {passwordChecks.map((check) => (
+                        <span
+                          key={check.label}
+                          className={`inline-flex items-center gap-1 text-[11px] transition-colors ${
+                            check.met ? 'text-emerald-400' : 'text-zinc-500'
+                          }`}
+                        >
+                          <Check className="w-3 h-3" />
+                          {check.label}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </div>
 
               {authError && (
-                <div className="rounded-lg bg-red-950/60 border border-red-800 p-3 text-xs text-red-300">
+                <div
+                  role="alert"
+                  className="rounded-lg bg-red-950/60 border border-red-800 p-3 text-xs text-red-300"
+                >
                   {authError}
                 </div>
+              )}
+
+              {authMode === 'register' && (
+                <p className="text-[11px] text-zinc-500 leading-relaxed">
+                  By creating an account, you agree to our Terms of Service (Authorized Scanning
+                  Rules) and Privacy Policy.
+                </p>
               )}
 
               <button
                 type="submit"
                 disabled={authLoading}
-                className="w-full flex items-center justify-center gap-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 disabled:opacity-60 text-zinc-950 font-semibold text-sm py-2.5 px-4 transition cursor-pointer"
+                className="w-full flex items-center justify-center gap-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 disabled:opacity-60 disabled:cursor-not-allowed text-zinc-950 font-semibold text-sm py-2.5 px-4 transition cursor-pointer"
               >
                 {authLoading ? (
                   <>
