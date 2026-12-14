@@ -246,7 +246,7 @@ export default function BlueprintWorkspace({ onLaunchAudit }) {
 
           <p className="text-xs text-zinc-400 leading-relaxed">
             Generate PRD, Architecture, Security Rules, Phases, Design, and Memory Markdown files
-            before writing your first prompt in VS Code.
+            before your first AI prompt (Cursor, VS Code, Windsurf, Claude Code).
           </p>
 
           <div>

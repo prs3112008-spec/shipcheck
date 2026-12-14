@@ -64,6 +64,7 @@ export default function App() {
   const [activeTab, setActiveTab] = useState('audit'); // 'audit' | 'blueprint'
   const [auditPrefill, setAuditPrefill] = useState(null);
   const [serverStatus, setServerStatus] = useState('waking');
+  const [healthTimestamp, setHealthTimestamp] = useState('');
 
   // Auth form state
   const [authMode, setAuthMode] = useState('login'); // 'login' | 'register'
@@ -78,11 +79,17 @@ export default function App() {
     let active = true;
 
     apiRequest('/api/health')
-      .then(() => {
-        if (active) setServerStatus('online');
+      .then((data) => {
+        if (active) {
+          setServerStatus('online');
+          setHealthTimestamp(data?.timestamp || new Date().toISOString());
+        }
       })
       .catch(() => {
-        if (active) setServerStatus('offline');
+        if (active) {
+          setServerStatus('offline');
+          setHealthTimestamp('');
+        }
       });
 
     return () => {
@@ -348,10 +355,21 @@ export default function App() {
                 Ship<span className="text-emerald-400">Check</span>
               </span>
               <span className="text-[11px] font-mono px-1.5 py-0.5 rounded bg-zinc-800 text-zinc-400 border border-zinc-700">
-                V3
+                v5.1.0
               </span>
               <span
                 aria-live="polite"
+                title={
+                  serverStatus === 'online'
+                    ? `API Online (${
+                        healthTimestamp
+                          ? `checked ${new Date(healthTimestamp).toLocaleTimeString()}`
+                          : '/api/health OK'
+                      })`
+                    : serverStatus === 'offline'
+                      ? 'API Offline — /api/health unreachable'
+                      : 'Checking API health (/api/health)...'
+                }
                 className={`whitespace-nowrap text-[10px] font-medium px-1.5 py-0.5 rounded border ${
                   serverStatus === 'online'
                     ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30'

@@ -417,6 +417,19 @@ function formatLoadMetric(value, fractionDigits = 0) {
   return fractionDigits > 0 ? numeric.toFixed(fractionDigits) : Math.round(numeric).toLocaleString();
 }
 
+function formatScanTimestamp(value, { includeYear = false } = {}) {
+  if (!value) return '';
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return '';
+  return date.toLocaleString(undefined, {
+    month: 'short',
+    day: 'numeric',
+    ...(includeYear ? { year: 'numeric' } : {}),
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
+
 function getSavedPolishAudit(scan) {
   const uiPolish = scan?.report_json?.uiPolish ?? null;
   if (!uiPolish) return null;
@@ -2175,7 +2188,15 @@ export default function AuditWorkspace({ prefillProject = null }) {
           ) : (
             <div className="space-y-2 max-h-56 overflow-y-auto pr-1">
               {scans.map((s) => {
-                const deltaBadge = formatDeltaBadge(s.score_delta);
+                const rawDelta =
+                  s.score_delta !== null &&
+                  s.score_delta !== undefined &&
+                  !Number.isNaN(Number(s.score_delta))
+                    ? Number(s.score_delta)
+                    : 0;
+                const deltaBadge = formatDeltaBadge(rawDelta);
+                const deltaLabel = `Δ ${rawDelta >= 0 ? `+${rawDelta}` : rawDelta}`;
+                const scanTimestamp = formatScanTimestamp(s.created_at);
                 const scoreComparison = formatScoreComparison(
                   s.previous_score,
                   s.overall_score,
@@ -2197,6 +2218,9 @@ export default function AuditWorkspace({ prefillProject = null }) {
                       <p className="text-[11px] text-zinc-500 truncate">
                         {s.target_url || s.target_repo || 'Project Audit'}
                       </p>
+                      {scanTimestamp && (
+                        <p className="text-[10px] text-zinc-500 mt-0.5">{scanTimestamp}</p>
+                      )}
                     </div>
                     <div className="flex items-center gap-1.5 shrink-0">
                       <div className="text-right">
@@ -2207,7 +2231,7 @@ export default function AuditWorkspace({ prefillProject = null }) {
                           <span
                             className={`text-[10px] font-mono px-1.5 py-0.5 rounded border ${deltaBadge.classes}`}
                           >
-                            {deltaBadge.text}
+                            {deltaLabel}
                           </span>
                         )}
                       </div>
@@ -2553,6 +2577,11 @@ export default function AuditWorkspace({ prefillProject = null }) {
                     {activeScan.target_repo && `Repo: ${activeScan.target_repo} `}
                     {activeScan.target_url && `• Live: ${activeScan.target_url}`}
                   </p>
+                  {activeScan.created_at && (
+                    <p className="text-[11px] text-zinc-500 mt-0.5">
+                      Audited {formatScanTimestamp(activeScan.created_at, { includeYear: true })}
+                    </p>
+                  )}
                 </div>
 
                 <div className="flex items-center gap-4">
@@ -2599,7 +2628,13 @@ export default function AuditWorkspace({ prefillProject = null }) {
                 </div>
                 <div className="bg-zinc-950 rounded-lg p-3 border border-zinc-800/80">
                   <p className="text-[11px] text-zinc-400">Critical / High</p>
-                  <p className="text-lg font-mono font-bold text-red-400">
+                  <p
+                    className={`text-lg font-mono font-bold ${
+                      (report.counts?.critical || 0) + (report.counts?.high || 0) > 0
+                        ? 'text-red-400'
+                        : 'text-emerald-400'
+                    }`}
+                  >
                     {(report.counts?.critical || 0) + (report.counts?.high || 0)}
                   </p>
                 </div>
@@ -2760,7 +2795,13 @@ export default function AuditWorkspace({ prefillProject = null }) {
                     <span className="px-2 py-0.5 rounded bg-emerald-950/70 text-emerald-300 border border-emerald-800">
                       Fixed: {fixedCount}
                     </span>
-                    <span className="px-2 py-0.5 rounded bg-red-950/70 text-red-300 border border-red-800">
+                    <span
+                      className={`px-2 py-0.5 rounded border ${
+                        newCount > 0
+                          ? 'bg-red-950/70 text-red-300 border-red-800'
+                          : 'bg-zinc-800 text-zinc-300 border-zinc-700'
+                      }`}
+                    >
                       New: {newCount}
                     </span>
                     <span className="px-2 py-0.5 rounded bg-zinc-800 text-zinc-300 border border-zinc-700">
