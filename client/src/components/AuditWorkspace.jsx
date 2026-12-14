@@ -39,6 +39,7 @@ import {
 } from 'lucide-react';
 import { apiRequest } from '../lib/api';
 import { buildMasterFixPlan } from '../lib/masterFixPlan';
+import { LoadLatencyChart, HistoryScoreChart } from './AuditCharts';
 
 const LOAD_TEST_PRESETS = [
   { name: 'Light', connections: 10, duration: 5 },
@@ -2044,6 +2045,8 @@ export default function AuditWorkspace({ prefillProject = null, initialSubTab = 
                 )}
               </div>
 
+              <LoadLatencyChart metrics={displayedLoadTest.metrics} />
+
               <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
                 {[
                   ['Cold Start', `${formatLoadMetric(displayedLoadTest.metrics?.coldStartMs)} ms`],
@@ -2397,11 +2400,16 @@ export default function AuditWorkspace({ prefillProject = null, initialSubTab = 
 
         {/* Recent Scans */}
         {activeAuditSubTab === 'history' && (
-          <div className="bg-zinc-900 border border-zinc-800 rounded-xl p-5">
-          <h3 className="text-sm font-semibold text-zinc-200 mb-3 flex items-center gap-1.5">
+          <div className="bg-zinc-900 border border-zinc-800 rounded-xl p-5 space-y-3">
+          <h3 className="text-sm font-semibold text-zinc-200 flex items-center gap-1.5">
             <Clock className="w-4 h-4 text-zinc-400" />
             Scan History
           </h3>
+          <HistoryScoreChart
+            scans={scans}
+            activeScanId={activeScan?.id || ''}
+            onSelectScan={handleOpenPastScan}
+          />
           {scans.length === 0 ? (
             <p className="text-xs text-zinc-500">No audits run yet.</p>
           ) : (
