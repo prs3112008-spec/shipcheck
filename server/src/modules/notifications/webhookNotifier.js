@@ -2,6 +2,8 @@ import dns from 'node:dns/promises';
 import net from 'node:net';
 
 const WEBHOOK_TIMEOUT_MS = 5000;
+export const WEBHOOK_USER_AGENT =
+  'ShipCheck-ReleaseGate/5.1 (+https://shipcheck-sigma.vercel.app)';
 const ALLOWED_WEBHOOK_HOSTS = new Set([
   'discord.com',
   'discordapp.com',
@@ -331,8 +333,32 @@ export function buildTestWebhookPingPayload(webhookUrl, projectName = 'Project')
   return { url: formatCheck.url, payload };
 }
 
-export async function sendTestWebhookPing(webhookUrl, projectName = 'Project') {
-  const validation = await validateWebhookUrl(webhookUrl);
+export function buildWebhookHttpError(response) {
+  if (response.status === 429) {
+    const rawRetry = String(response.headers?.get?.('retry-after') || '').trim();
+    const numericRetry = Number(rawRetry);
+    const retryWindow =
+      rawRetry && Number.isFinite(numericRetry) && numericRetry >= 0
+        ? `in ${Math.ceil(numericRetry)}s`
+        : 'shortly';
+    return {
+      statusCode: 429,
+      message: `Webhook endpoint rate-limited (HTTP 429). Retry ${retryWindow} — Discord may briefly throttle shared cloud IPs.`,
+    };
+  }
+
+  return {
+    statusCode: 400,
+    message: `Webhook endpoint returned HTTP ${response.status}.`,
+  };
+}
+
+export async function sendTestWebhookPing(
+  webhookUrl,
+  projectName = 'Project',
+  { fetchFn = fetch, validator = validateWebhookUrl } = {}
+) {
+  const validation = await validator(webhookUrl);
   if (!validation.valid) {
     const err = new Error(validation.error);
     err.statusCode = 400;
@@ -343,11 +369,11 @@ export async function sendTestWebhookPing(webhookUrl, projectName = 'Project') {
 
   let response;
   try {
-    response = await fetch(url, {
+    response = await fetchFn(url, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        'User-Agent': 'ShipCheck-Webhook/3.0',
+        'User-Agent': WEBHOOK_USER_AGENT,
       },
       body: JSON.stringify(payload),
       redirect: 'error',
@@ -360,8 +386,9 @@ export async function sendTestWebhookPing(webhookUrl, projectName = 'Project') {
   }
 
   if (!response.ok) {
-    const statusErr = new Error(`Webhook endpoint returned HTTP ${response.status}.`);
-    statusErr.statusCode = 400;
+    const httpErr = buildWebhookHttpError(response);
+    const statusErr = new Error(httpErr.message);
+    statusErr.statusCode = httpErr.statusCode;
     throw statusErr;
   }
 
@@ -371,10 +398,14 @@ export async function sendTestWebhookPing(webhookUrl, projectName = 'Project') {
   };
 }
 
-export async function sendReleaseGateWebhook(rawUrl, event = {}) {
+export async function sendReleaseGateWebhook(
+  rawUrl,
+  event = {},
+  { fetchFn = fetch, validator = validateWebhookUrl } = {}
+) {
   let provider;
   try {
-    const validation = await validateWebhookUrl(rawUrl);
+    const validation = await validator(rawUrl);
     if (!validation.valid) {
       return { sent: false, error: validation.error };
     }
@@ -382,11 +413,11 @@ export async function sendReleaseGateWebhook(rawUrl, event = {}) {
     const parsed = new URL(validation.url);
     provider = detectWebhookProvider(parsed);
     const payload = buildWebhookPayload(provider, event);
-    const response = await fetch(validation.url, {
+    const response = await fetchFn(validation.url, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        'User-Agent': 'ShipCheck-Webhook/3.0',
+        'User-Agent': WEBHOOK_USER_AGENT,
       },
       body: JSON.stringify(payload),
       redirect: 'error',
@@ -394,11 +425,12 @@ export async function sendReleaseGateWebhook(rawUrl, event = {}) {
     });
 
     if (!response.ok) {
+      const httpErr = buildWebhookHttpError(response);
       return {
         sent: false,
         provider,
         status: response.status,
-        error: `Webhook endpoint returned HTTP ${response.status}.`,
+        error: httpErr.message,
       };
     }
 

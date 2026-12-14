@@ -7,7 +7,9 @@ import AdmZip from 'adm-zip';
 import { validatePublicUrl } from '../../middleware/ssrfGuard.js';
 import { resolveSafeRedirectUrl } from '../../utils/publicHttp.js';
 import {
+  WEBHOOK_USER_AGENT,
   buildTestWebhookPingPayload,
+  sendReleaseGateWebhook,
   sendTestWebhookPing,
   validateWebhookUrlFormat,
 } from '../notifications/webhookNotifier.js';
@@ -108,6 +110,60 @@ describe('Security Hardening', () => {
         return true;
       }
     );
+  });
+
+  it('sends ShipCheck User-Agent header and formats HTTP 429 Retry-After error cleanly', async () => {
+    const capturedHeaders = [];
+    const okFetch = async (_url, options) => {
+      capturedHeaders.push(options.headers);
+      return { ok: true, status: 204, headers: new Headers() };
+    };
+
+    const okResult = await sendTestWebhookPing(
+      'https://discord.com/api/webhooks/123456/abcdef',
+      'Local Dukaan Finder',
+      {
+        fetchFn: okFetch,
+        validator: async (url) => ({ valid: true, url }),
+      }
+    );
+    assert.equal(okResult.ok, true);
+    assert.equal(capturedHeaders[0]['User-Agent'], WEBHOOK_USER_AGENT);
+    assert.equal(capturedHeaders[0]['Content-Type'], 'application/json');
+
+    const rateLimitedWithHeader = async () => ({
+      ok: false,
+      status: 429,
+      headers: new Headers({ 'retry-after': '12' }),
+    });
+
+    await assert.rejects(
+      sendTestWebhookPing('https://discord.com/api/webhooks/123456/abcdef', 'Local Dukaan Finder', {
+        fetchFn: rateLimitedWithHeader,
+        validator: async (url) => ({ valid: true, url }),
+      }),
+      (err) => {
+        assert.equal(err.statusCode, 429);
+        assert.match(err.message, /HTTP 429/);
+        assert.match(err.message, /Retry in 12s/);
+        return true;
+      }
+    );
+
+    const releaseGateRes = await sendReleaseGateWebhook(
+      'https://discord.com/api/webhooks/123456/abcdef',
+      { projectName: 'Local Dukaan Finder', overallScore: 65, verdict: 'needs_fixes' },
+      {
+        fetchFn: async (_url, options) => {
+          assert.equal(options.headers['User-Agent'], WEBHOOK_USER_AGENT);
+          return { ok: false, status: 429, headers: new Headers() };
+        },
+        validator: async (url) => ({ valid: true, url }),
+      }
+    );
+    assert.equal(releaseGateRes.sent, false);
+    assert.equal(releaseGateRes.status, 429);
+    assert.match(releaseGateRes.error, /Retry shortly/);
   });
 
   it('rejects ZIP archives exceeding 500 entries before extracting files to disk', async () => {

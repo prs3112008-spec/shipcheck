@@ -566,6 +566,7 @@ export default function AuditWorkspace({ prefillProject = null, initialSubTab = 
   const [copiedNewKey, setCopiedNewKey] = useState(false);
   const [keyError, setKeyError] = useState('');
   const [webhookUrlInput, setWebhookUrlInput] = useState('');
+  const [showWebhookUrl, setShowWebhookUrl] = useState(false);
   const [savingWebhook, setSavingWebhook] = useState(false);
   const [verifyingWebhook, setVerifyingWebhook] = useState(false);
   const [testingWebhook, setTestingWebhook] = useState(false);
@@ -2791,13 +2792,29 @@ export default function AuditWorkspace({ prefillProject = null, initialSubTab = 
             )}
 
             <div className="space-y-2">
-              <input
-                type="url"
-                placeholder="https://discord.com/api/webhooks/... or https://hooks.slack.com/services/..."
-                value={webhookUrlInput}
-                onChange={(e) => setWebhookUrlInput(e.target.value)}
-                className="w-full rounded-xl bg-zinc-950 border border-zinc-800 px-3 py-2 text-xs font-mono text-zinc-100 placeholder-zinc-600 focus:outline-none focus:border-emerald-500"
-              />
+              <div className="relative">
+                <input
+                  type={showWebhookUrl ? 'text' : 'password'}
+                  name="release_gate_webhook_url"
+                  autoComplete="new-password"
+                  placeholder="https://discord.com/api/webhooks/... or https://hooks.slack.com/services/..."
+                  value={webhookUrlInput}
+                  onChange={(e) => setWebhookUrlInput(e.target.value)}
+                  className="w-full rounded-xl bg-zinc-950 border border-zinc-800 pl-3 pr-9 py-2 text-xs font-mono text-zinc-100 placeholder-zinc-600 focus:outline-none focus:border-emerald-500"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowWebhookUrl((prev) => !prev)}
+                  aria-label={showWebhookUrl ? 'Hide webhook URL' : 'Show webhook URL'}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-zinc-200 cursor-pointer"
+                >
+                  {showWebhookUrl ? (
+                    <EyeOff className="w-3.5 h-3.5" />
+                  ) : (
+                    <Eye className="w-3.5 h-3.5" />
+                  )}
+                </button>
+              </div>
               <p className="text-[11px] text-zinc-500">
                 Supports HTTPS webhooks from Discord, Slack, Zapier, and Make.
               </p>
