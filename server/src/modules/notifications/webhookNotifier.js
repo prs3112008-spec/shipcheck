@@ -303,6 +303,74 @@ function buildWebhookPayload(provider, event) {
   };
 }
 
+export function buildTestWebhookPingPayload(webhookUrl, projectName = 'Project') {
+  const formatCheck = validateWebhookUrlFormat(webhookUrl);
+  if (!formatCheck.valid) {
+    const err = new Error(formatCheck.error);
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const cleanProjectName = String(projectName || '').trim() || 'Project';
+  const host = formatCheck.host;
+  const isDiscordHost =
+    host === 'discord.com' ||
+    host === 'discordapp.com' ||
+    host === 'ptb.discord.com' ||
+    host === 'canary.discord.com';
+
+  const messageText = `✅ ShipCheck Release Gate: Webhook verified for ${cleanProjectName}.`;
+  const payload = isDiscordHost
+    ? { content: messageText }
+    : {
+        text: messageText,
+        event: 'webhook.test',
+        project: cleanProjectName,
+      };
+
+  return { url: formatCheck.url, payload };
+}
+
+export async function sendTestWebhookPing(webhookUrl, projectName = 'Project') {
+  const validation = await validateWebhookUrl(webhookUrl);
+  if (!validation.valid) {
+    const err = new Error(validation.error);
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const { url, payload } = buildTestWebhookPingPayload(validation.url, projectName);
+
+  let response;
+  try {
+    response = await fetch(url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'User-Agent': 'ShipCheck-Webhook/3.0',
+      },
+      body: JSON.stringify(payload),
+      redirect: 'error',
+      signal: AbortSignal.timeout(6000),
+    });
+  } catch (err) {
+    const networkErr = new Error(err?.message || 'Webhook test ping failed.');
+    networkErr.statusCode = 502;
+    throw networkErr;
+  }
+
+  if (!response.ok) {
+    const statusErr = new Error(`Webhook endpoint returned HTTP ${response.status}.`);
+    statusErr.statusCode = 400;
+    throw statusErr;
+  }
+
+  return {
+    ok: true,
+    status: response.status,
+  };
+}
+
 export async function sendReleaseGateWebhook(rawUrl, event = {}) {
   let provider;
   try {

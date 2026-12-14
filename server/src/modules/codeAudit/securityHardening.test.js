@@ -6,7 +6,11 @@ import fs from 'node:fs/promises';
 import AdmZip from 'adm-zip';
 import { validatePublicUrl } from '../../middleware/ssrfGuard.js';
 import { resolveSafeRedirectUrl } from '../../utils/publicHttp.js';
-import { validateWebhookUrlFormat } from '../notifications/webhookNotifier.js';
+import {
+  buildTestWebhookPingPayload,
+  sendTestWebhookPing,
+  validateWebhookUrlFormat,
+} from '../notifications/webhookNotifier.js';
 import { extractZipSafely, MAX_ZIP_ENTRIES } from './gitFetcher.js';
 
 describe('Security Hardening', () => {
@@ -60,6 +64,50 @@ describe('Security Hardening', () => {
     for (const url of blocked) {
       assert.equal(validateWebhookUrlFormat(url).valid, false, `Expected blocked: ${url}`);
     }
+  });
+
+  it('formats test webhook ping payloads per provider and blocks unallowed URLs', async () => {
+    const discordPing = buildTestWebhookPingPayload(
+      'https://discord.com/api/webhooks/123456/abcdef',
+      'Local Dukaan Finder'
+    );
+    assert.deepEqual(discordPing.payload, {
+      content: '✅ ShipCheck Release Gate: Webhook verified for Local Dukaan Finder.',
+    });
+
+    const slackPing = buildTestWebhookPingPayload(
+      'https://hooks.slack.com/services/T000/B000/XXXX',
+      'Local Dukaan Finder'
+    );
+    assert.deepEqual(slackPing.payload, {
+      text: '✅ ShipCheck Release Gate: Webhook verified for Local Dukaan Finder.',
+      event: 'webhook.test',
+      project: 'Local Dukaan Finder',
+    });
+
+    const zapierPing = buildTestWebhookPingPayload(
+      'https://hooks.zapier.com/hooks/catch/123/abc/',
+      'ShipCheck App'
+    );
+    assert.equal(zapierPing.payload.event, 'webhook.test');
+    assert.equal(zapierPing.payload.project, 'ShipCheck App');
+
+    await assert.rejects(
+      sendTestWebhookPing('https://untrusted.example.com/hook', 'ShipCheck App'),
+      (err) => {
+        assert.equal(err.statusCode, 400);
+        assert.match(err.message, /Discord, Slack, Zapier, or Make/);
+        return true;
+      }
+    );
+
+    await assert.rejects(
+      sendTestWebhookPing('http://127.0.0.1:8080/hook', 'ShipCheck App'),
+      (err) => {
+        assert.equal(err.statusCode, 400);
+        return true;
+      }
+    );
   });
 
   it('rejects ZIP archives exceeding 500 entries before extracting files to disk', async () => {

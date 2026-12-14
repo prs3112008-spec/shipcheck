@@ -567,6 +567,7 @@ export default function AuditWorkspace({ prefillProject = null, initialSubTab = 
   const [keyError, setKeyError] = useState('');
   const [webhookUrlInput, setWebhookUrlInput] = useState('');
   const [savingWebhook, setSavingWebhook] = useState(false);
+  const [verifyingWebhook, setVerifyingWebhook] = useState(false);
   const [testingWebhook, setTestingWebhook] = useState(false);
   const [webhookFeedback, setWebhookFeedback] = useState(null);
   const [ciMinScore, setCiMinScore] = useState(80);
@@ -783,6 +784,35 @@ export default function AuditWorkspace({ prefillProject = null, initialSubTab = 
       });
     } finally {
       setTestingWebhook(false);
+    }
+  }
+
+  async function handleVerifyWebhook() {
+    if (!webhookUrlInput.trim() || verifyingWebhook) return;
+
+    setVerifyingWebhook(true);
+    setWebhookFeedback(null);
+
+    try {
+      const data = await apiRequest('/api/projects/webhook/verify', {
+        method: 'POST',
+        body: {
+          webhookUrl: webhookUrlInput.trim(),
+          projectName: selectedProject?.name || 'ShipCheck Project',
+        },
+      });
+
+      setWebhookFeedback({
+        type: 'success',
+        text: data?.message || 'Webhook verified — test alert delivered.',
+      });
+    } catch (err) {
+      setWebhookFeedback({
+        type: 'error',
+        text: err.message || 'Webhook verification failed.',
+      });
+    } finally {
+      setVerifyingWebhook(false);
     }
   }
 
@@ -2768,8 +2798,11 @@ export default function AuditWorkspace({ prefillProject = null, initialSubTab = 
                 onChange={(e) => setWebhookUrlInput(e.target.value)}
                 className="w-full rounded-xl bg-zinc-950 border border-zinc-800 px-3 py-2 text-xs font-mono text-zinc-100 placeholder-zinc-600 focus:outline-none focus:border-emerald-500"
               />
+              <p className="text-[11px] text-zinc-500">
+                Supports HTTPS webhooks from Discord, Slack, Zapier, and Make.
+              </p>
 
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
                   onClick={() => handleSaveProjectWebhook(false)}
@@ -2786,20 +2819,38 @@ export default function AuditWorkspace({ prefillProject = null, initialSubTab = 
 
                 <button
                   type="button"
-                  onClick={handleTestProjectWebhook}
-                  disabled={
-                    testingWebhook ||
-                    (!webhookUrlInput.trim() && !selectedProject.has_alert_webhook)
-                  }
-                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 disabled:opacity-50 border border-zinc-700 text-xs font-medium text-zinc-200 transition cursor-pointer"
+                  onClick={handleVerifyWebhook}
+                  disabled={verifyingWebhook || !webhookUrlInput.trim()}
+                  className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 disabled:opacity-50 border border-zinc-700 text-xs font-medium text-zinc-200 transition cursor-pointer"
                 >
-                  {testingWebhook ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  {verifyingWebhook ? (
+                    <>
+                      <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-400" />
+                      Verifying...
+                    </>
                   ) : (
-                    <Send className="w-3.5 h-3.5 text-emerald-400" />
+                    <>
+                      <Send className="w-3.5 h-3.5 text-emerald-400" />
+                      Verify Webhook
+                    </>
                   )}
-                  Test
                 </button>
+
+                {selectedProject.has_alert_webhook && (
+                  <button
+                    type="button"
+                    onClick={handleTestProjectWebhook}
+                    disabled={testingWebhook}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 disabled:opacity-50 border border-zinc-700 text-xs font-medium text-zinc-200 transition cursor-pointer"
+                  >
+                    {testingWebhook ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Send className="w-3.5 h-3.5 text-emerald-400" />
+                    )}
+                    Test
+                  </button>
+                )}
               </div>
             </div>
 

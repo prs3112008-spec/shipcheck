@@ -14,6 +14,7 @@ import { runPolishAudit } from '../modules/polish/polishAuditor.js';
 import {
   maskWebhookUrl,
   sendReleaseGateWebhook,
+  sendTestWebhookPing,
   validateWebhookUrl,
 } from '../modules/notifications/webhookNotifier.js';
 
@@ -142,6 +143,26 @@ router.get('/', async (req, res, next) => {
       projects: rows.map(formatProjectResponse),
     });
   } catch (err) {
+    return next(err);
+  }
+});
+
+// POST /api/projects/webhook/verify
+router.post('/webhook/verify', async (req, res, next) => {
+  const rawWebhookUrl = req.body?.webhookUrl ?? req.body?.webhook_url;
+  const rawProjectName = req.body?.projectName ?? req.body?.project_name ?? 'ShipCheck Project';
+
+  try {
+    const result = await sendTestWebhookPing(rawWebhookUrl, rawProjectName);
+    return res.status(200).json({
+      ok: true,
+      status: result.status,
+      message: 'Webhook verified — test alert delivered.',
+    });
+  } catch (err) {
+    if (err.statusCode) {
+      return res.status(err.statusCode).json({ error: err.message });
+    }
     return next(err);
   }
 });
