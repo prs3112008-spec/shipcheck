@@ -22,6 +22,7 @@ import AuditWorkspace from './components/AuditWorkspace';
 import PublicReportView from './components/PublicReportView';
 import SampleReportView from './components/SampleReportView';
 import StaticPagesView from './components/StaticPagesView';
+import LandingPageView from './components/LandingPageView';
 
 const STATIC_ROUTES = new Set(['/terms', '/privacy-policy', '/about', '/docs']);
 
@@ -126,6 +127,7 @@ export default function App() {
   const [healthTimestamp, setHealthTimestamp] = useState('');
 
   // Auth form state
+  const [unauthView, setUnauthView] = useState(initialResetToken ? 'auth' : 'landing'); // 'landing' | 'auth' | 'sample'
   const [authView, setAuthView] = useState(initialResetToken ? 'reset' : 'auth'); // 'auth' | 'reset' | 'sample'
   const [authMode, setAuthMode] = useState('login'); // 'login' | 'register'
   const [fullName, setFullName] = useState('');
@@ -192,6 +194,8 @@ export default function App() {
       setStoredToken('');
       setUser(null);
       setPassword('');
+      setUnauthView('auth');
+      setAuthView('auth');
       setAuthError(event?.detail?.message || 'Session expired. Please sign in again.');
     }
 
@@ -283,6 +287,8 @@ export default function App() {
     setAuthError('');
     setShowPassword(false);
     setCapsLockOn(false);
+    setUnauthView('landing');
+    setAuthView('auth');
   }
 
   function handlePasswordKeyEvent(e) {
@@ -300,12 +306,22 @@ export default function App() {
 
   function handleBackToSignIn() {
     clearResetQueryParam();
+    setUnauthView('auth');
     setAuthView('auth');
     setAuthMode('login');
     setForgotError('');
     setResetError('');
     setResetCapsLockOn(false);
     setShowResetPassword(false);
+  }
+
+  function handleBackToHome() {
+    clearResetQueryParam();
+    setUnauthView('landing');
+    setAuthView('auth');
+    setAuthError('');
+    setForgotError('');
+    setResetError('');
   }
 
   async function handleRequestPasswordReset(e) {
@@ -385,15 +401,47 @@ export default function App() {
   }
 
   if (!user) {
-    if (authView === 'sample') {
+    if (unauthView === 'sample' || authView === 'sample') {
       return (
         <SampleReportView
-          onBackToSignIn={() => setAuthView('auth')}
+          onBackToSignIn={() => {
+            setUnauthView('auth');
+            setAuthView('auth');
+            setAuthMode('login');
+          }}
           onCreateAccount={() => {
+            setUnauthView('auth');
             setAuthMode('register');
             setAuthView('auth');
             setAuthError('');
           }}
+        />
+      );
+    }
+
+    if (unauthView === 'landing') {
+      return (
+        <LandingPageView
+          serverStatus={serverStatus}
+          healthTimestamp={healthTimestamp}
+          onSignIn={() => {
+            setUnauthView('auth');
+            setAuthView('auth');
+            setAuthMode('login');
+            setAuthError('');
+          }}
+          onGetStarted={() => {
+            setUnauthView('auth');
+            setAuthView('auth');
+            setAuthMode('register');
+            setAuthError('');
+          }}
+          onViewSample={() => {
+            setUnauthView('sample');
+            setAuthView('sample');
+          }}
+          onNavigate={navigateTo}
+          footer={<GlobalFooter onNavigate={navigateTo} />}
         />
       );
     }
@@ -409,11 +457,26 @@ export default function App() {
       <div className="min-h-screen w-full bg-zinc-950 text-zinc-100 flex flex-col">
         <div className="flex-1 flex items-center justify-center px-4 py-12">
           <div className="max-w-md w-full space-y-6">
+          <div>
+            <button
+              type="button"
+              onClick={handleBackToHome}
+              className="inline-flex items-center gap-1.5 text-xs font-medium text-zinc-400 hover:text-zinc-200 transition cursor-pointer"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              Back to Home
+            </button>
+          </div>
           {/* Brand Header */}
           <div className="text-center space-y-2.5">
-            <div className="inline-flex items-center justify-center w-12 h-12 rounded-2xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 mx-auto">
+            <button
+              type="button"
+              onClick={handleBackToHome}
+              aria-label="Back to ShipCheck home"
+              className="inline-flex items-center justify-center w-12 h-12 rounded-2xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 mx-auto hover:bg-emerald-500/20 transition cursor-pointer"
+            >
               <Terminal className="w-6 h-6" />
-            </div>
+            </button>
             <h1 className="text-2xl font-bold tracking-tight text-zinc-100">ShipCheck</h1>
             <p className="text-xs text-zinc-400 max-w-sm mx-auto">
               Pre-launch security, dependency, and live deployment auditor with AI-ready fix
