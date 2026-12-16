@@ -37,11 +37,17 @@ import {
   X,
   FileArchive,
   ChevronDown,
+  FileCode2,
 } from 'lucide-react';
 import { apiRequest } from '../lib/api';
 import { buildMasterFixPlan } from '../lib/masterFixPlan';
 import { mapFindingStandards } from '../lib/standardsMapper';
 import { buildReportJsonExport, buildSarifReport } from '../lib/reportExporters';
+import {
+  CONFIG_FILE_KEYS,
+  generateFixFiles,
+  matchFindingToConfigKey,
+} from '../lib/configGenerators';
 import { deriveProjectName } from '../lib/projectNaming';
 import {
   MAX_APK_INPUT_BYTES,
@@ -529,6 +535,9 @@ export default function AuditWorkspace({ prefillProject = null, initialSubTab = 
   const [severityFilter, setSeverityFilter] = useState('all');
   const [copiedIdx, setCopiedIdx] = useState(null);
   const [copiedMasterPrompt, setCopiedMasterPrompt] = useState(false);
+  const [activeConfigKey, setActiveConfigKey] = useState('');
+  const [copiedConfigKey, setCopiedConfigKey] = useState('');
+  const configPreviewRef = useRef(null);
   const [showExportMenu, setShowExportMenu] = useState(false);
   const exportMenuRef = useRef(null);
   const [promptCopyError, setPromptCopyError] = useState('');
@@ -1596,6 +1605,34 @@ export default function AuditWorkspace({ prefillProject = null, initialSubTab = 
     findings: openVisibleFindings,
     severityFilter,
   });
+
+  const generatedFixFiles = generateFixFiles({
+    projectName: activeReportProjectName,
+    liveUrl: activeScan?.target_url || selectedProject?.live_url || liveUrl || '',
+    findings,
+  });
+
+  function handleOpenGeneratedConfig(configKey, shouldScroll = false) {
+    if (!configKey) return;
+    setActiveConfigKey((prev) => (!shouldScroll && prev === configKey ? '' : configKey));
+    if (shouldScroll) {
+      requestAnimationFrame(() => {
+        configPreviewRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      });
+    }
+  }
+
+  async function handleCopyGeneratedConfig(fileSpec) {
+    if (!fileSpec?.content) return;
+    setPromptCopyError('');
+    try {
+      await navigator.clipboard.writeText(fileSpec.content);
+      setCopiedConfigKey(fileSpec.key);
+      setTimeout(() => setCopiedConfigKey(''), 2000);
+    } catch (err) {
+      setPromptCopyError(err.message || 'Failed to copy generated file to clipboard.');
+    }
+  }
 
   async function handleCopyMasterFixPrompt() {
     if (!masterFixPlan.issueCount) return;
@@ -3499,6 +3536,98 @@ export default function AuditWorkspace({ prefillProject = null, initialSubTab = 
               )}
             </div>
 
+            {/* One-Click Config & Header Generators */}
+            <div className="bg-zinc-900 border border-zinc-800 rounded-xl p-3.5 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <FileCode2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                  <span className="text-xs font-semibold text-zinc-200">
+                    One-Click Config &amp; Header Generators
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {CONFIG_FILE_KEYS.map((key) => {
+                    const isSelected = activeConfigKey === key;
+                    return (
+                      <button
+                        key={key}
+                        type="button"
+                        onClick={() => handleOpenGeneratedConfig(key, false)}
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-mono border transition cursor-pointer ${
+                          isSelected
+                            ? 'bg-emerald-500 text-zinc-950 border-emerald-400 font-semibold'
+                            : 'bg-zinc-950 text-zinc-300 border-zinc-800 hover:border-emerald-500/40 hover:text-emerald-300'
+                        }`}
+                      >
+                        {key}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {activeConfigKey && generatedFixFiles[activeConfigKey] && (
+                <div
+                  ref={configPreviewRef}
+                  className="rounded-xl bg-zinc-950 border border-zinc-800 overflow-hidden"
+                >
+                  <div className="px-3.5 py-2.5 border-b border-zinc-800 flex flex-wrap items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="text-xs font-mono font-semibold text-emerald-300">
+                        {generatedFixFiles[activeConfigKey].filename}
+                      </p>
+                      <p className="text-[11px] text-zinc-400">
+                        {generatedFixFiles[activeConfigKey].targetHint}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleCopyGeneratedConfig(generatedFixFiles[activeConfigKey])
+                        }
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-zinc-800 hover:bg-zinc-700 text-[11px] font-medium text-zinc-200 transition cursor-pointer"
+                      >
+                        {copiedConfigKey === activeConfigKey ? (
+                          <>
+                            <Check className="w-3 h-3 text-emerald-400" />
+                            Copied!
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="w-3 h-3" />
+                            Copy File
+                          </>
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const spec = generatedFixFiles[activeConfigKey];
+                          triggerBlobDownload(spec.content, spec.mimeType, spec.filename);
+                        }}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-zinc-900 hover:bg-zinc-800 border border-emerald-500/30 text-[11px] font-semibold text-emerald-400 transition cursor-pointer"
+                      >
+                        <Download className="w-3 h-3" />
+                        Download {generatedFixFiles[activeConfigKey].filename}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setActiveConfigKey('')}
+                        aria-label="Close config preview"
+                        className="p-1 rounded text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800 transition cursor-pointer"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                  <pre className="p-3.5 text-[11px] font-mono text-zinc-200 overflow-x-auto max-h-72 overflow-y-auto leading-relaxed">
+                    {generatedFixFiles[activeConfigKey].content}
+                  </pre>
+                </div>
+              )}
+            </div>
+
             {/* Findings List with One-Click AI Fix Prompts */}
             {promptCopyError && (
               <div
@@ -3528,6 +3657,7 @@ export default function AuditWorkspace({ prefillProject = null, initialSubTab = 
                   const checklistKey = getFindingChecklistKey(item, item.checklistIndex ?? idx);
                   const isMarkedFixed = checkedKeySet.has(checklistKey);
                   if (hideCheckedFindings && isMarkedFixed) return null;
+                  const matchedConfigKey = matchFindingToConfigKey(item);
 
                   return (
                     <div
@@ -3602,34 +3732,59 @@ export default function AuditWorkspace({ prefillProject = null, initialSubTab = 
                         <strong>Fix:</strong> {item.remediation_hint}
                       </p>
 
-                      {item.ai_fix_prompt && (
+                      {item.ai_fix_prompt ? (
                         <div className="rounded-lg bg-zinc-950 border border-zinc-800 p-3 space-y-2">
-                          <div className="flex items-center justify-between">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
                             <span className="text-[11px] font-mono text-zinc-400">
                               AI Editor Fix Prompt
                             </span>
-                            <button
-                              type="button"
-                              onClick={() => handleCopyPrompt(item.ai_fix_prompt, idx)}
-                              className="flex items-center gap-1 px-2.5 py-1 rounded bg-zinc-800 hover:bg-zinc-700 text-[11px] font-medium text-zinc-200 cursor-pointer"
-                            >
-                              {copiedIdx === idx ? (
-                                <>
-                                  <Check className="w-3 h-3 text-emerald-400" />
-                                  Copied Prompt
-                                </>
-                              ) : (
-                                <>
-                                  <Copy className="w-3 h-3" />
-                                  Copy Fix Prompt
-                                </>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              {matchedConfigKey && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleOpenGeneratedConfig(matchedConfigKey, true)}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-zinc-900 hover:bg-zinc-800 border border-emerald-500/30 text-[11px] font-medium text-emerald-400 cursor-pointer"
+                                >
+                                  <FileCode2 className="w-3 h-3" />
+                                  Generate {matchedConfigKey}
+                                </button>
                               )}
-                            </button>
+                              <button
+                                type="button"
+                                onClick={() => handleCopyPrompt(item.ai_fix_prompt, idx)}
+                                className="flex items-center gap-1 px-2.5 py-1 rounded bg-zinc-800 hover:bg-zinc-700 text-[11px] font-medium text-zinc-200 cursor-pointer"
+                              >
+                                {copiedIdx === idx ? (
+                                  <>
+                                    <Check className="w-3 h-3 text-emerald-400" />
+                                    Copied Prompt
+                                  </>
+                                ) : (
+                                  <>
+                                    <Copy className="w-3 h-3" />
+                                    Copy Fix Prompt
+                                  </>
+                                )}
+                              </button>
+                            </div>
                           </div>
                           <p className="text-xs font-mono text-zinc-300 whitespace-pre-wrap">
                             {item.ai_fix_prompt}
                           </p>
                         </div>
+                      ) : (
+                        matchedConfigKey && (
+                          <div className="flex items-center justify-end">
+                            <button
+                              type="button"
+                              onClick={() => handleOpenGeneratedConfig(matchedConfigKey, true)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-zinc-950 hover:bg-zinc-800 border border-emerald-500/30 text-[11px] font-medium text-emerald-400 cursor-pointer"
+                            >
+                              <FileCode2 className="w-3 h-3" />
+                              Generate {matchedConfigKey}
+                            </button>
+                          </div>
+                        )
                       )}
                     </div>
                   );
