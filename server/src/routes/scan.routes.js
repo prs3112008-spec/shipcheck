@@ -22,6 +22,7 @@ import { runAuthenticatedProbe } from '../modules/liveProbe/authProbe.js';
 import { calculateReadinessScore, attachAiFixPrompts } from '../modules/reportGen/scoringAndFixes.js';
 import { computeScanDiff } from '../modules/reportGen/diffEngine.js';
 import { sendReleaseGateWebhook } from '../modules/notifications/webhookNotifier.js';
+import { getUserGithubAccessToken } from '../modules/github/githubOAuth.js';
 
 const router = Router();
 
@@ -278,9 +279,12 @@ router.post('/run', scanLimiter, handleProjectZipUpload, async (req, res, next) 
       try {
         let fetched;
         try {
+          const githubToken = !hasZip
+            ? await getUserGithubAccessToken(pool, req.user.id)
+            : null;
           fetched = hasZip
             ? await extractZipSafely(req.file.buffer, workspaceDir)
-            : await clonePublicRepo(repoUrl, workspaceDir);
+            : await clonePublicRepo(repoUrl, workspaceDir, { githubToken });
         } catch (fetchErr) {
           if (fetchErr?.statusCode === 400 || hasZip) {
             return res.status(400).json({ error: fetchErr.message });

@@ -17,49 +17,62 @@ function createZipValidationError(message) {
 }
 
 /**
- * Shallow-clones a public GitHub repository into targetDir with symlinks and submodules disabled.
+ * Shallow-clones a GitHub repository (public or authenticated private) into targetDir
+ * with symlinks and submodules disabled. Never includes credentials in thrown errors.
  */
-export async function clonePublicRepo(repoUrl, targetDir) {
+export async function clonePublicRepo(repoUrl, targetDir, options = {}) {
   const trimmed = String(repoUrl || '').trim();
   const match = trimmed.match(GITHUB_URL_REGEX);
 
   if (!match) {
-    throw new Error('Invalid GitHub repository URL. Expected https://github.com/owner/repo');
+    throw createZipValidationError(
+      'Invalid GitHub repository URL. Expected https://github.com/owner/repo'
+    );
   }
 
   const canonicalUrl = `https://github.com/${match[1]}/${match[2]}.git`;
+  const githubToken =
+    typeof options?.githubToken === 'string' ? options.githubToken.trim() : '';
+
+  const gitArgs = [
+    'clone',
+    '--depth',
+    '1',
+    '--single-branch',
+    '--no-tags',
+    '-c',
+    'core.symlinks=false',
+    '-c',
+    'submodule.recurse=false',
+  ];
+
+  if (githubToken) {
+    const basicCredentials = Buffer.from(`x-access-token:${githubToken}`, 'utf8').toString(
+      'base64'
+    );
+    gitArgs.push('-c', `http.https://github.com/.extraheader=AUTHORIZATION: basic ${basicCredentials}`);
+  }
+
+  gitArgs.push('--', canonicalUrl, targetDir);
 
   try {
-    await execFileAsync(
-      'git',
-      [
-        'clone',
-        '--depth',
-        '1',
-        '--single-branch',
-        '--no-tags',
-        '-c',
-        'core.symlinks=false',
-        '-c',
-        'submodule.recurse=false',
-        '--',
-        canonicalUrl,
-        targetDir,
-      ],
-      {
-        timeout: 25000,
-        maxBuffer: 1024 * 1024,
-        env: {
-          ...process.env,
-          GIT_TERMINAL_PROMPT: '0',
-        },
-      }
-    );
+    await execFileAsync('git', gitArgs, {
+      timeout: 25000,
+      maxBuffer: 1024 * 1024,
+      env: {
+        ...process.env,
+        GIT_TERMINAL_PROMPT: '0',
+      },
+    });
   } catch (err) {
     if (err.killed) {
-      throw new Error('GitHub clone timed out (repository may be too large)');
+      throw createZipValidationError('GitHub clone timed out (repository may be too large)');
     }
-    throw new Error('Failed to clone GitHub repository. Ensure it exists and is public.');
+    throw createZipValidationError(
+      githubToken
+        ? 'Failed to clone GitHub repository. Verify it exists and your connected GitHub account has access.'
+        : 'Failed to clone GitHub repository. Ensure it exists and is public, or connect GitHub for private repos.'
+    );
   }
 
   return { projectRoot: targetDir };

@@ -396,7 +396,7 @@ export default function BlueprintWorkspace({ onLaunchAudit }) {
               required
               minLength={2}
               maxLength={120}
-              placeholder="e.g., KiranaTrack"
+              placeholder="e.g., Acme Platform"
               value={appName}
               onChange={(e) => setAppName(e.target.value)}
               className="w-full rounded-lg bg-zinc-950 border border-zinc-800 px-3 py-2 text-sm text-zinc-100 placeholder-zinc-600 focus:outline-none focus:border-emerald-500"

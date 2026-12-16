@@ -522,6 +522,35 @@ export default function AuditWorkspace({
   const [isDraggingZip, setIsDraggingZip] = useState(false);
   const [zipDropError, setZipDropError] = useState('');
   const zipInputRef = useRef(null);
+  const [githubStatus, setGithubStatus] = useState({
+    configured: false,
+    connected: false,
+    username: null,
+    avatarUrl: null,
+  });
+  const [githubStatusLoading, setGithubStatusLoading] = useState(true);
+  const [githubConnecting, setGithubConnecting] = useState(false);
+  const [githubDisconnecting, setGithubDisconnecting] = useState(false);
+  const [githubRepos, setGithubRepos] = useState([]);
+  const [githubReposLoading, setGithubReposLoading] = useState(false);
+  const [selectedGithubRepoUrl, setSelectedGithubRepoUrl] = useState('');
+  const [githubNotice, setGithubNotice] = useState(() => {
+    if (typeof window === 'undefined') return null;
+    const param = new URLSearchParams(window.location.search).get('github');
+    if (param === 'connected') {
+      return {
+        type: 'success',
+        text: 'GitHub connected — private repository audits are now enabled.',
+      };
+    }
+    if (param === 'error') {
+      return {
+        type: 'error',
+        text: 'GitHub OAuth authorization failed or was cancelled.',
+      };
+    }
+    return null;
+  });
   const [protectedPathsInput, setProtectedPathsInput] = useState('');
   const [probeBearerToken, setProbeBearerToken] = useState('');
   const [showBearerToken, setShowBearerToken] = useState(false);
@@ -703,6 +732,58 @@ export default function AuditWorkspace({
     }
 
     loadApiKeys();
+
+    if (typeof window !== 'undefined') {
+      const currentUrl = new URL(window.location.href);
+      if (currentUrl.searchParams.has('github')) {
+        currentUrl.searchParams.delete('github');
+        window.history.replaceState(
+          {},
+          '',
+          `${currentUrl.pathname}${currentUrl.search}${currentUrl.hash}`
+        );
+      }
+    }
+
+    async function loadGithubStatusAndRepos() {
+      try {
+        const statusData = await apiRequest('/api/github/status');
+        if (!active) return;
+
+        const nextStatus = {
+          configured: Boolean(statusData?.configured),
+          connected: Boolean(statusData?.connected),
+          username: statusData?.username || null,
+          avatarUrl: statusData?.avatarUrl || null,
+        };
+        setGithubStatus(nextStatus);
+
+        if (nextStatus.connected) {
+          setGithubReposLoading(true);
+          try {
+            const reposData = await apiRequest('/api/github/repos');
+            if (active) {
+              setGithubRepos(Array.isArray(reposData?.repos) ? reposData.repos : []);
+            }
+          } catch (repoErr) {
+            if (active) {
+              setGithubNotice({
+                type: 'error',
+                text: repoErr.message || 'Could not load your GitHub repositories.',
+              });
+            }
+          } finally {
+            if (active) setGithubReposLoading(false);
+          }
+        }
+      } catch {
+        // Ignore GitHub status probe errors on mount cleanly
+      } finally {
+        if (active) setGithubStatusLoading(false);
+      }
+    }
+
+    loadGithubStatusAndRepos();
 
     Promise.all([apiRequest('/api/projects'), apiRequest('/api/scans')])
       .then(async ([projData, scanData]) => {
@@ -1145,6 +1226,62 @@ export default function AuditWorkspace({
     } finally {
       setVerifyingDomain(false);
     }
+  }
+
+  async function handleConnectGithub() {
+    if (githubConnecting) return;
+    setGithubConnecting(true);
+    setGithubNotice(null);
+
+    try {
+      const data = await apiRequest('/api/github/connect');
+      if (!data?.url) {
+        throw new Error('Server did not return a GitHub authorization URL.');
+      }
+      window.location.assign(data.url);
+    } catch (err) {
+      setGithubNotice({
+        type: 'error',
+        text: err.message || 'Could not start GitHub OAuth connection.',
+      });
+      setGithubConnecting(false);
+    }
+  }
+
+  async function handleDisconnectGithub() {
+    if (githubDisconnecting) return;
+    setGithubDisconnecting(true);
+    setGithubNotice(null);
+
+    try {
+      await apiRequest('/api/github/disconnect', { method: 'DELETE' });
+      setGithubStatus((prev) => ({
+        ...prev,
+        connected: false,
+        username: null,
+        avatarUrl: null,
+      }));
+      setGithubRepos([]);
+      setSelectedGithubRepoUrl('');
+      setGithubNotice({
+        type: 'success',
+        text: 'GitHub disconnected. Public GitHub scans remain available.',
+      });
+    } catch (err) {
+      setGithubNotice({
+        type: 'error',
+        text: err.message || 'Failed to disconnect GitHub.',
+      });
+    } finally {
+      setGithubDisconnecting(false);
+    }
+  }
+
+  function handleSelectGithubRepo(htmlUrl) {
+    setSelectedGithubRepoUrl(htmlUrl);
+    if (!htmlUrl) return;
+    setRepoUrl(htmlUrl);
+    syncDerivedProjectLabel({ nextRepoUrl: htmlUrl });
   }
 
   async function handleCopyVerifyTag() {
@@ -1785,7 +1922,7 @@ export default function AuditWorkspace({
                 type="text"
                 required
                 minLength={2}
-                placeholder="Project Name (e.g., Secure Voting System)"
+                placeholder="Project Name (e.g., Acme Web App)"
                 value={newProjName}
                 onChange={(e) => {
                   const val = e.target.value;
@@ -1796,7 +1933,7 @@ export default function AuditWorkspace({
               />
               <input
                 type="url"
-                placeholder="GitHub Repo URL (https://github.com/user/repo)"
+                placeholder="GitHub Repo URL (https://github.com/acme/web-app)"
                 value={newProjRepo}
                 onChange={(e) => {
                   const val = e.target.value;
@@ -1807,7 +1944,7 @@ export default function AuditWorkspace({
               />
               <input
                 type="url"
-                placeholder="Live Deployment URL (https://your-app.vercel.app)"
+                placeholder="Live Deployment URL (https://app.example.com)"
                 value={newProjUrl}
                 onChange={(e) => {
                   const val = e.target.value;
@@ -1820,7 +1957,7 @@ export default function AuditWorkspace({
                 <input
                   type="text"
                   maxLength={80}
-                  placeholder="Workspace Group (optional, e.g., secure-voting-system)"
+                  placeholder="Workspace Group (optional, e.g., acme-platform)"
                   value={newProjGroup}
                   onChange={(e) => setNewProjGroup(e.target.value)}
                   className="w-full rounded-lg bg-zinc-950 border border-zinc-800 px-3 py-2 text-xs text-zinc-100"
@@ -2130,7 +2267,7 @@ export default function AuditWorkspace({
             <label className="block text-xs font-medium text-zinc-300 mb-1">Project Label</label>
             <input
               type="text"
-              placeholder="e.g., CloudPulse API"
+              placeholder="e.g., Acme Web App"
               value={projectName}
               onChange={(e) => {
                 const val = e.target.value;
@@ -2141,14 +2278,104 @@ export default function AuditWorkspace({
             />
           </div>
 
+          {/* GitHub Repository Access Bar (OAuth Private Repos) */}
+          <div className="rounded-lg bg-zinc-950 border border-zinc-800 p-3 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <GitBranch className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                <span className="text-xs font-medium text-zinc-200">
+                  GitHub Repository Access
+                </span>
+              </div>
+
+              {githubStatus.connected ? (
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-[11px] font-mono text-zinc-200">
+                    @{githubStatus.username}
+                  </span>
+                  <span className="text-[10px] font-medium px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                    Private Repos Enabled
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleDisconnectGithub}
+                    disabled={githubDisconnecting}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-zinc-800 hover:bg-zinc-700 disabled:opacity-60 text-[11px] text-zinc-300 transition cursor-pointer"
+                  >
+                    {githubDisconnecting && <Loader2 className="w-3 h-3 animate-spin" />}
+                    Disconnect
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={handleConnectGithub}
+                  disabled={githubStatusLoading || githubConnecting}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 disabled:opacity-60 text-[11px] font-medium text-zinc-100 transition cursor-pointer"
+                >
+                  {(githubStatusLoading || githubConnecting) && (
+                    <Loader2 className="w-3 h-3 animate-spin text-emerald-400" />
+                  )}
+                  {githubConnecting ? 'Redirecting...' : 'Connect GitHub (Private Repos)'}
+                </button>
+              )}
+            </div>
+
+            {githubNotice && (
+              <div
+                role={githubNotice.type === 'error' ? 'alert' : 'status'}
+                className={`rounded-lg border px-2.5 py-1.5 text-[11px] flex items-center justify-between gap-2 ${
+                  githubNotice.type === 'error'
+                    ? 'bg-red-950/60 border-red-800 text-red-200'
+                    : 'bg-emerald-950/50 border-emerald-800 text-emerald-300'
+                }`}
+              >
+                <span>{githubNotice.text}</span>
+                <button
+                  type="button"
+                  onClick={() => setGithubNotice(null)}
+                  aria-label="Dismiss GitHub status notice"
+                  className="text-current opacity-70 hover:opacity-100 cursor-pointer shrink-0"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              </div>
+            )}
+
+            {githubStatus.connected && (
+              <div>
+                <select
+                  aria-label="Pick a GitHub repository"
+                  value={selectedGithubRepoUrl}
+                  onChange={(e) => handleSelectGithubRepo(e.target.value)}
+                  disabled={githubReposLoading}
+                  className="w-full rounded-lg bg-zinc-900 border border-zinc-800 px-2.5 py-1.5 text-xs text-zinc-200 focus:outline-none focus:border-emerald-500"
+                >
+                  <option value="">
+                    {githubReposLoading
+                      ? 'Loading your GitHub repositories...'
+                      : githubRepos.length > 0
+                        ? `-- Select a connected repo (${githubRepos.length}) --`
+                        : '-- No repositories returned --'}
+                  </option>
+                  {githubRepos.map((repo) => (
+                    <option key={repo.id} value={repo.htmlUrl}>
+                      [{repo.private ? 'Private' : 'Public'}] {repo.fullName}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+          </div>
+
           <div>
             <label className="block text-xs font-medium text-zinc-300 mb-1 flex items-center gap-1.5">
               <GitBranch className="w-3.5 h-3.5 text-zinc-400" />
-              Public GitHub Repository URL
+              GitHub Repository URL
             </label>
             <input
               type="url"
-              placeholder="https://github.com/username/repository"
+              placeholder="https://github.com/acme/web-app"
               value={repoUrl}
               onChange={(e) => {
                 const val = e.target.value;
@@ -2168,7 +2395,7 @@ export default function AuditWorkspace({
               type="url"
               name="live_deployment_url"
               autoComplete="off"
-              placeholder="https://your-app.vercel.app"
+              placeholder="https://app.example.com"
               value={liveUrl}
               onChange={(e) => {
                 const val = e.target.value;
