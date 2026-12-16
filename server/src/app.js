@@ -39,6 +39,7 @@ app.get('/api/health', (_req, res) => {
   res.status(200).json({
     ok: true,
     status: 'online',
+    uptime: Math.round(process.uptime()),
     timestamp: new Date().toISOString(),
   });
 });

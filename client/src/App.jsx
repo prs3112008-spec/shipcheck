@@ -1,4 +1,4 @@
-import { Component, useEffect, useState } from 'react';
+import { Component, useCallback, useEffect, useRef, useState } from 'react';
 import {
   ShieldCheck,
   Sparkles,
@@ -16,8 +16,9 @@ import {
   KeyRound,
   ArrowLeft,
   Settings,
+  X,
 } from 'lucide-react';
-import { apiRequest, getStoredToken, setStoredToken } from './lib/api';
+import { API_BASE, apiRequest, getStoredToken, setStoredToken } from './lib/api';
 import BlueprintWorkspace from './components/BlueprintWorkspace';
 import AuditWorkspace from './components/AuditWorkspace';
 import PublicReportView from './components/PublicReportView';
@@ -127,8 +128,15 @@ export default function App() {
   const [activeTab, setActiveTab] = useState('audit'); // 'audit' | 'blueprint'
   const [auditPrefill, setAuditPrefill] = useState(null);
   const [auditInitialSubTab, setAuditInitialSubTab] = useState('audit');
-  const [serverStatus, setServerStatus] = useState('waking');
+  const [serverStatus, setServerStatus] = useState('checking');
   const [healthTimestamp, setHealthTimestamp] = useState('');
+  const [coldStartBannerDismissed, setColdStartBannerDismissed] = useState(false);
+  const healthProbeRef = useRef({
+    abortController: null,
+    slowTimer: null,
+    timeoutTimer: null,
+    active: true,
+  });
 
   // Auth form state
   const [unauthView, setUnauthView] = useState(
@@ -170,28 +178,102 @@ export default function App() {
     };
   }, []);
 
-  useEffect(() => {
-    if (publicSlug || staticRoute) return;
-    let active = true;
+  const runHealthProbe = useCallback(() => {
+    const state = healthProbeRef.current;
+    if (state.slowTimer) clearTimeout(state.slowTimer);
+    if (state.timeoutTimer) clearTimeout(state.timeoutTimer);
+    if (state.abortController) state.abortController.abort();
 
-    apiRequest('/api/health')
-      .then((data) => {
-        if (active) {
+    const controller = new AbortController();
+    state.abortController = controller;
+    let settled = false;
+
+    state.slowTimer = setTimeout(() => {
+      if (state.active && !settled) {
+        setServerStatus('waking');
+      }
+    }, 2500);
+
+    state.timeoutTimer = setTimeout(() => {
+      controller.abort();
+    }, 35000);
+
+    fetch(`${API_BASE}/api/health`, {
+      method: 'GET',
+      signal: controller.signal,
+    })
+      .then(async (response) => {
+        if (!response.ok) {
+          throw new Error(`Health check failed (${response.status})`);
+        }
+        const data = await response.json().catch(() => ({}));
+        settled = true;
+        if (state.slowTimer) clearTimeout(state.slowTimer);
+        if (state.timeoutTimer) clearTimeout(state.timeoutTimer);
+        if (state.active) {
           setServerStatus('online');
           setHealthTimestamp(data?.timestamp || new Date().toISOString());
         }
       })
       .catch(() => {
-        if (active) {
+        if (controller.signal.aborted && state.abortController !== controller) {
+          return;
+        }
+        settled = true;
+        if (state.slowTimer) clearTimeout(state.slowTimer);
+        if (state.timeoutTimer) clearTimeout(state.timeoutTimer);
+        if (state.active) {
           setServerStatus('offline');
           setHealthTimestamp('');
         }
       });
+  }, []);
+
+  useEffect(() => {
+    if (publicSlug || staticRoute) return undefined;
+    const state = healthProbeRef.current;
+    state.active = true;
+    runHealthProbe();
 
     return () => {
-      active = false;
+      state.active = false;
+      if (state.slowTimer) clearTimeout(state.slowTimer);
+      if (state.timeoutTimer) clearTimeout(state.timeoutTimer);
+      if (state.abortController) state.abortController.abort();
     };
-  }, [publicSlug, staticRoute]);
+  }, [publicSlug, staticRoute, runHealthProbe]);
+
+  function handleRetryHealth() {
+    setColdStartBannerDismissed(false);
+    setServerStatus('checking');
+    runHealthProbe();
+  }
+
+  const coldStartBanner =
+    serverStatus === 'waking' && !coldStartBannerDismissed ? (
+      <div
+        role="status"
+        aria-live="polite"
+        className="w-full bg-amber-950/70 border-b border-amber-500/30 px-4 py-2 text-xs text-amber-200"
+      >
+        <div className="max-w-7xl mx-auto flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2 min-w-0">
+            <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-400 shrink-0" />
+            <span className="truncate">
+              Waking up ShipCheck audit engine (~20–30s on free tier)...
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setColdStartBannerDismissed(true)}
+            aria-label="Dismiss cold-start notice"
+            className="p-1 rounded text-amber-300/80 hover:text-amber-100 hover:bg-amber-900/50 transition cursor-pointer shrink-0"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      </div>
+    ) : null;
 
   useEffect(() => {
     if (publicSlug) return undefined;
@@ -439,6 +521,8 @@ export default function App() {
         <LandingPageView
           serverStatus={serverStatus}
           healthTimestamp={healthTimestamp}
+          onRetryHealth={handleRetryHealth}
+          topBanner={coldStartBanner}
           onSignIn={() => {
             setUnauthView('auth');
             setAuthView('auth');
@@ -470,6 +554,7 @@ export default function App() {
 
     return (
       <div className="min-h-screen w-full bg-zinc-950 text-zinc-100 flex flex-col">
+        {coldStartBanner}
         <div className="flex-1 flex items-center justify-center px-4 py-12">
           <div className="max-w-md w-full space-y-6">
           <div>
@@ -497,7 +582,7 @@ export default function App() {
               Pre-launch security, dependency, and live deployment auditor with AI-ready fix
               prompts and 6-doc project blueprints.
             </p>
-            <div className="pt-0.5">
+            <div className="pt-0.5 flex items-center justify-center gap-2">
               <span
                 aria-live="polite"
                 className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-medium ${
@@ -505,16 +590,31 @@ export default function App() {
                     ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30'
                     : serverStatus === 'offline'
                       ? 'bg-red-500/10 text-red-300 border-red-500/30'
-                      : 'bg-zinc-900 text-zinc-400 border-zinc-800'
+                      : serverStatus === 'waking'
+                        ? 'bg-amber-500/10 text-amber-300 border-amber-500/30'
+                        : 'bg-zinc-900 text-zinc-400 border-zinc-800'
                 }`}
               >
-                {serverStatus === 'waking' && <Loader2 className="w-3 h-3 animate-spin text-amber-400" />}
+                {(serverStatus === 'waking' || serverStatus === 'checking') && (
+                  <Loader2 className="w-3 h-3 animate-spin text-amber-400" />
+                )}
                 {serverStatus === 'online'
                   ? 'Audit server online'
                   : serverStatus === 'offline'
                     ? 'Audit server offline'
-                    : 'Waking up audit server (~20s)...'}
+                    : serverStatus === 'waking'
+                      ? 'Waking up audit engine (~20–30s)...'
+                      : 'Checking audit server...'}
               </span>
+              {serverStatus === 'offline' && (
+                <button
+                  type="button"
+                  onClick={handleRetryHealth}
+                  className="text-[11px] font-medium px-2.5 py-0.5 rounded-full bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-zinc-200 transition cursor-pointer"
+                >
+                  Retry
+                </button>
+              )}
             </div>
           </div>
 
@@ -953,6 +1053,7 @@ export default function App() {
 
   return (
     <div className="min-h-screen bg-zinc-950 text-zinc-100 flex flex-col">
+      {coldStartBanner}
       {/* Top Navbar */}
       <header className="border-b border-zinc-800 bg-zinc-900/90 backdrop-blur sticky top-0 z-20">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 min-h-14 py-2 flex flex-wrap items-center justify-between gap-3">
@@ -967,33 +1068,50 @@ export default function App() {
               <span className="text-[11px] font-mono px-1.5 py-0.5 rounded bg-zinc-800 text-zinc-400 border border-zinc-700">
                 v5.1.0
               </span>
-              <span
-                aria-live="polite"
-                title={
-                  serverStatus === 'online'
-                    ? `API Online (${
-                        healthTimestamp
-                          ? `checked ${new Date(healthTimestamp).toLocaleTimeString()}`
-                          : '/api/health OK'
-                      })`
+              <div className="inline-flex items-center gap-1.5">
+                <span
+                  aria-live="polite"
+                  title={
+                    serverStatus === 'online'
+                      ? `API Online (${
+                          healthTimestamp
+                            ? `checked ${new Date(healthTimestamp).toLocaleTimeString()}`
+                            : '/api/health OK'
+                        })`
+                      : serverStatus === 'offline'
+                        ? 'API Offline — /api/health unreachable'
+                        : serverStatus === 'waking'
+                          ? 'Waking up ShipCheck audit engine (~20–30s on free tier)...'
+                          : 'Checking API health (/api/health)...'
+                  }
+                  className={`whitespace-nowrap text-[10px] font-medium px-1.5 py-0.5 rounded border ${
+                    serverStatus === 'online'
+                      ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30'
+                      : serverStatus === 'offline'
+                        ? 'bg-red-500/10 text-red-300 border-red-500/30'
+                        : serverStatus === 'waking'
+                          ? 'bg-amber-500/10 text-amber-300 border-amber-500/30'
+                          : 'bg-zinc-900 text-zinc-400 border-zinc-800'
+                  }`}
+                >
+                  {serverStatus === 'online'
+                    ? 'Online'
                     : serverStatus === 'offline'
-                      ? 'API Offline — /api/health unreachable'
-                      : 'Checking API health (/api/health)...'
-                }
-                className={`whitespace-nowrap text-[10px] font-medium px-1.5 py-0.5 rounded border ${
-                  serverStatus === 'online'
-                    ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30'
-                    : serverStatus === 'offline'
-                      ? 'bg-red-500/10 text-red-300 border-red-500/30'
-                      : 'bg-amber-500/10 text-amber-300 border-amber-500/30'
-                }`}
-              >
-                {serverStatus === 'online'
-                  ? 'Online'
-                  : serverStatus === 'offline'
-                    ? 'Offline'
-                    : 'Waking server...'}
-              </span>
+                      ? 'Offline'
+                      : serverStatus === 'waking'
+                        ? 'Waking...'
+                        : 'Checking...'}
+                </span>
+                {serverStatus === 'offline' && (
+                  <button
+                    type="button"
+                    onClick={handleRetryHealth}
+                    className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 text-zinc-200 transition cursor-pointer"
+                  >
+                    Retry
+                  </button>
+                )}
+              </div>
             </div>
 
             {/* Mode Switcher */}

@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import pool from '../config/db.js';
 import { authenticate } from '../middleware/auth.js';
+import { loadTestLimiter } from '../middleware/rateLimiter.js';
 import { ssrfGuard, validatePublicUrl } from '../middleware/ssrfGuard.js';
 import {
   acquireLoadLock,
@@ -161,7 +162,10 @@ router.post('/webhook/verify', async (req, res, next) => {
     });
   } catch (err) {
     if (err.statusCode) {
-      return res.status(err.statusCode).json({ error: err.message });
+      return res.status(err.statusCode).json({
+        error: err.message,
+        ...(err.code ? { code: err.code } : {}),
+      });
     }
     return next(err);
   }
@@ -196,7 +200,7 @@ router.get('/:id', async (req, res, next) => {
 });
 
 // POST /api/projects/:id/load-test
-router.post('/:id/load-test', async (req, res, next) => {
+router.post('/:id/load-test', loadTestLimiter, async (req, res, next) => {
   const idCheck = uuidParamSchema.safeParse(req.params.id);
   if (!idCheck.success) {
     return res.status(400).json({ error: 'Invalid project ID' });
@@ -281,7 +285,10 @@ router.post('/:id/load-test', async (req, res, next) => {
     return res.status(200).json({ ok: true, loadTest, findings });
   } catch (err) {
     if (err.statusCode) {
-      return res.status(err.statusCode).json({ error: err.message });
+      return res.status(err.statusCode).json({
+        error: err.message,
+        ...(err.code ? { code: err.code } : {}),
+      });
     }
     return next(err);
   } finally {

@@ -502,6 +502,8 @@ export default function AuditWorkspace({ prefillProject = null, initialSubTab = 
   const [showBearerToken, setShowBearerToken] = useState(false);
 
   // Domain verification state
+  const verifySectionRef = useRef(null);
+  const [highlightVerifyBox, setHighlightVerifyBox] = useState(false);
   const [verifyInfo, setVerifyInfo] = useState(null);
   const [verifyError, setVerifyError] = useState('');
   const [verifyingDomain, setVerifyingDomain] = useState(false);
@@ -1520,10 +1522,16 @@ export default function AuditWorkspace({ prefillProject = null, initialSubTab = 
   const loadTestDisabledReason = !selectedProject
     ? 'Select a saved project to run a load test.'
     : !selectedProject.is_verified
-      ? 'Verify domain ownership before running a load test.'
+      ? 'Verify domain ownership in Saved Projects before running live load tests'
       : !selectedProject.live_url
         ? 'Add a live deployment URL to this project before testing.'
         : '';
+
+  function handleScrollToVerifyTag() {
+    verifySectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    setHighlightVerifyBox(true);
+    setTimeout(() => setHighlightVerifyBox(false), 2200);
+  }
   const report = activeScan?.report_json || {};
   const diff = report.diff || null;
   const hasPreviousDiff = Boolean(
@@ -1807,7 +1815,14 @@ export default function AuditWorkspace({ prefillProject = null, initialSubTab = 
 
           {/* Domain Ownership Verification Box */}
           {selectedProject?.live_url && (
-            <div className="rounded-lg bg-zinc-950 border border-zinc-800 p-3 space-y-2">
+            <div
+              ref={verifySectionRef}
+              className={`rounded-lg bg-zinc-950 border p-3 space-y-2 transition ${
+                highlightVerifyBox
+                  ? 'border-emerald-400 ring-1 ring-emerald-400/60'
+                  : 'border-zinc-800'
+              }`}
+            >
               <div className="flex items-center justify-between gap-2">
                 <span className="text-xs font-medium text-zinc-300 flex items-center gap-1.5">
                   {selectedProject.is_verified ? (
@@ -2227,13 +2242,24 @@ export default function AuditWorkspace({ prefillProject = null, initialSubTab = 
           </div>
 
           {loadTestDisabledReason && (
-            <p
+            <div
               role="status"
-              className="rounded-lg bg-amber-950/40 border border-amber-800/70 px-3 py-2 text-xs text-amber-200"
+              className="rounded-lg bg-amber-950/40 border border-amber-800/70 px-3 py-2 text-xs text-amber-200 flex flex-wrap items-center justify-between gap-2"
             >
-              <AlertTriangle className="inline w-3.5 h-3.5 mr-1.5 align-[-2px]" />
-              {loadTestDisabledReason}
-            </p>
+              <p>
+                <AlertTriangle className="inline w-3.5 h-3.5 mr-1.5 align-[-2px]" />
+                {loadTestDisabledReason}
+              </p>
+              {selectedProject?.id && !selectedProject.is_verified && selectedProject.live_url && (
+                <button
+                  type="button"
+                  onClick={handleScrollToVerifyTag}
+                  className="px-2.5 py-1 rounded-md bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/40 text-[11px] font-semibold text-amber-200 transition cursor-pointer shrink-0"
+                >
+                  Verify Domain
+                </button>
+              )}
+            </div>
           )}
 
           {loadTestError && (

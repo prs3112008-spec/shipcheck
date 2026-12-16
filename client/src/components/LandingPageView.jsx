@@ -63,8 +63,10 @@ const WORKFLOW_STEPS = [
 ];
 
 export default function LandingPageView({
-  serverStatus = 'waking',
+  serverStatus = 'checking',
   healthTimestamp = '',
+  onRetryHealth,
+  topBanner = null,
   onSignIn,
   onGetStarted,
   onViewSample,
@@ -86,6 +88,7 @@ export default function LandingPageView({
 
   return (
     <div className="min-h-screen bg-zinc-950 text-zinc-100 flex flex-col">
+      {topBanner}
       {/* Top Header */}
       <header className="border-b border-zinc-800/80 bg-zinc-900/85 backdrop-blur sticky top-0 z-20">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 min-h-14 py-2 flex flex-wrap items-center justify-between gap-3">
@@ -102,42 +105,59 @@ export default function LandingPageView({
               </span>
             </div>
 
-            <span
-              aria-live="polite"
-              title={
-                serverStatus === 'online'
-                  ? `API Online (${
-                      healthTimestamp
-                        ? `checked ${new Date(healthTimestamp).toLocaleTimeString()}`
-                        : '/api/health OK'
-                    })`
+            <div className="hidden sm:inline-flex items-center gap-1.5">
+              <span
+                aria-live="polite"
+                title={
+                  serverStatus === 'online'
+                    ? `API Online (${
+                        healthTimestamp
+                          ? `checked ${new Date(healthTimestamp).toLocaleTimeString()}`
+                          : '/api/health OK'
+                      })`
+                    : serverStatus === 'offline'
+                      ? 'API Offline — /api/health unreachable'
+                      : serverStatus === 'waking'
+                        ? 'Waking up audit server (~20–30s on free tier)...'
+                        : 'Checking audit server health...'
+                }
+                className={`inline-flex items-center gap-1.5 text-[11px] px-2 py-0.5 rounded-full border font-medium ${
+                  serverStatus === 'online'
+                    ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30'
+                    : serverStatus === 'offline'
+                      ? 'bg-red-500/10 text-red-300 border-red-500/30'
+                      : serverStatus === 'waking'
+                        ? 'bg-amber-500/10 text-amber-300 border-amber-500/30'
+                        : 'bg-zinc-900 text-zinc-400 border-zinc-800'
+                }`}
+              >
+                {(serverStatus === 'waking' || serverStatus === 'checking') ? (
+                  <Loader2 className="w-2.5 h-2.5 animate-spin text-amber-400" />
+                ) : (
+                  <span
+                    className={`w-1.5 h-1.5 rounded-full ${
+                      serverStatus === 'online' ? 'bg-emerald-400 animate-pulse' : 'bg-red-400'
+                    }`}
+                  />
+                )}
+                {serverStatus === 'online'
+                  ? 'Online'
                   : serverStatus === 'offline'
-                    ? 'API Offline — /api/health unreachable'
-                    : 'Waking audit server...'
-              }
-              className={`hidden sm:inline-flex items-center gap-1.5 text-[11px] px-2 py-0.5 rounded-full border font-medium ${
-                serverStatus === 'online'
-                  ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30'
-                  : serverStatus === 'offline'
-                    ? 'bg-red-500/10 text-red-300 border-red-500/30'
-                    : 'bg-zinc-900 text-zinc-400 border-zinc-800'
-              }`}
-            >
-              {serverStatus === 'waking' ? (
-                <Loader2 className="w-2.5 h-2.5 animate-spin text-amber-400" />
-              ) : (
-                <span
-                  className={`w-1.5 h-1.5 rounded-full ${
-                    serverStatus === 'online' ? 'bg-emerald-400 animate-pulse' : 'bg-red-400'
-                  }`}
-                />
+                    ? 'Offline'
+                    : serverStatus === 'waking'
+                      ? 'Waking...'
+                      : 'Checking...'}
+              </span>
+              {serverStatus === 'offline' && typeof onRetryHealth === 'function' && (
+                <button
+                  type="button"
+                  onClick={onRetryHealth}
+                  className="text-[11px] font-medium px-2 py-0.5 rounded-full bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-zinc-200 transition cursor-pointer"
+                >
+                  Retry
+                </button>
               )}
-              {serverStatus === 'online'
-                ? 'Online'
-                : serverStatus === 'offline'
-                  ? 'Offline'
-                  : 'Waking...'}
-            </span>
+            </div>
 
             <nav aria-label="Landing navigation" className="hidden md:flex items-center gap-1 ml-2">
               <a

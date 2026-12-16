@@ -2,9 +2,12 @@ import { validatePublicUrl } from '../../middleware/ssrfGuard.js';
 
 let loadLockHeld = false;
 
-function createError(message, statusCode = 400) {
+function createError(message, statusCode = 400, code = undefined) {
   const error = new Error(message);
   error.statusCode = statusCode;
+  if (code) {
+    error.code = code;
+  }
   return error;
 }
 
@@ -18,7 +21,11 @@ function clampNumber(value, fallback, min, max) {
 
 export async function validateLoadTarget({ project, targetUrl, connections, duration } = {}) {
   if (!project || !(project.is_verified === true || project.domain_verified === true)) {
-    throw createError('Project domain ownership must be verified before load testing', 403);
+    throw createError(
+      'Domain ownership verification required before running load tests.',
+      403,
+      'DOMAIN_NOT_VERIFIED'
+    );
   }
 
   if (typeof targetUrl !== 'string' || !targetUrl.trim()) {

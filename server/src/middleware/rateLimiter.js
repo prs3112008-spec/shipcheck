@@ -34,3 +34,55 @@ export const apiLimiter = rateLimit({
     error: 'Too many requests. Please slow down.',
   },
 });
+
+/**
+ * Sliding-window rate limiter factory for resource-intensive endpoints like load testing.
+ */
+export function createSlidingWindowLimiter({
+  maxRequests = 5,
+  windowMs = 15 * 60 * 1000,
+  message = 'Load test rate limit reached. Please wait before running another stress test.',
+  nowFn = () => Date.now(),
+} = {}) {
+  const hitsByKey = new Map();
+
+  function middleware(req, res, next) {
+    const now = nowFn();
+    const cutoff = now - windowMs;
+    const key = req.user?.id ? `user:${req.user.id}` : `ip:${req.ip || 'unknown'}`;
+
+    const existing = hitsByKey.get(key) || [];
+    const recent = existing.filter((ts) => ts > cutoff);
+
+    if (recent.length >= maxRequests) {
+      const oldestTs = recent[0];
+      const retryAfterSeconds = Math.max(1, Math.ceil((oldestTs + windowMs - now) / 1000));
+      hitsByKey.set(key, recent);
+      res.setHeader('Retry-After', String(retryAfterSeconds));
+      return res.status(429).json({ error: message });
+    }
+
+    recent.push(now);
+    hitsByKey.set(key, recent);
+
+    if (hitsByKey.size > 1000) {
+      for (const [entryKey, timestamps] of hitsByKey.entries()) {
+        if (timestamps.every((ts) => ts <= cutoff)) {
+          hitsByKey.delete(entryKey);
+        }
+      }
+    }
+
+    return next();
+  }
+
+  middleware.reset = () => hitsByKey.clear();
+  return middleware;
+}
+
+// 4. Strict sliding-window cap for bounded load tests (5 runs per 15 min per user/IP)
+export const loadTestLimiter = createSlidingWindowLimiter({
+  maxRequests: 5,
+  windowMs: 15 * 60 * 1000,
+  message: 'Load test rate limit reached. Please wait before running another stress test.',
+});
