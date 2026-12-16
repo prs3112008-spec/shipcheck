@@ -1,6 +1,10 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import pool from '../config/db.js';
+import {
+  contactLimiter,
+  createContactHandler,
+} from '../modules/notifications/emailNotifier.js';
 
 const router = Router();
 
@@ -206,5 +210,8 @@ router.get('/badge/:slug', async (req, res, next) => {
     return next(err);
   }
 });
+
+// POST /api/public/contact (unauthenticated, IP rate-limited 5 / 15 min)
+router.post('/contact', contactLimiter, createContactHandler());
 
 export default router;

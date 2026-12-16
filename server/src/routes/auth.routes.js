@@ -11,6 +11,7 @@ import {
   validateChangePassword,
   validateAccountDeletion,
 } from '../modules/auth/accountValidation.js';
+import { sendPasswordResetEmail } from '../modules/notifications/emailNotifier.js';
 
 const router = Router();
 
@@ -62,48 +63,6 @@ async function ensurePasswordResetColumns() {
   `);
 
   resetColumnsEnsured = true;
-}
-
-async function sendPasswordResetEmail({ toEmail, resetUrl }) {
-  const apiKey = String(process.env.BREVO_API_KEY || '').trim();
-  if (!apiKey) return false;
-
-  const senderEmail = String(process.env.MAIL_FROM_EMAIL || 'noreply@shipcheck.dev').trim();
-  const response = await fetch('https://api.brevo.com/v3/smtp/email', {
-    method: 'POST',
-    headers: {
-      accept: 'application/json',
-      'content-type': 'application/json',
-      'api-key': apiKey,
-    },
-    body: JSON.stringify({
-      sender: { name: 'ShipCheck', email: senderEmail },
-      to: [{ email: toEmail }],
-      subject: 'Reset your ShipCheck password',
-      htmlContent: `
-        <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; line-height: 1.6; color: #18181b;">
-          <h2 style="margin-bottom: 12px;">Reset your ShipCheck password</h2>
-          <p>We received a request to reset your ShipCheck password. Click the button below to choose a new password (this link expires in 15 minutes):</p>
-          <p style="margin: 20px 0;">
-            <a href="${resetUrl}" style="display: inline-block; background: #10b981; color: #09090b; font-weight: 600; text-decoration: none; padding: 10px 18px; border-radius: 8px;">
-              Reset Password
-            </a>
-          </p>
-          <p style="font-size: 13px; color: #52525b;">Or copy and paste this URL into your browser:<br />${resetUrl}</p>
-          <p style="font-size: 12px; color: #71717a;">If you did not request a password reset, you can safely ignore this email.</p>
-        </div>
-      `,
-      textContent: `Reset your ShipCheck password\n\nOpen this link within 15 minutes to set a new password:\n${resetUrl}\n\nIf you did not request a password reset, you can safely ignore this email.`,
-    }),
-    signal: AbortSignal.timeout(8000),
-  });
-
-  if (!response.ok) {
-    const bodyText = await response.text().catch(() => '');
-    throw new Error(`Brevo email API failed (${response.status}): ${bodyText.slice(0, 200)}`);
-  }
-
-  return true;
 }
 
 function signToken(user) {

@@ -1,5 +1,5 @@
 export const SECURITY_TXT_CONTENT = [
-  'Contact: mailto:security@shipcheck.dev',
+  'Contact: mailto:prs3112008@gmail.com',
   'Expires: 2027-12-31T23:59:59.000Z',
   'Preferred-Languages: en',
   'Canonical: https://shipcheck-sigma.vercel.app/.well-known/security.txt',

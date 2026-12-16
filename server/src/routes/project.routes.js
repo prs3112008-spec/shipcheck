@@ -18,12 +18,27 @@ import {
   sendTestWebhookPing,
   validateWebhookUrl,
 } from '../modules/notifications/webhookNotifier.js';
+import { normalizeWorkspaceGroup } from '../modules/projects/workspaceGroup.js';
 
 const router = Router();
+
+let projectGroupColumnEnsured = false;
+async function ensureProjectGroupColumn() {
+  if (projectGroupColumnEnsured) return;
+
+  await pool.query(`
+    ALTER TABLE projects
+      ADD COLUMN IF NOT EXISTS workspace_group TEXT;
+  `);
+
+  projectGroupColumnEnsured = true;
+}
 
 const githubRepoRegex = /^https:\/\/github\.com\/[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+(\.git)?\/?$/;
 
 const uuidParamSchema = z.string().uuid('Invalid project ID format');
+
+const workspaceGroupFieldSchema = z.string().trim().max(120).optional().nullable();
 
 const createProjectSchema = z
   .object({
@@ -41,6 +56,8 @@ const createProjectSchema = z
       .max(500)
       .optional()
       .nullable(),
+    workspaceGroup: workspaceGroupFieldSchema,
+    workspace_group: workspaceGroupFieldSchema,
   })
   .strict();
 
@@ -60,6 +77,8 @@ const updateProjectSchema = z
       .max(500)
       .optional()
       .nullable(),
+    workspaceGroup: workspaceGroupFieldSchema,
+    workspace_group: workspaceGroupFieldSchema,
   })
   .strict()
   .refine((data) => Object.keys(data).length > 0, {
@@ -67,10 +86,13 @@ const updateProjectSchema = z
   });
 
 function formatProjectResponse(project) {
-  const { alert_webhook_url, ...rest } = project;
+  const { alert_webhook_url, workspace_group = null, ...rest } = project;
   const hasWebhook = Boolean(alert_webhook_url && String(alert_webhook_url).trim());
+  const normalizedGroup = workspace_group ?? null;
   return {
     ...rest,
+    workspace_group: normalizedGroup,
+    workspaceGroup: normalizedGroup,
     has_alert_webhook: hasWebhook,
     alert_webhook_masked: hasWebhook ? maskWebhookUrl(alert_webhook_url) : '',
     verification_meta_tag: `<meta name="shipcheck-verify" content="${project.verification_token}" />`,
@@ -91,14 +113,18 @@ router.post('/', ssrfGuard, async (req, res, next) => {
   }
 
   const { name, repo_url = null, live_url = null } = parsed.data;
+  const workspaceGroup = normalizeWorkspaceGroup(
+    parsed.data.workspaceGroup ?? parsed.data.workspace_group ?? null
+  );
 
   try {
+    await ensureProjectGroupColumn();
     const { rows } = await pool.query(
-      `INSERT INTO projects (user_id, name, repo_url, live_url)
-       VALUES ($1, $2, $3, $4)
-       RETURNING id, user_id, name, repo_url, live_url, alert_webhook_url,
+      `INSERT INTO projects (user_id, name, repo_url, live_url, workspace_group)
+       VALUES ($1, $2, $3, $4, $5)
+       RETURNING id, user_id, name, repo_url, live_url, workspace_group, alert_webhook_url,
                  verification_token, is_verified, verified_at, created_at`,
-      [req.user.id, name, repo_url, live_url]
+      [req.user.id, name, repo_url, live_url, workspaceGroup]
     );
 
     return res.status(201).json({
@@ -112,12 +138,14 @@ router.post('/', ssrfGuard, async (req, res, next) => {
 // GET /api/projects
 router.get('/', async (req, res, next) => {
   try {
+    await ensureProjectGroupColumn();
     const { rows } = await pool.query(
       `SELECT
          p.id,
          p.name,
          p.repo_url,
          p.live_url,
+         p.workspace_group,
          p.alert_webhook_url,
          p.verification_token,
          p.is_verified,
@@ -179,8 +207,9 @@ router.get('/:id', async (req, res, next) => {
   }
 
   try {
+    await ensureProjectGroupColumn();
     const { rows } = await pool.query(
-      `SELECT id, user_id, name, repo_url, live_url, alert_webhook_url,
+      `SELECT id, user_id, name, repo_url, live_url, workspace_group, alert_webhook_url,
               verification_token, is_verified, verified_at, created_at
        FROM projects
        WHERE id = $1 AND user_id = $2`,
@@ -393,8 +422,8 @@ router.post('/:id/polish-audit', async (req, res, next) => {
   }
 });
 
-// PATCH /api/projects/:id
-router.patch('/:id', ssrfGuard, async (req, res, next) => {
+// Shared handler for PATCH /api/projects/:id and PUT /api/projects/:id
+async function handleUpdateProjectRoute(req, res, next) {
   const idCheck = uuidParamSchema.safeParse(req.params.id);
   if (!idCheck.success) {
     return res.status(400).json({ error: 'Invalid project ID' });
@@ -409,8 +438,9 @@ router.patch('/:id', ssrfGuard, async (req, res, next) => {
   }
 
   try {
+    await ensureProjectGroupColumn();
     const existingRes = await pool.query(
-      `SELECT id, name, repo_url, live_url, is_verified, verified_at
+      `SELECT id, name, repo_url, live_url, workspace_group, is_verified, verified_at
        FROM projects
        WHERE id = $1 AND user_id = $2`,
       [idCheck.data, req.user.id]
@@ -424,6 +454,11 @@ router.patch('/:id', ssrfGuard, async (req, res, next) => {
     const nextName = parsed.data.name ?? existing.name;
     const nextRepoUrl = parsed.data.repo_url !== undefined ? parsed.data.repo_url : existing.repo_url;
     const nextLiveUrl = parsed.data.live_url !== undefined ? parsed.data.live_url : existing.live_url;
+    const hasWorkspaceGroupUpdate =
+      parsed.data.workspaceGroup !== undefined || parsed.data.workspace_group !== undefined;
+    const nextWorkspaceGroup = hasWorkspaceGroupUpdate
+      ? normalizeWorkspaceGroup(parsed.data.workspaceGroup ?? parsed.data.workspace_group)
+      : existing.workspace_group;
 
     // Reset ownership verification if live_url changed
     const liveUrlChanged =
@@ -436,12 +471,22 @@ router.patch('/:id', ssrfGuard, async (req, res, next) => {
        SET name = $1,
            repo_url = $2,
            live_url = $3,
-           is_verified = $4,
-           verified_at = $5
-       WHERE id = $6 AND user_id = $7
-       RETURNING id, user_id, name, repo_url, live_url, alert_webhook_url,
+           workspace_group = $4,
+           is_verified = $5,
+           verified_at = $6
+       WHERE id = $7 AND user_id = $8
+       RETURNING id, user_id, name, repo_url, live_url, workspace_group, alert_webhook_url,
                  verification_token, is_verified, verified_at, created_at`,
-      [nextName, nextRepoUrl, nextLiveUrl, nextIsVerified, nextVerifiedAt, idCheck.data, req.user.id]
+      [
+        nextName,
+        nextRepoUrl,
+        nextLiveUrl,
+        nextWorkspaceGroup,
+        nextIsVerified,
+        nextVerifiedAt,
+        idCheck.data,
+        req.user.id,
+      ]
     );
 
     return res.status(200).json({
@@ -450,7 +495,10 @@ router.patch('/:id', ssrfGuard, async (req, res, next) => {
   } catch (err) {
     return next(err);
   }
-});
+}
+
+router.patch('/:id', ssrfGuard, handleUpdateProjectRoute);
+router.put('/:id', ssrfGuard, handleUpdateProjectRoute);
 
 // PATCH /api/projects/:id/webhook
 router.patch('/:id/webhook', async (req, res, next) => {
@@ -485,7 +533,7 @@ router.patch('/:id/webhook', async (req, res, next) => {
         `UPDATE projects
          SET alert_webhook_url = NULL
          WHERE id = $1 AND user_id = $2
-         RETURNING id, user_id, name, repo_url, live_url, alert_webhook_url,
+         RETURNING id, user_id, name, repo_url, live_url, workspace_group, alert_webhook_url,
                    verification_token, is_verified, verified_at, created_at`,
         [projectId, userId]
       );
@@ -504,7 +552,7 @@ router.patch('/:id/webhook', async (req, res, next) => {
       `UPDATE projects
        SET alert_webhook_url = $1
        WHERE id = $2 AND user_id = $3
-       RETURNING id, user_id, name, repo_url, live_url, alert_webhook_url,
+       RETURNING id, user_id, name, repo_url, live_url, workspace_group, alert_webhook_url,
                  verification_token, is_verified, verified_at, created_at`,
       [validation.url, projectId, userId]
     );

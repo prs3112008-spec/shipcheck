@@ -10,9 +10,14 @@ import {
   FileText,
   BookOpen,
   History,
+  ExternalLink,
+  Loader2,
+  AlertTriangle,
 } from 'lucide-react';
+import { API_BASE } from '../lib/api';
 
-const SUPPORT_EMAIL = 'security@shipcheck.dev';
+const SUPPORT_EMAIL = 'prs3112008@gmail.com';
+const GITHUB_NEW_ISSUE_URL = 'https://github.com/prs3112008-spec/shipcheck/issues/new';
 
 const TOPICS = [
   'General Support',
@@ -26,8 +31,22 @@ export default function ContactPage({ onNavigate, onBackHome, footer = null }) {
   const [senderEmail, setSenderEmail] = useState('');
   const [topic, setTopic] = useState(TOPICS[0]);
   const [message, setMessage] = useState('');
-  const [submitted, setSubmitted] = useState(false);
+  const [sending, setSending] = useState(false);
+  const [submitSuccess, setSubmitSuccess] = useState('');
+  const [submitError, setSubmitError] = useState('');
   const [copiedEmail, setCopiedEmail] = useState(false);
+
+  const mailtoSubject = `[ShipCheck · ${topic}] ${name.trim() || 'Developer Inquiry'}`;
+  const mailtoBody = [
+    `Name: ${name.trim() || 'N/A'}`,
+    `Reply Email: ${senderEmail.trim() || 'N/A'}`,
+    `Topic: ${topic}`,
+    '',
+    message.trim(),
+  ].join('\n');
+  const fallbackMailtoHref = `mailto:${SUPPORT_EMAIL}?subject=${encodeURIComponent(
+    mailtoSubject
+  )}&body=${encodeURIComponent(mailtoBody)}`;
 
   async function handleCopyEmail() {
     try {
@@ -39,24 +58,45 @@ export default function ContactPage({ onNavigate, onBackHome, footer = null }) {
     }
   }
 
-  function handleSubmit(e) {
+  async function handleSubmit(e) {
     e.preventDefault();
-    const subject = `[ShipCheck · ${topic}] ${name.trim() || 'Developer Inquiry'}`;
-    const body = [
-      `Name: ${name.trim() || 'N/A'}`,
-      `Reply Email: ${senderEmail.trim() || 'N/A'}`,
-      `Topic: ${topic}`,
-      '',
-      message.trim(),
-    ].join('\n');
+    if (sending) return;
 
-    const mailtoHref = `mailto:${SUPPORT_EMAIL}?subject=${encodeURIComponent(
-      subject
-    )}&body=${encodeURIComponent(body)}`;
+    setSending(true);
+    setSubmitSuccess('');
+    setSubmitError('');
 
-    setSubmitted(true);
-    if (typeof window !== 'undefined') {
-      window.location.href = mailtoHref;
+    try {
+      const response = await fetch(`${API_BASE}/api/public/contact`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          name: name.trim(),
+          email: senderEmail.trim(),
+          topic,
+          message: message.trim(),
+        }),
+      });
+
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        const detail = Array.isArray(payload?.details) && payload.details[0]?.message
+          ? payload.details[0].message
+          : '';
+        throw new Error(detail || payload?.error || `Request failed (${response.status})`);
+      }
+
+      setSubmitSuccess(`Message delivered to ${SUPPORT_EMAIL}`);
+      setMessage('');
+    } catch (err) {
+      setSubmitError(
+        err.message ||
+          `Could not deliver automatically. Use the mailto link below to send directly to ${SUPPORT_EMAIL}.`
+      );
+    } finally {
+      setSending(false);
     }
   }
 
@@ -107,7 +147,7 @@ export default function ContactPage({ onNavigate, onBackHome, footer = null }) {
             Contact &amp; Support
           </p>
           <h1 className="text-2xl sm:text-3xl font-bold text-zinc-100">
-            Reach the ShipCheck Team
+            Reach the ShipCheck Maintainer
           </h1>
           <p className="text-xs sm:text-sm text-zinc-400 max-w-2xl leading-relaxed">
             Report bugs, request scanner rules, verify responsible disclosure procedures, or get
@@ -121,11 +161,13 @@ export default function ContactPage({ onNavigate, onBackHome, footer = null }) {
             <section className="bg-zinc-900 border border-zinc-800 rounded-2xl p-5 space-y-3">
               <div className="flex items-center gap-2 text-emerald-400">
                 <ShieldCheck className="w-4 h-4" />
-                <h2 className="text-sm font-semibold text-zinc-100">Security Disclosure</h2>
+                <h2 className="text-sm font-semibold text-zinc-100">
+                  Direct Support &amp; Security Disclosure
+                </h2>
               </div>
               <p className="text-xs text-zinc-400 leading-relaxed">
-                Found a vulnerability in ShipCheck&apos;s API, SSRF guards, or audit sandbox? Please
-                send responsible disclosure details directly so we can triage and patch promptly.
+                Found a vulnerability in ShipCheck&apos;s API, SSRF guards, or audit sandbox? Send
+                responsible disclosure details directly or open a public bug report on GitHub.
               </p>
               <div className="flex items-center justify-between gap-2 bg-zinc-950 border border-zinc-800 rounded-xl px-3 py-2">
                 <a
@@ -151,6 +193,17 @@ export default function ContactPage({ onNavigate, onBackHome, footer = null }) {
                     </>
                   )}
                 </button>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                <a
+                  href={GITHUB_NEW_ISSUE_URL}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 text-xs font-medium text-zinc-100 transition"
+                >
+                  <ExternalLink className="w-3.5 h-3.5 text-emerald-400" />
+                  Open GitHub Issue
+                </a>
               </div>
               <a
                 href="/.well-known/security.txt"
@@ -217,7 +270,7 @@ export default function ContactPage({ onNavigate, onBackHome, footer = null }) {
             </section>
           </div>
 
-          {/* Feedback / Mailto Form */}
+          {/* Brevo Contact Delivery Form */}
           <section className="lg:col-span-7 bg-zinc-900 border border-zinc-800 rounded-2xl p-6 space-y-4">
             <div className="flex items-center gap-2">
               <Mail className="w-4 h-4 text-emerald-400" />
@@ -234,6 +287,7 @@ export default function ContactPage({ onNavigate, onBackHome, footer = null }) {
                     id="contact-name"
                     type="text"
                     required
+                    maxLength={100}
                     value={name}
                     onChange={(e) => setName(e.target.value)}
                     placeholder="Alex Rivera"
@@ -248,6 +302,7 @@ export default function ContactPage({ onNavigate, onBackHome, footer = null }) {
                     id="contact-email"
                     type="email"
                     required
+                    maxLength={255}
                     value={senderEmail}
                     onChange={(e) => setSenderEmail(e.target.value)}
                     placeholder="you@company.com"
@@ -275,12 +330,19 @@ export default function ContactPage({ onNavigate, onBackHome, footer = null }) {
               </div>
 
               <div>
-                <label htmlFor="contact-message" className="block text-xs text-zinc-400 mb-1">
-                  Message
-                </label>
+                <div className="flex items-center justify-between mb-1">
+                  <label htmlFor="contact-message" className="block text-xs text-zinc-400">
+                    Message
+                  </label>
+                  <span className="text-[11px] font-mono text-zinc-500 tabular-nums">
+                    {message.length}/3000
+                  </span>
+                </div>
                 <textarea
                   id="contact-message"
                   required
+                  minLength={10}
+                  maxLength={3000}
                   rows={5}
                   value={message}
                   onChange={(e) => setMessage(e.target.value)}
@@ -289,24 +351,48 @@ export default function ContactPage({ onNavigate, onBackHome, footer = null }) {
                 />
               </div>
 
-              {submitted && (
+              {submitSuccess && (
                 <div
                   role="status"
-                  className="rounded-xl bg-emerald-950/50 border border-emerald-500/30 px-3.5 py-2.5 text-xs text-emerald-200"
+                  className="rounded-xl bg-emerald-950/50 border border-emerald-500/30 px-3.5 py-2.5 text-xs text-emerald-200 flex items-center gap-2"
                 >
-                  Your default mail client was opened with a pre-filled draft to{' '}
-                  <span className="font-mono text-emerald-300">{SUPPORT_EMAIL}</span>. If nothing
-                  opened, copy the address on the left and send your note directly.
+                  <Check className="w-4 h-4 text-emerald-400 shrink-0" />
+                  <span>{submitSuccess}</span>
                 </div>
               )}
 
-              <button
-                type="submit"
-                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-zinc-950 text-xs font-semibold transition cursor-pointer"
-              >
-                <Send className="w-3.5 h-3.5" />
-                Open Draft in Mail App
-              </button>
+              {submitError && (
+                <div
+                  role="alert"
+                  className="rounded-xl bg-red-950/60 border border-red-800 px-3.5 py-2.5 text-xs text-red-200 flex items-start gap-2"
+                >
+                  <AlertTriangle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
+                  <span>{submitError}</span>
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                <button
+                  type="submit"
+                  disabled={sending}
+                  aria-busy={sending}
+                  className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 disabled:opacity-60 disabled:cursor-not-allowed text-zinc-950 text-xs font-semibold transition cursor-pointer"
+                >
+                  {sending ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Send className="w-3.5 h-3.5" />
+                  )}
+                  {sending ? 'Sending...' : 'Send Message'}
+                </button>
+
+                <a
+                  href={fallbackMailtoHref}
+                  className="text-[11px] text-zinc-400 hover:text-emerald-400 underline underline-offset-2 transition"
+                >
+                  Prefer your own mail app? Open draft instead
+                </a>
+              </div>
             </form>
           </section>
         </div>

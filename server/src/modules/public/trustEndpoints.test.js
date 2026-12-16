@@ -23,7 +23,7 @@ test('GET /.well-known/security.txt returns RFC 9116 plain-text metadata without
 
     assert.equal(response.status, 200);
     assert.match(response.headers.get('content-type') || '', /text\/plain/i);
-    assert.match(body, /^Contact:\s*mailto:security@shipcheck\.dev/m);
+    assert.match(body, /^Contact:\s*mailto:prs3112008@gmail\.com/m);
     assert.match(body, /^Expires:\s*2027-12-31T23:59:59\.000Z/m);
     assert.match(body, /^Preferred-Languages:\s*en/m);
     assert.match(

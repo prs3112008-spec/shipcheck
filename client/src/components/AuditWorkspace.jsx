@@ -38,6 +38,7 @@ import {
   FileArchive,
   ChevronDown,
   FileCode2,
+  Layers,
 } from 'lucide-react';
 import { apiRequest } from '../lib/api';
 import { buildMasterFixPlan } from '../lib/masterFixPlan';
@@ -49,6 +50,10 @@ import {
   matchFindingToConfigKey,
 } from '../lib/configGenerators';
 import { deriveProjectName } from '../lib/projectNaming';
+import {
+  buildWorkspaceGroupSummary,
+  normalizeWorkspaceGroup,
+} from '../lib/workspaceGroup';
 import {
   MAX_APK_INPUT_BYTES,
   MAX_ZIP_UPLOAD_BYTES,
@@ -497,6 +502,7 @@ export default function AuditWorkspace({
   const [isNewProjNameManual, setIsNewProjNameManual] = useState(false);
   const [newProjRepo, setNewProjRepo] = useState('');
   const [newProjUrl, setNewProjUrl] = useState('');
+  const [newProjGroup, setNewProjGroup] = useState('');
   const [creatingProj, setCreatingProj] = useState(false);
   const [editingProj, setEditingProj] = useState(false);
   const [confirmDeleteProj, setConfirmDeleteProj] = useState(false);
@@ -990,6 +996,7 @@ export default function AuditWorkspace({
     setIsNewProjNameManual(false);
     setNewProjRepo('');
     setNewProjUrl('');
+    setNewProjGroup('');
   }
 
   function openEditProjectForm() {
@@ -1001,6 +1008,7 @@ export default function AuditWorkspace({
     setIsNewProjNameManual(true);
     setNewProjRepo(selectedProject.repo_url || '');
     setNewProjUrl(selectedProject.live_url || '');
+    setNewProjGroup(selectedProject.workspaceGroup || selectedProject.workspace_group || '');
     setEditingProj(true);
   }
 
@@ -1014,6 +1022,8 @@ export default function AuditWorkspace({
       const payload = { name: newProjName.trim() };
       if (newProjRepo.trim()) payload.repo_url = newProjRepo.trim();
       if (newProjUrl.trim()) payload.live_url = newProjUrl.trim();
+      const normalizedGroup = normalizeWorkspaceGroup(newProjGroup);
+      if (normalizedGroup) payload.workspaceGroup = normalizedGroup;
 
       const data = await apiRequest('/api/projects', {
         method: 'POST',
@@ -1037,6 +1047,7 @@ export default function AuditWorkspace({
       setNewProjName('');
       setNewProjRepo('');
       setNewProjUrl('');
+      setNewProjGroup('');
       setShowNewProject(false);
       setPolishAuditError('');
     } catch (err) {
@@ -1057,6 +1068,7 @@ export default function AuditWorkspace({
         name: newProjName.trim(),
         repo_url: newProjRepo.trim() || null,
         live_url: newProjUrl.trim() || null,
+        workspaceGroup: normalizeWorkspaceGroup(newProjGroup),
       };
       const data = await apiRequest(`/api/projects/${selectedProject.id}`, {
         method: 'PATCH',
@@ -1458,6 +1470,18 @@ export default function AuditWorkspace({
   }
 
   const selectedProject = projects.find((p) => p.id === selectedProjectId);
+  const existingWorkspaceGroups = [
+    ...new Set(
+      projects
+        .map((p) => normalizeWorkspaceGroup(p.workspaceGroup ?? p.workspace_group))
+        .filter(Boolean)
+    ),
+  ];
+  const groupedWorkspace = buildWorkspaceGroupSummary({
+    projects,
+    selectedProject,
+    scans,
+  });
   const activeProjectDisplayName = deriveProjectName({
     projectLabel: projectName,
     repoUrl,
@@ -1792,6 +1816,35 @@ export default function AuditWorkspace({
                 }}
                 className="w-full rounded-lg bg-zinc-950 border border-zinc-800 px-3 py-2 text-xs text-zinc-100"
               />
+              <div className="space-y-1.5">
+                <input
+                  type="text"
+                  maxLength={80}
+                  placeholder="Workspace Group (optional, e.g., secure-voting-system)"
+                  value={newProjGroup}
+                  onChange={(e) => setNewProjGroup(e.target.value)}
+                  className="w-full rounded-lg bg-zinc-950 border border-zinc-800 px-3 py-2 text-xs text-zinc-100"
+                />
+                {existingWorkspaceGroups.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-[10px] text-zinc-500">Existing groups:</span>
+                    {existingWorkspaceGroups.map((groupName) => (
+                      <button
+                        key={groupName}
+                        type="button"
+                        onClick={() => setNewProjGroup(groupName)}
+                        className={`px-2 py-0.5 rounded-full text-[10px] font-mono border transition cursor-pointer ${
+                          normalizeWorkspaceGroup(newProjGroup) === groupName
+                            ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40'
+                            : 'bg-zinc-950 text-zinc-400 border-zinc-800 hover:text-zinc-200 hover:border-zinc-700'
+                        }`}
+                      >
+                        {groupName}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
               {projectFormError && (
                 <div
                   role="alert"
@@ -1857,6 +1910,61 @@ export default function AuditWorkspace({
                       {deletingProj && <Loader2 className="w-3 h-3 animate-spin" />}
                       Confirm Delete
                     </button>
+                  </div>
+                </div>
+              )}
+
+              {groupedWorkspace && (
+                <div className="rounded-lg bg-zinc-950 border border-emerald-500/30 p-3 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <Layers className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                      <div className="min-w-0">
+                        <p className="text-[11px] font-semibold text-zinc-100 truncate">
+                          Unified Multi-Target Workspace
+                        </p>
+                        <p className="text-[10px] font-mono text-zinc-400 truncate">
+                          {groupedWorkspace.groupKey}
+                        </p>
+                      </div>
+                    </div>
+
+                    <span className="text-[11px] font-mono tabular-nums px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 shrink-0">
+                      {groupedWorkspace.combinedScore !== null
+                        ? `Group Score: ${groupedWorkspace.combinedScore}/100 across ${groupedWorkspace.targetCount} targets`
+                        : `0 scans · ${groupedWorkspace.targetCount} targets`}
+                    </span>
+                  </div>
+
+                  <div className="flex flex-wrap gap-1.5">
+                    {groupedWorkspace.targets.map((target) => {
+                      const isCurrentTarget = target.id === selectedProject?.id;
+                      return (
+                        <button
+                          key={target.id}
+                          type="button"
+                          onClick={() => {
+                            handleSelectProject(target.id);
+                            if (target.scanId && target.scanId !== activeScan?.id) {
+                              handleOpenPastScan(target.scanId);
+                            }
+                          }}
+                          className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs transition cursor-pointer ${
+                            isCurrentTarget
+                              ? 'bg-emerald-500/15 border-emerald-500/50 text-zinc-100'
+                              : 'bg-zinc-900 border-zinc-800 text-zinc-300 hover:border-zinc-700 hover:text-zinc-100'
+                          }`}
+                        >
+                          <span className="text-[10px] font-mono uppercase px-1.5 py-0.5 rounded bg-zinc-950 border border-zinc-800 text-emerald-400">
+                            {target.assetType}
+                          </span>
+                          <span className="truncate max-w-[130px]">{target.name}</span>
+                          <span className="text-[11px] font-mono tabular-nums text-zinc-400">
+                            {target.score !== null ? `${target.score}` : '—'}
+                          </span>
+                        </button>
+                      );
+                    })}
                   </div>
                 </div>
               )}
