@@ -7,7 +7,8 @@ const PAGE_TABS = [
   { path: '/privacy-policy', label: 'Privacy Policy', Icon: Lock },
 ];
 
-export default function StaticPagesView({ activePath, onNavigate, onBackHome }) {
+export default function StaticPagesView({ activePath, onNavigate, onBackHome, footer = null }) {
+  const canonicalPath = activePath === '/privacy' ? '/privacy-policy' : activePath;
   return (
     <div className="min-h-screen bg-zinc-950 text-zinc-100 flex flex-col">
       <header className="border-b border-zinc-800 bg-zinc-900/90 backdrop-blur sticky top-0 z-20">
@@ -45,7 +46,7 @@ export default function StaticPagesView({ activePath, onNavigate, onBackHome }) 
           className="bg-zinc-900 border border-zinc-800 rounded-xl p-1.5 flex flex-wrap gap-1.5"
         >
           {PAGE_TABS.map(({ path, label, Icon }) => {
-            const isActive = activePath === path;
+            const isActive = canonicalPath === path;
             return (
               <a
                 key={path}
@@ -67,7 +68,7 @@ export default function StaticPagesView({ activePath, onNavigate, onBackHome }) 
           })}
         </nav>
 
-        {activePath === '/terms' && (
+        {canonicalPath === '/terms' && (
           <article className="bg-zinc-900 border border-zinc-800 rounded-2xl p-6 sm:p-8 space-y-6">
             <header className="space-y-2 border-b border-zinc-800 pb-4">
               <p className="text-[11px] font-mono uppercase tracking-wider text-emerald-400">
@@ -132,7 +133,7 @@ export default function StaticPagesView({ activePath, onNavigate, onBackHome }) 
           </article>
         )}
 
-        {activePath === '/privacy-policy' && (
+        {canonicalPath === '/privacy-policy' && (
           <article className="bg-zinc-900 border border-zinc-800 rounded-2xl p-6 sm:p-8 space-y-6">
             <header className="space-y-2 border-b border-zinc-800 pb-4">
               <p className="text-[11px] font-mono uppercase tracking-wider text-emerald-400">
@@ -192,7 +193,7 @@ export default function StaticPagesView({ activePath, onNavigate, onBackHome }) 
           </article>
         )}
 
-        {activePath === '/about' && (
+        {canonicalPath === '/about' && (
           <article className="bg-zinc-900 border border-zinc-800 rounded-2xl p-6 sm:p-8 space-y-6">
             <header className="space-y-2 border-b border-zinc-800 pb-4">
               <p className="text-[11px] font-mono uppercase tracking-wider text-emerald-400">
@@ -238,7 +239,7 @@ export default function StaticPagesView({ activePath, onNavigate, onBackHome }) 
           </article>
         )}
 
-        {activePath === '/docs' && (
+        {canonicalPath === '/docs' && (
           <article className="bg-zinc-900 border border-zinc-800 rounded-2xl p-6 sm:p-8 space-y-6">
             <header className="space-y-2 border-b border-zinc-800 pb-4">
               <p className="text-[11px] font-mono uppercase tracking-wider text-emerald-400">
@@ -303,6 +304,8 @@ export default function StaticPagesView({ activePath, onNavigate, onBackHome }) 
           </article>
         )}
       </main>
+
+      {footer}
     </div>
   );
 }

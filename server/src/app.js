@@ -8,6 +8,7 @@ import blueprintRoutes from './routes/blueprint.routes.js';
 import scanRoutes from './routes/scan.routes.js';
 import publicRoutes from './routes/public.routes.js';
 import apiKeysRoutes from './routes/apiKeys.routes.js';
+import { registerTrustEndpoints, SECURITY_TXT_CONTENT } from './modules/public/trustEndpoints.js';
 
 const app = express();
 
@@ -35,14 +36,9 @@ app.use(
   })
 );
 
-app.get('/api/health', (_req, res) => {
-  res.status(200).json({
-    ok: true,
-    status: 'online',
-    uptime: Math.round(process.uptime()),
-    timestamp: new Date().toISOString(),
-  });
-});
+export { SECURITY_TXT_CONTENT };
+
+registerTrustEndpoints(app);
 
 app.use(express.json({ limit: '1mb' }));
 app.use('/api', apiLimiter);

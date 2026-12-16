@@ -473,10 +473,23 @@ function getSavedLoadTest(scan) {
   return { loadTest, findings };
 }
 
-export default function AuditWorkspace({ prefillProject = null, initialSubTab = 'audit' }) {
+export default function AuditWorkspace({
+  prefillProject = null,
+  initialSubTab = 'audit',
+  controlledSubTab = null,
+  onSubTabChange = null,
+}) {
   const [projects, setProjects] = useState([]);
   const [selectedProjectId, setSelectedProjectId] = useState('');
-  const [activeAuditSubTab, setActiveAuditSubTab] = useState(initialSubTab || 'audit');
+  const [localAuditSubTab, setLocalAuditSubTab] = useState(initialSubTab || 'audit');
+  const activeAuditSubTab = controlledSubTab || localAuditSubTab;
+
+  function setActiveAuditSubTab(nextTab) {
+    setLocalAuditSubTab(nextTab);
+    if (typeof onSubTabChange === 'function') {
+      onSubTabChange(nextTab);
+    }
+  }
   const [showNewProject, setShowNewProject] = useState(false);
 
   // New / Edit project form state

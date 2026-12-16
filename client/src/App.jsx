@@ -26,12 +26,20 @@ import SampleReportView from './components/SampleReportView';
 import StaticPagesView from './components/StaticPagesView';
 import LandingPageView from './components/LandingPageView';
 import AccountSettingsView from './components/AccountSettingsView';
+import ContactPage from './components/ContactPage';
+import ChangelogPage from './components/ChangelogPage';
+import NotFoundPage from './components/NotFoundPage';
 
-const STATIC_ROUTES = new Set(['/terms', '/privacy-policy', '/about', '/docs']);
+const STATIC_ROUTES = new Set(['/terms', '/privacy', '/privacy-policy', '/about', '/docs']);
+const WORKSPACE_ROUTES = new Set(['/', '/audit', '/history', '/blueprint']);
+
+function normalizePathname(pathname) {
+  if (!pathname) return '/';
+  return pathname.replace(/\/+$/, '') || '/';
+}
 
 function getNormalizedStaticRoute(pathname) {
-  if (!pathname) return null;
-  const normalized = pathname.replace(/\/+$/, '') || '/';
+  const normalized = normalizePathname(pathname);
   return STATIC_ROUTES.has(normalized) ? normalized : null;
 }
 
@@ -39,8 +47,10 @@ function GlobalFooter({ onNavigate }) {
   const links = [
     { path: '/about', label: 'About' },
     { path: '/docs', label: 'Docs' },
+    { path: '/changelog', label: 'Changelog' },
+    { path: '/contact', label: 'Contact' },
     { path: '/terms', label: 'Terms & Scanning Rules' },
-    { path: '/privacy-policy', label: 'Privacy Policy' },
+    { path: '/privacy', label: 'Privacy Policy' },
   ];
 
   return (
@@ -67,9 +77,11 @@ function GlobalFooter({ onNavigate }) {
   );
 }
 
-function getPublicReportSlug() {
-  if (typeof window === 'undefined') return null;
-  const match = window.location.pathname.match(/^\/report\/([a-z0-9]{10,32})\/?$/i);
+function getPublicReportSlug(pathname) {
+  const target =
+    pathname ?? (typeof window !== 'undefined' ? window.location.pathname : '');
+  if (!target) return null;
+  const match = target.match(/^\/report\/([a-z0-9]{10,32})\/?$/i);
   return match ? match[1].toLowerCase() : null;
 }
 
@@ -116,18 +128,30 @@ class AuditWorkspaceErrorBoundary extends Component {
 }
 
 export default function App() {
-  const publicSlug = getPublicReportSlug();
   const initialResetToken = getInitialResetToken();
   const [currentPath, setCurrentPath] = useState(() =>
     typeof window !== 'undefined' ? window.location.pathname : '/'
   );
-  const staticRoute = getNormalizedStaticRoute(currentPath);
-  const isSettingsRoute = currentPath.replace(/\/+$/, '') === '/settings';
+  const normalizedPath = normalizePathname(currentPath);
+  const publicSlug = getPublicReportSlug(normalizedPath);
+  const staticRoute = getNormalizedStaticRoute(normalizedPath);
+  const isContactRoute = normalizedPath === '/contact';
+  const isChangelogRoute = normalizedPath === '/changelog';
+  const isSettingsRoute = normalizedPath === '/settings';
+  const isWorkspaceRoute = WORKSPACE_ROUTES.has(normalizedPath);
+  const isPublicInfoRoute = Boolean(staticRoute || isContactRoute || isChangelogRoute);
+  const isKnownRoute = Boolean(publicSlug || isPublicInfoRoute || isSettingsRoute || isWorkspaceRoute);
   const [user, setUser] = useState(null);
-  const [checkingSession, setCheckingSession] = useState(!publicSlug && !staticRoute);
-  const [activeTab, setActiveTab] = useState('audit'); // 'audit' | 'blueprint'
+  const [checkingSession, setCheckingSession] = useState(
+    !publicSlug && !isPublicInfoRoute && isKnownRoute
+  );
+  const [activeTab, setActiveTab] = useState(() =>
+    normalizedPath === '/blueprint' ? 'blueprint' : 'audit'
+  ); // 'audit' | 'blueprint'
   const [auditPrefill, setAuditPrefill] = useState(null);
-  const [auditInitialSubTab, setAuditInitialSubTab] = useState('audit');
+  const [auditInitialSubTab, setAuditInitialSubTab] = useState(() =>
+    normalizedPath === '/history' ? 'history' : 'audit'
+  );
   const [serverStatus, setServerStatus] = useState('checking');
   const [healthTimestamp, setHealthTimestamp] = useState('');
   const [coldStartBannerDismissed, setColdStartBannerDismissed] = useState(false);
@@ -140,7 +164,13 @@ export default function App() {
 
   // Auth form state
   const [unauthView, setUnauthView] = useState(
-    initialResetToken || isSettingsRoute ? 'auth' : 'landing'
+    initialResetToken ||
+      isSettingsRoute ||
+      normalizedPath === '/audit' ||
+      normalizedPath === '/history' ||
+      normalizedPath === '/blueprint'
+      ? 'auth'
+      : 'landing'
   ); // 'landing' | 'auth' | 'sample'
   const [authView, setAuthView] = useState(initialResetToken ? 'reset' : 'auth'); // 'auth' | 'reset' | 'sample'
   const [authMode, setAuthMode] = useState('login'); // 'login' | 'register'
@@ -169,7 +199,17 @@ export default function App() {
     if (typeof window === 'undefined') return undefined;
 
     function handlePopState() {
+      const nextNormalized = normalizePathname(window.location.pathname);
       setCurrentPath(window.location.pathname);
+      if (nextNormalized === '/history') {
+        setActiveTab('audit');
+        setAuditInitialSubTab('history');
+      } else if (nextNormalized === '/audit') {
+        setActiveTab('audit');
+        setAuditInitialSubTab('audit');
+      } else if (nextNormalized === '/blueprint') {
+        setActiveTab('blueprint');
+      }
     }
 
     window.addEventListener('popstate', handlePopState);
@@ -230,7 +270,7 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (publicSlug || staticRoute) return undefined;
+    if (publicSlug || isPublicInfoRoute || !isKnownRoute) return undefined;
     const state = healthProbeRef.current;
     state.active = true;
     runHealthProbe();
@@ -241,7 +281,7 @@ export default function App() {
       if (state.timeoutTimer) clearTimeout(state.timeoutTimer);
       if (state.abortController) state.abortController.abort();
     };
-  }, [publicSlug, staticRoute, runHealthProbe]);
+  }, [publicSlug, isPublicInfoRoute, isKnownRoute, runHealthProbe]);
 
   function handleRetryHealth() {
     setColdStartBannerDismissed(false);
@@ -294,7 +334,7 @@ export default function App() {
   }, [publicSlug]);
 
   useEffect(() => {
-    if (publicSlug || staticRoute) return;
+    if (publicSlug || isPublicInfoRoute || !isKnownRoute) return;
     let active = true;
     const token = getStoredToken();
 
@@ -318,15 +358,30 @@ export default function App() {
     return () => {
       active = false;
     };
-  }, [publicSlug, staticRoute]);
+  }, [publicSlug, isPublicInfoRoute, isKnownRoute]);
 
   function navigateTo(path) {
     if (typeof window === 'undefined') return;
-    const normalized = path.replace(/\/+$/, '') || '/';
-    if (!user && normalized === '/settings') {
+    const normalized = normalizePathname(path);
+    if (
+      !user &&
+      (normalized === '/settings' ||
+        normalized === '/audit' ||
+        normalized === '/history' ||
+        normalized === '/blueprint')
+    ) {
       setUnauthView('auth');
       setAuthView('auth');
       setAuthMode('login');
+    }
+    if (normalized === '/history') {
+      setActiveTab('audit');
+      setAuditInitialSubTab('history');
+    } else if (normalized === '/audit') {
+      setActiveTab('audit');
+      setAuditInitialSubTab((prev) => (prev === 'history' ? 'audit' : prev));
+    } else if (normalized === '/blueprint') {
+      setActiveTab('blueprint');
     }
     if (window.location.pathname !== path) {
       window.history.pushState({}, '', path);
@@ -335,16 +390,63 @@ export default function App() {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }
 
+  function handleAuditSubTabChange(nextSubTab) {
+    setAuditInitialSubTab(nextSubTab);
+    if (nextSubTab === 'history') {
+      if (normalizedPath !== '/history' && typeof window !== 'undefined') {
+        window.history.pushState({}, '', '/history');
+        setCurrentPath('/history');
+      }
+    } else if ((normalizedPath === '/history' || normalizedPath === '/') && typeof window !== 'undefined') {
+      window.history.pushState({}, '', '/audit');
+      setCurrentPath('/audit');
+    }
+  }
+
   if (publicSlug) {
     return <PublicReportView slug={publicSlug} />;
   }
+
+  const backHomeTarget = user ? '/audit' : '/';
 
   if (staticRoute) {
     return (
       <StaticPagesView
         activePath={staticRoute}
         onNavigate={navigateTo}
-        onBackHome={() => navigateTo('/')}
+        onBackHome={() => navigateTo(backHomeTarget)}
+        footer={<GlobalFooter onNavigate={navigateTo} />}
+      />
+    );
+  }
+
+  if (isContactRoute) {
+    return (
+      <ContactPage
+        onNavigate={navigateTo}
+        onBackHome={() => navigateTo(backHomeTarget)}
+        footer={<GlobalFooter onNavigate={navigateTo} />}
+      />
+    );
+  }
+
+  if (isChangelogRoute) {
+    return (
+      <ChangelogPage
+        onNavigate={navigateTo}
+        onBackHome={() => navigateTo(backHomeTarget)}
+        footer={<GlobalFooter onNavigate={navigateTo} />}
+      />
+    );
+  }
+
+  if (!isKnownRoute) {
+    return (
+      <NotFoundPage
+        path={currentPath}
+        isAuthenticated={Boolean(user)}
+        onNavigate={navigateTo}
+        footer={<GlobalFooter onNavigate={navigateTo} />}
       />
     );
   }
@@ -365,6 +467,9 @@ export default function App() {
       setStoredToken(data.token);
       setUser(data.user);
       setPassword('');
+      if (normalizedPath === '/') {
+        navigateTo('/audit');
+      }
     } catch (err) {
       setAuthError(err.message);
     } finally {
@@ -383,7 +488,7 @@ export default function App() {
     setCapsLockOn(false);
     setUnauthView('landing');
     setAuthView('auth');
-    if (isSettingsRoute) {
+    if (normalizedPath !== '/') {
       navigateTo('/');
     }
   }
@@ -419,6 +524,9 @@ export default function App() {
     setAuthError('');
     setForgotError('');
     setResetError('');
+    if (normalizedPath !== '/') {
+      navigateTo('/');
+    }
   }
 
   async function handleRequestPasswordReset(e) {
@@ -484,7 +592,18 @@ export default function App() {
       nonce: Date.now(),
     });
     setActiveTab('audit');
+    setAuditInitialSubTab('audit');
+    navigateTo('/audit');
   }
+
+  const effectiveActiveTab =
+    normalizedPath === '/blueprint'
+      ? 'blueprint'
+      : normalizedPath === '/audit' || normalizedPath === '/history'
+        ? 'audit'
+        : activeTab;
+  const effectiveAuditSubTab =
+    normalizedPath === '/history' ? 'history' : auditInitialSubTab;
 
   if (checkingSession) {
     return (
@@ -516,7 +635,7 @@ export default function App() {
       );
     }
 
-    if (unauthView === 'landing' && !isSettingsRoute) {
+    if (unauthView === 'landing' && normalizedPath === '/') {
       return (
         <LandingPageView
           serverStatus={serverStatus}
@@ -1026,14 +1145,14 @@ export default function App() {
         user={user}
         onBackWorkspace={() => {
           setAuditInitialSubTab('audit');
-          navigateTo('/');
+          navigateTo('/audit');
         }}
         onUserUpdated={(updatedUser) => setUser(updatedUser)}
         onManageApiKeys={() => {
           setActiveTab('audit');
           setAuditInitialSubTab('cicd');
           setAuditPrefill({ nonce: `cicd-${Date.now()}` });
-          navigateTo('/');
+          navigateTo('/audit');
         }}
         onAccountDeleted={() => {
           setStoredToken('');
@@ -1118,9 +1237,13 @@ export default function App() {
             <nav className="flex items-center gap-1 bg-zinc-950 p-1 rounded-lg border border-zinc-800">
               <button
                 type="button"
-                onClick={() => setActiveTab('audit')}
+                onClick={() => {
+                  setActiveTab('audit');
+                  setAuditInitialSubTab('audit');
+                  navigateTo('/audit');
+                }}
                 className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold transition cursor-pointer whitespace-nowrap ${
-                  activeTab === 'audit'
+                  effectiveActiveTab === 'audit'
                     ? 'bg-emerald-500 text-zinc-950'
                     : 'text-zinc-400 hover:text-zinc-200'
                 }`}
@@ -1131,9 +1254,12 @@ export default function App() {
 
               <button
                 type="button"
-                onClick={() => setActiveTab('blueprint')}
+                onClick={() => {
+                  setActiveTab('blueprint');
+                  navigateTo('/blueprint');
+                }}
                 className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold transition cursor-pointer whitespace-nowrap ${
-                  activeTab === 'blueprint'
+                  effectiveActiveTab === 'blueprint'
                     ? 'bg-emerald-500 text-zinc-950'
                     : 'text-zinc-400 hover:text-zinc-200'
                 }`}
@@ -1168,9 +1294,14 @@ export default function App() {
 
       {/* Active V3 Workspace */}
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-6">
-        {activeTab === 'audit' ? (
+        {effectiveActiveTab === 'audit' ? (
           <AuditWorkspaceErrorBoundary key={auditPrefill?.nonce || 'default'}>
-            <AuditWorkspace prefillProject={auditPrefill} initialSubTab={auditInitialSubTab} />
+            <AuditWorkspace
+              prefillProject={auditPrefill}
+              initialSubTab={auditInitialSubTab}
+              controlledSubTab={effectiveAuditSubTab}
+              onSubTabChange={handleAuditSubTabChange}
+            />
           </AuditWorkspaceErrorBoundary>
         ) : (
           <BlueprintWorkspace onLaunchAudit={handleLaunchAuditFromBlueprint} />
