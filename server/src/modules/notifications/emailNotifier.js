@@ -190,6 +190,74 @@ export async function sendContactEmail(
   };
 }
 
+/**
+ * Sends a scheduled post-launch drift alert email when readiness regresses or new issues appear.
+ */
+export async function sendDriftAlertEmail(
+  {
+    toEmail,
+    projectName = 'Project',
+    liveUrl = '',
+    previousScore = null,
+    currentScore = 0,
+    newFindingsCount = 0,
+    reasons = [],
+    dashboardUrl = '',
+  },
+  { sendEmailFn = sendBrevoEmail } = {}
+) {
+  const cleanRecipient = String(toEmail || '').trim();
+  if (!cleanRecipient || !String(process.env.BREVO_API_KEY || '').trim()) {
+    return { sent: false, reason: 'Email recipient or BREVO_API_KEY missing.' };
+  }
+
+  const safeProjectName = stripHtmlTags(projectName) || 'Project';
+  const safeUrl = stripHtmlTags(liveUrl);
+  const safeReasons = Array.isArray(reasons) ? reasons.map((r) => stripHtmlTags(r)).filter(Boolean) : [];
+  const scoreSummary =
+    typeof previousScore === 'number'
+      ? `${previousScore}/100 -> ${currentScore}/100`
+      : `${currentScore}/100`;
+
+  const reasonsHtml = safeReasons.length
+    ? `<ul>${safeReasons.map((r) => `<li>${escapeHtml(r)}</li>`).join('')}</ul>`
+    : '<p>Drift threshold triggered during scheduled live audit.</p>';
+
+  const reasonsText = safeReasons.length
+    ? safeReasons.map((r) => `- ${r}`).join('\n')
+    : '- Drift threshold triggered during scheduled live audit.';
+
+  const targetDashboard =
+    dashboardUrl ||
+    String(process.env.CLIENT_URL || 'https://shipcheck-sigma.vercel.app')
+      .split(',')[0]
+      .trim()
+      .replace(/\/+$/, '') + '/audit';
+
+  await sendEmailFn({
+    toEmail: cleanRecipient,
+    senderName: 'ShipCheck Drift Monitor',
+    subject: `[ShipCheck Drift Alert] ${safeProjectName} readiness ${scoreSummary}`,
+    htmlContent: `
+      <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; line-height: 1.6; color: #18181b;">
+        <h2 style="margin-bottom: 8px; color: #b45309;">Post-Launch Drift Detected: ${escapeHtml(safeProjectName)}</h2>
+        <p style="margin: 4px 0;"><strong>Target URL:</strong> ${escapeHtml(safeUrl)}</p>
+        <p style="margin: 4px 0;"><strong>Readiness Score:</strong> ${escapeHtml(scoreSummary)}</p>
+        <p style="margin: 4px 0;"><strong>New Regressions:</strong> ${Number(newFindingsCount || 0)}</p>
+        <div style="margin: 12px 0;">${reasonsHtml}</div>
+        <p style="margin-top: 16px;">
+          <a href="${escapeHtml(targetDashboard)}" style="display: inline-block; background: #10b981; color: #09090b; font-weight: 600; text-decoration: none; padding: 10px 18px; border-radius: 8px;">
+            Inspect Audit Report
+          </a>
+        </p>
+      </div>
+    `,
+    textContent: `Post-Launch Drift Detected: ${safeProjectName}\nTarget URL: ${safeUrl}\nReadiness Score: ${scoreSummary}\nNew Regressions: ${Number(newFindingsCount || 0)}\n\nReasons:\n${reasonsText}\n\nInspect report: ${targetDashboard}`,
+  });
+
+  return { sent: true };
+}
+
 export const contactLimiter = createSlidingWindowLimiter({
   maxRequests: 5,
   windowMs: 15 * 60 * 1000,

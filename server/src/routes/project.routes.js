@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import pool from '../config/db.js';
 import { authenticate } from '../middleware/auth.js';
-import { loadTestLimiter } from '../middleware/rateLimiter.js';
+import { createSlidingWindowLimiter, loadTestLimiter } from '../middleware/rateLimiter.js';
 import { ssrfGuard, validatePublicUrl } from '../middleware/ssrfGuard.js';
 import {
   acquireLoadLock,
@@ -19,19 +19,30 @@ import {
   validateWebhookUrl,
 } from '../modules/notifications/webhookNotifier.js';
 import { normalizeWorkspaceGroup } from '../modules/projects/workspaceGroup.js';
+import {
+  ensureProjectMonitorColumns,
+  runProjectDriftCheck,
+  validateMonitorConfigInput,
+} from '../modules/monitoring/driftMonitor.js';
 
 const router = Router();
 
+const driftMonitorRunLimiter = createSlidingWindowLimiter({
+  maxRequests: 5,
+  windowMs: 15 * 60 * 1000,
+  message: 'Drift check rate limit reached. Please wait before running another manual drift check.',
+});
+
 let projectGroupColumnEnsured = false;
-async function ensureProjectGroupColumn() {
-  if (projectGroupColumnEnsured) return;
-
-  await pool.query(`
-    ALTER TABLE projects
-      ADD COLUMN IF NOT EXISTS workspace_group TEXT;
-  `);
-
-  projectGroupColumnEnsured = true;
+async function ensureProjectColumns() {
+  if (!projectGroupColumnEnsured) {
+    await pool.query(`
+      ALTER TABLE projects
+        ADD COLUMN IF NOT EXISTS workspace_group TEXT;
+    `);
+    projectGroupColumnEnsured = true;
+  }
+  await ensureProjectMonitorColumns(pool);
 }
 
 const githubRepoRegex = /^https:\/\/github\.com\/[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+(\.git)?\/?$/;
@@ -86,13 +97,32 @@ const updateProjectSchema = z
   });
 
 function formatProjectResponse(project) {
-  const { alert_webhook_url, workspace_group = null, ...rest } = project;
+  const {
+    alert_webhook_url,
+    workspace_group = null,
+    monitor_frequency = 'off',
+    monitor_last_run_at = null,
+    monitor_next_run_at = null,
+    monitor_last_status = null,
+    monitor_last_score = null,
+    monitor_alert_email = true,
+    ...rest
+  } = project;
   const hasWebhook = Boolean(alert_webhook_url && String(alert_webhook_url).trim());
   const normalizedGroup = workspace_group ?? null;
   return {
     ...rest,
     workspace_group: normalizedGroup,
     workspaceGroup: normalizedGroup,
+    monitorFrequency: monitor_frequency || 'off',
+    monitorLastRunAt: monitor_last_run_at || null,
+    monitorNextRunAt: monitor_next_run_at || null,
+    monitorLastStatus: monitor_last_status || null,
+    monitorLastScore:
+      monitor_last_score !== null && monitor_last_score !== undefined
+        ? Number(monitor_last_score)
+        : null,
+    monitorAlertEmail: monitor_alert_email !== false,
     has_alert_webhook: hasWebhook,
     alert_webhook_masked: hasWebhook ? maskWebhookUrl(alert_webhook_url) : '',
     verification_meta_tag: `<meta name="shipcheck-verify" content="${project.verification_token}" />`,
@@ -118,12 +148,14 @@ router.post('/', ssrfGuard, async (req, res, next) => {
   );
 
   try {
-    await ensureProjectGroupColumn();
+    await ensureProjectColumns();
     const { rows } = await pool.query(
       `INSERT INTO projects (user_id, name, repo_url, live_url, workspace_group)
        VALUES ($1, $2, $3, $4, $5)
        RETURNING id, user_id, name, repo_url, live_url, workspace_group, alert_webhook_url,
-                 verification_token, is_verified, verified_at, created_at`,
+                 verification_token, is_verified, verified_at, created_at,
+                 monitor_frequency, monitor_last_run_at, monitor_next_run_at,
+                 monitor_last_status, monitor_last_score, monitor_alert_email`,
       [req.user.id, name, repo_url, live_url, workspaceGroup]
     );
 
@@ -138,7 +170,7 @@ router.post('/', ssrfGuard, async (req, res, next) => {
 // GET /api/projects
 router.get('/', async (req, res, next) => {
   try {
-    await ensureProjectGroupColumn();
+    await ensureProjectColumns();
     const { rows } = await pool.query(
       `SELECT
          p.id,
@@ -150,6 +182,12 @@ router.get('/', async (req, res, next) => {
          p.verification_token,
          p.is_verified,
          p.verified_at,
+         p.monitor_frequency,
+         p.monitor_last_run_at,
+         p.monitor_next_run_at,
+         p.monitor_last_status,
+         p.monitor_last_score,
+         p.monitor_alert_email,
          p.created_at,
          s.id AS latest_scan_id,
          s.readiness_score AS latest_score,
@@ -207,10 +245,12 @@ router.get('/:id', async (req, res, next) => {
   }
 
   try {
-    await ensureProjectGroupColumn();
+    await ensureProjectColumns();
     const { rows } = await pool.query(
       `SELECT id, user_id, name, repo_url, live_url, workspace_group, alert_webhook_url,
-              verification_token, is_verified, verified_at, created_at
+              verification_token, is_verified, verified_at, created_at,
+              monitor_frequency, monitor_last_run_at, monitor_next_run_at,
+              monitor_last_status, monitor_last_score, monitor_alert_email
        FROM projects
        WHERE id = $1 AND user_id = $2`,
       [idCheck.data, req.user.id]
@@ -438,7 +478,7 @@ async function handleUpdateProjectRoute(req, res, next) {
   }
 
   try {
-    await ensureProjectGroupColumn();
+    await ensureProjectColumns();
     const existingRes = await pool.query(
       `SELECT id, name, repo_url, live_url, workspace_group, is_verified, verified_at
        FROM projects
@@ -476,7 +516,9 @@ async function handleUpdateProjectRoute(req, res, next) {
            verified_at = $6
        WHERE id = $7 AND user_id = $8
        RETURNING id, user_id, name, repo_url, live_url, workspace_group, alert_webhook_url,
-                 verification_token, is_verified, verified_at, created_at`,
+                 verification_token, is_verified, verified_at, created_at,
+                 monitor_frequency, monitor_last_run_at, monitor_next_run_at,
+                 monitor_last_status, monitor_last_score, monitor_alert_email`,
       [
         nextName,
         nextRepoUrl,
@@ -534,7 +576,9 @@ router.patch('/:id/webhook', async (req, res, next) => {
          SET alert_webhook_url = NULL
          WHERE id = $1 AND user_id = $2
          RETURNING id, user_id, name, repo_url, live_url, workspace_group, alert_webhook_url,
-                   verification_token, is_verified, verified_at, created_at`,
+                   verification_token, is_verified, verified_at, created_at,
+                   monitor_frequency, monitor_last_run_at, monitor_next_run_at,
+                   monitor_last_status, monitor_last_score, monitor_alert_email`,
         [projectId, userId]
       );
       if (!cleared.rows[0]) {
@@ -553,7 +597,9 @@ router.patch('/:id/webhook', async (req, res, next) => {
        SET alert_webhook_url = $1
        WHERE id = $2 AND user_id = $3
        RETURNING id, user_id, name, repo_url, live_url, workspace_group, alert_webhook_url,
-                 verification_token, is_verified, verified_at, created_at`,
+                 verification_token, is_verified, verified_at, created_at,
+                 monitor_frequency, monitor_last_run_at, monitor_next_run_at,
+                 monitor_last_status, monitor_last_score, monitor_alert_email`,
       [validation.url, projectId, userId]
     );
     if (!updated.rows[0]) {
@@ -639,6 +685,117 @@ router.delete('/:id', async (req, res, next) => {
 
     return res.status(200).json({ message: 'Project deleted successfully' });
   } catch (err) {
+    return next(err);
+  }
+});
+
+// PATCH /api/projects/:id/monitor
+router.patch('/:id/monitor', async (req, res, next) => {
+  const idCheck = uuidParamSchema.safeParse(req.params.id);
+  if (!idCheck.success) {
+    return res.status(400).json({ error: 'Invalid project ID' });
+  }
+
+  try {
+    await ensureProjectColumns();
+    const projectRes = await pool.query(
+      `SELECT id, user_id, name, repo_url, live_url, workspace_group, alert_webhook_url,
+              verification_token, is_verified, verified_at, created_at,
+              monitor_frequency, monitor_last_run_at, monitor_next_run_at,
+              monitor_last_status, monitor_last_score, monitor_alert_email
+       FROM projects
+       WHERE id = $1 AND user_id = $2`,
+      [idCheck.data, req.user.id]
+    );
+
+    const project = projectRes.rows[0];
+    if (!project) {
+      return res.status(404).json({ error: 'Project not found' });
+    }
+
+    const validation = validateMonitorConfigInput({
+      project,
+      frequency: req.body?.frequency ?? project.monitor_frequency ?? 'off',
+      alertEmail: req.body?.alertEmail ?? project.monitor_alert_email ?? true,
+    });
+    if (!validation.valid) {
+      return res.status(validation.statusCode).json({ error: validation.error });
+    }
+
+    const { rows } = await pool.query(
+      `UPDATE projects
+       SET monitor_frequency = $1,
+           monitor_alert_email = $2,
+           monitor_next_run_at = $3
+       WHERE id = $4 AND user_id = $5
+       RETURNING id, user_id, name, repo_url, live_url, workspace_group, alert_webhook_url,
+                 verification_token, is_verified, verified_at, created_at,
+                 monitor_frequency, monitor_last_run_at, monitor_next_run_at,
+                 monitor_last_status, monitor_last_score, monitor_alert_email`,
+      [
+        validation.frequency,
+        validation.alertEmail,
+        validation.nextRunAt ? validation.nextRunAt.toISOString() : null,
+        project.id,
+        req.user.id,
+      ]
+    );
+
+    return res.status(200).json({
+      project: formatProjectResponse(rows[0]),
+    });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// POST /api/projects/:id/monitor/run
+router.post('/:id/monitor/run', driftMonitorRunLimiter, async (req, res, next) => {
+  const idCheck = uuidParamSchema.safeParse(req.params.id);
+  if (!idCheck.success) {
+    return res.status(400).json({ error: 'Invalid project ID' });
+  }
+
+  try {
+    await ensureProjectColumns();
+    const projectRes = await pool.query(
+      `SELECT id, user_id, name, repo_url, live_url, workspace_group, alert_webhook_url,
+              verification_token, is_verified, verified_at, created_at,
+              monitor_frequency, monitor_last_run_at, monitor_next_run_at,
+              monitor_last_status, monitor_last_score, monitor_alert_email
+       FROM projects
+       WHERE id = $1 AND user_id = $2`,
+      [idCheck.data, req.user.id]
+    );
+
+    const project = projectRes.rows[0];
+    if (!project) {
+      return res.status(404).json({ error: 'Project not found' });
+    }
+
+    if (!String(project.live_url || '').trim()) {
+      return res.status(400).json({
+        error: 'Add a Live Deployment URL to this project before running a drift check.',
+      });
+    }
+
+    const result = await runProjectDriftCheck(pool, project);
+    return res.status(200).json({
+      ok: true,
+      status: result.status,
+      score: result.score,
+      previousScore: result.previousScore,
+      driftDetected: result.driftDetected,
+      reasons: result.reasons,
+      newFindingsCount: result.newFindingsCount,
+      nextRunAt: result.nextRunAt,
+      project: formatProjectResponse(result.project),
+      scan: result.scan,
+    });
+  } catch (err) {
+    if (err?.statusCode) {
+      return res.status(err.statusCode).json({ error: err.message });
+    }
     return next(err);
   }
 });

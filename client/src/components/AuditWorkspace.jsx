@@ -726,6 +726,11 @@ export default function AuditWorkspace({
   const [prPreviewMarkdown, setPrPreviewMarkdown] = useState('');
   const [prPreviewError, setPrPreviewError] = useState('');
   const [copiedPrPreview, setCopiedPrPreview] = useState(false);
+  const [monitorFrequency, setMonitorFrequency] = useState('off');
+  const [monitorAlertEmail, setMonitorAlertEmail] = useState(true);
+  const [savingMonitor, setSavingMonitor] = useState(false);
+  const [runningMonitor, setRunningMonitor] = useState(false);
+  const [monitorFeedback, setMonitorFeedback] = useState(null);
   const [expandedDiffKeys, setExpandedDiffKeys] = useState({});
   const [copiedDiffKey, setCopiedDiffKey] = useState('');
 
@@ -822,6 +827,8 @@ export default function AuditWorkspace({
           setIsLabelManuallyEdited(Boolean(first.name));
           setRepoUrl(first.repo_url || '');
           setLiveUrl(first.live_url || '');
+          setMonitorFrequency(first.monitorFrequency || 'off');
+          setMonitorAlertEmail(first.monitorAlertEmail !== false);
         }
 
         if (scanList.length > 0) {
@@ -1075,17 +1082,22 @@ export default function AuditWorkspace({
     setLoadTestError('');
     setWebhookUrlInput('');
     setWebhookFeedback(null);
+    setMonitorFeedback(null);
     const found = projects.find((p) => p.id === id);
     if (found) {
       setProjectName(found.name || '');
       setIsLabelManuallyEdited(Boolean(found.name));
       setRepoUrl(found.repo_url || '');
       setLiveUrl(found.live_url || '');
+      setMonitorFrequency(found.monitorFrequency || 'off');
+      setMonitorAlertEmail(found.monitorAlertEmail !== false);
     } else {
       setProjectName('');
       setIsLabelManuallyEdited(false);
       setRepoUrl('');
       setLiveUrl('');
+      setMonitorFrequency('off');
+      setMonitorAlertEmail(true);
     }
   }
 
@@ -1143,6 +1155,9 @@ export default function AuditWorkspace({
       setLoadTestError('');
       setWebhookUrlInput('');
       setWebhookFeedback(null);
+      setMonitorFeedback(null);
+      setMonitorFrequency(created.monitorFrequency || 'off');
+      setMonitorAlertEmail(created.monitorAlertEmail !== false);
       setProjectName(created.name || '');
       setRepoUrl(created.repo_url || '');
       setLiveUrl(created.live_url || '');
@@ -1218,6 +1233,9 @@ export default function AuditWorkspace({
       setLoadTestError('');
       setWebhookUrlInput('');
       setWebhookFeedback(null);
+      setMonitorFeedback(null);
+      setMonitorFrequency(created.monitorFrequency || 'off');
+      setMonitorAlertEmail(created.monitorAlertEmail !== false);
       setPolishAuditError('');
     } catch (err) {
       setProjectFormError(err.message || 'Failed to delete project.');
@@ -1581,6 +1599,89 @@ export default function AuditWorkspace({
       setTimeout(() => setCopiedPrPreview(false), 2000);
     } catch (err) {
       setPrPreviewError(err.message || 'Failed to copy PR comment Markdown.');
+    }
+  }
+
+  async function handleSaveMonitorSchedule() {
+    const projectId = selectedProject?.id;
+    if (!projectId || savingMonitor) return;
+
+    setSavingMonitor(true);
+    setMonitorFeedback(null);
+
+    try {
+      const data = await apiRequest(`/api/projects/${projectId}/monitor`, {
+        method: 'PATCH',
+        body: {
+          frequency: monitorFrequency,
+          alertEmail: monitorAlertEmail,
+        },
+      });
+
+      if (data?.project) {
+        setProjects((prev) =>
+          prev.map((project) => (project.id === projectId ? { ...project, ...data.project } : project))
+        );
+        setMonitorFrequency(data.project.monitorFrequency || 'off');
+        setMonitorAlertEmail(data.project.monitorAlertEmail !== false);
+      }
+
+      setMonitorFeedback({
+        type: 'success',
+        text:
+          monitorFrequency === 'off'
+            ? 'Scheduled drift monitoring disabled.'
+            : `Scheduled drift monitoring saved (${monitorFrequency}).`,
+      });
+    } catch (err) {
+      setMonitorFeedback({
+        type: 'error',
+        text: err.message || 'Failed to update drift monitoring schedule.',
+      });
+    } finally {
+      setSavingMonitor(false);
+    }
+  }
+
+  async function handleRunDriftCheckNow() {
+    const projectId = selectedProject?.id;
+    if (!projectId || runningMonitor) return;
+
+    setRunningMonitor(true);
+    setMonitorFeedback(null);
+
+    try {
+      const data = await apiRequest(`/api/projects/${projectId}/monitor/run`, {
+        method: 'POST',
+      });
+
+      if (data?.project) {
+        setProjects((prev) =>
+          prev.map((project) => (project.id === projectId ? { ...project, ...data.project } : project))
+        );
+      }
+      if (data?.scan) {
+        setScans((prev) => [data.scan, ...prev.filter((item) => item.id !== data.scan.id)]);
+        activateScan(data.scan);
+        setSeverityFilter('all');
+      }
+
+      const reasonsText =
+        Array.isArray(data?.reasons) && data.reasons.length > 0 ? ` ${data.reasons.join(' ')}` : '';
+
+      setMonitorFeedback({
+        type: data?.driftDetected ? 'warning' : 'success',
+        text: data?.driftDetected
+          ? `Drift Detected (${data?.score ?? 0}/100).${reasonsText}`
+          : `Healthy — live deployment scored ${data?.score ?? 0}/100 with no regressions.`,
+      });
+    } catch (err) {
+      setMonitorFeedback({
+        type: 'error',
+        text: err.message || 'Failed to execute drift check.',
+      });
+    } finally {
+      setRunningMonitor(false);
     }
   }
 
@@ -3450,7 +3551,8 @@ export default function AuditWorkspace({
         </div>
 
         {selectedProject?.id ? (
-          <div className="rounded-2xl bg-zinc-900/80 border border-zinc-800 p-5 space-y-4">
+          <div className="space-y-5">
+            <div className="rounded-2xl bg-zinc-900/80 border border-zinc-800 p-5 space-y-4">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <Bell className="w-4 h-4 text-emerald-400" />
@@ -3581,14 +3683,188 @@ export default function AuditWorkspace({
               </div>
             )}
             </div>
-          ) : (
+
+            {/* Scheduled Post-Launch Drift Monitor */}
+            <div className="rounded-2xl bg-zinc-900/80 border border-zinc-800 p-5 space-y-4">
+              {(() => {
+                const savedFreq = selectedProject.monitorFrequency || 'off';
+                const isDrift = selectedProject.monitorLastStatus === 'drift';
+                const statusBadge = isDrift
+                  ? {
+                      label: 'Drift Detected',
+                      classes: 'bg-amber-500/15 text-amber-300 border-amber-500/30',
+                    }
+                  : savedFreq === 'daily'
+                    ? {
+                        label: 'Healthy · Daily',
+                        classes: 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30',
+                      }
+                    : savedFreq === 'weekly'
+                      ? {
+                          label: 'Healthy · Weekly',
+                          classes: 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30',
+                        }
+                      : {
+                          label: 'Monitoring Off',
+                          classes: 'bg-zinc-950 text-zinc-400 border-zinc-800',
+                        };
+
+                return (
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <Activity className="w-4 h-4 text-emerald-400" />
+                      <h2 className="text-sm font-semibold text-zinc-100">
+                        Scheduled Post-Launch Drift Monitor
+                      </h2>
+                    </div>
+                    <span
+                      className={`text-[11px] font-mono px-2 py-0.5 rounded border ${statusBadge.classes}`}
+                    >
+                      {statusBadge.label}
+                    </span>
+                  </div>
+                );
+              })()}
+
+              <p className="text-xs text-zinc-400">
+                Automatically re-audit your live deployment for security header drift, SSL/edge
+                regressions, or broken trust checks and alert you when readiness drops.
+              </p>
+
+              <div className="grid grid-cols-3 gap-2 rounded-xl bg-zinc-950 border border-zinc-800 p-3 text-xs">
+                <div>
+                  <span className="block text-[10px] font-mono uppercase text-zinc-500">
+                    Last Check
+                  </span>
+                  <span className="font-mono text-zinc-200 tabular-nums">
+                    {selectedProject.monitorLastRunAt
+                      ? formatScanTimestamp(selectedProject.monitorLastRunAt)
+                      : 'Never'}
+                  </span>
+                </div>
+                <div>
+                  <span className="block text-[10px] font-mono uppercase text-zinc-500">
+                    Next Scheduled Run
+                  </span>
+                  <span className="font-mono text-zinc-200 tabular-nums">
+                    {selectedProject.monitorNextRunAt
+                      ? formatScanTimestamp(selectedProject.monitorNextRunAt)
+                      : 'Off'}
+                  </span>
+                </div>
+                <div>
+                  <span className="block text-[10px] font-mono uppercase text-zinc-500">
+                    Last Drift Score
+                  </span>
+                  <span className="font-mono text-zinc-200 tabular-nums">
+                    {selectedProject.monitorLastScore !== null &&
+                    selectedProject.monitorLastScore !== undefined
+                      ? `${selectedProject.monitorLastScore}/100`
+                      : '—'}
+                  </span>
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                <span className="block text-[11px] font-medium text-zinc-400">
+                  Monitoring Frequency
+                </span>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {[
+                    { key: 'off', label: 'Off' },
+                    { key: 'daily', label: 'Daily (24h)' },
+                    { key: 'weekly', label: 'Weekly (7d)' },
+                  ].map((option) => {
+                    const activeOpt = monitorFrequency === option.key;
+                    return (
+                      <button
+                        key={option.key}
+                        type="button"
+                        onClick={() => setMonitorFrequency(option.key)}
+                        className={`px-2.5 py-1.5 rounded-xl text-xs font-medium border transition cursor-pointer ${
+                          activeOpt
+                            ? 'bg-emerald-500/15 border-emerald-500/50 text-emerald-300 font-semibold'
+                            : 'bg-zinc-950 border-zinc-800 text-zinc-400 hover:text-zinc-200 hover:border-zinc-700'
+                        }`}
+                      >
+                        {option.label}
+                      </button>
+                    );
+                  })}
+                </div>
+                {!selectedProject.live_url && (
+                  <p className="text-[11px] text-amber-300">
+                    Add a Live Deployment URL to this project before enabling scheduled drift
+                    monitoring.
+                  </p>
+                )}
+              </div>
+
+              <label className="flex items-center gap-2 text-xs text-zinc-300 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={monitorAlertEmail}
+                  onChange={(e) => setMonitorAlertEmail(e.target.checked)}
+                  className="rounded border-zinc-700 bg-zinc-950 text-emerald-500 accent-emerald-500 focus:ring-emerald-500"
+                />
+                <span>Send Brevo email alert on score drop or new regressions</span>
+              </label>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleSaveMonitorSchedule}
+                  disabled={savingMonitor}
+                  className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 text-emerald-400 border border-emerald-500/30 disabled:opacity-50 font-semibold text-xs transition cursor-pointer"
+                >
+                  {savingMonitor ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Clock className="w-3.5 h-3.5" />
+                  )}
+                  {savingMonitor ? 'Saving...' : 'Save Schedule'}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleRunDriftCheckNow}
+                  disabled={runningMonitor || !selectedProject.live_url}
+                  className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 disabled:opacity-50 border border-zinc-700 text-xs font-medium text-zinc-200 transition cursor-pointer"
+                >
+                  {runningMonitor ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-400" />
+                  ) : (
+                    <Play className="w-3.5 h-3.5 text-emerald-400" />
+                  )}
+                  {runningMonitor ? 'Checking Live Drift...' : 'Run Drift Check Now'}
+                </button>
+              </div>
+
+              {monitorFeedback && (
+                <div
+                  role={monitorFeedback.type === 'error' ? 'alert' : 'status'}
+                  className={`rounded-xl px-3 py-2 text-xs border ${
+                    monitorFeedback.type === 'success'
+                      ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+                      : monitorFeedback.type === 'warning'
+                        ? 'bg-amber-500/10 border-amber-500/30 text-amber-200'
+                        : 'bg-red-500/10 border-red-500/30 text-red-300'
+                  }`}
+                >
+                  {monitorFeedback.text}
+                </div>
+              )}
+            </div>
+          </div>
+        ) : (
             <div className="rounded-2xl bg-zinc-900/80 border border-zinc-800 p-5 space-y-2">
               <div className="flex items-center gap-2">
                 <Bell className="w-4 h-4 text-zinc-500" />
                 <h2 className="text-sm font-semibold text-zinc-200">Release Gate Alerts</h2>
               </div>
               <p className="text-xs text-zinc-400">
-                Select a saved project above to configure Discord or Slack Release Gate Alerts.
+                Select a saved project above to configure Discord or Slack Release Gate Alerts and
+                Scheduled Drift Monitoring.
               </p>
             </div>
           )}

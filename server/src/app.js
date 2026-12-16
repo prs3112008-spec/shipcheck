@@ -9,7 +9,9 @@ import scanRoutes from './routes/scan.routes.js';
 import publicRoutes from './routes/public.routes.js';
 import apiKeysRoutes from './routes/apiKeys.routes.js';
 import githubRoutes from './routes/github.routes.js';
+import pool from './config/db.js';
 import { registerTrustEndpoints, SECURITY_TXT_CONTENT } from './modules/public/trustEndpoints.js';
+import { startDriftMonitorScheduler } from './modules/monitoring/driftMonitor.js';
 
 const app = express();
 
@@ -40,6 +42,10 @@ app.use(
 export { SECURITY_TXT_CONTENT };
 
 registerTrustEndpoints(app);
+
+if (!process.argv.some((arg) => /\.test\.js$/i.test(arg)) && process.env.DISABLE_DRIFT_SCHEDULER !== 'true') {
+  startDriftMonitorScheduler(pool);
+}
 
 app.use(express.json({ limit: '1mb' }));
 app.use('/api', apiLimiter);
