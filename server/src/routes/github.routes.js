@@ -1,6 +1,8 @@
 import { Router } from 'express';
+import { z } from 'zod';
 import pool from '../config/db.js';
 import { authenticate } from '../middleware/auth.js';
+import { buildPrAuditCommentMarkdown } from '../modules/github/prCommentBot.js';
 import {
   buildGithubAuthorizeUrl,
   buildGithubRedirectUri,
@@ -242,6 +244,122 @@ router.delete('/disconnect', authenticate, async (req, res, next) => {
     );
 
     return res.status(200).json({ ok: true });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+const prPreviewUuidSchema = z.string().uuid('Invalid UUID format');
+
+// POST /api/github/pr-preview
+router.post('/pr-preview', authenticate, async (req, res, next) => {
+  const rawScanId = typeof req.body?.scanId === 'string' ? req.body.scanId.trim() : '';
+  const rawProjectId = typeof req.body?.projectId === 'string' ? req.body.projectId.trim() : '';
+  const rawMinScore = req.body?.minScore;
+  const threshold =
+    rawMinScore !== undefined && rawMinScore !== null && Number.isFinite(Number(rawMinScore))
+      ? Math.max(0, Math.min(100, Math.round(Number(rawMinScore))))
+      : 80;
+
+  if (rawScanId && !prPreviewUuidSchema.safeParse(rawScanId).success) {
+    return res.status(400).json({ error: 'Invalid scanId UUID.' });
+  }
+  if (rawProjectId && !prPreviewUuidSchema.safeParse(rawProjectId).success) {
+    return res.status(400).json({ error: 'Invalid projectId UUID.' });
+  }
+
+  try {
+    let row = null;
+    if (rawScanId) {
+      const { rows } = await pool.query(
+        `SELECT project_name, overall_score, code_score, live_score, verdict,
+                public_slug, is_public, report_json
+         FROM scan_runs
+         WHERE id = $1 AND user_id = $2
+         LIMIT 1`,
+        [rawScanId, req.user.id]
+      );
+      row = rows[0] || null;
+    } else if (rawProjectId) {
+      const { rows } = await pool.query(
+        `SELECT project_name, overall_score, code_score, live_score, verdict,
+                public_slug, is_public, report_json
+         FROM scan_runs
+         WHERE project_id = $1 AND user_id = $2
+         ORDER BY created_at DESC
+         LIMIT 1`,
+        [rawProjectId, req.user.id]
+      );
+      row = rows[0] || null;
+    } else {
+      const { rows } = await pool.query(
+        `SELECT project_name, overall_score, code_score, live_score, verdict,
+                public_slug, is_public, report_json
+         FROM scan_runs
+         WHERE user_id = $1
+         ORDER BY created_at DESC
+         LIMIT 1`,
+        [req.user.id]
+      );
+      row = rows[0] || null;
+    }
+
+    if (!row) {
+      const sampleMarkdown = buildPrAuditCommentMarkdown({
+        projectName: String(req.body?.projectName || 'Acme Web App'),
+        score: 86,
+        delta: 4,
+        threshold,
+        passed: 86 >= threshold,
+        codeScore: 90,
+        liveScore: 82,
+        counts: { critical: 0, high: 1, medium: 1, low: 0, info: 0 },
+        diffSummary: {
+          summary: { fixed_count: 2, new_count: 1, unchanged_count: 1 },
+        },
+        findings: [
+          {
+            module: 'edgeAndHeaders',
+            severity: 'high',
+            title: 'Missing Content-Security-Policy header',
+            target_location: 'https://app.example.com',
+            remediation_hint: 'Configure CSP and HSTS response headers in vercel.json.',
+          },
+          {
+            module: 'uxResilience',
+            severity: 'medium',
+            title: 'External target="_blank" link missing rel="noopener noreferrer"',
+            target_location: 'src/components/ExternalLink.jsx',
+            remediation_hint: 'Add rel="noopener noreferrer" to target="_blank" anchors.',
+          },
+        ],
+      });
+
+      return res.status(200).json({ markdown: sampleMarkdown, fromScan: false });
+    }
+
+    const report = row.report_json || {};
+    const frontendBase = getFrontendRedirectBase();
+    const reportUrl =
+      row.is_public && row.public_slug ? `${frontendBase}/report/${row.public_slug}` : '';
+    const score = Number(row.overall_score ?? 0);
+    const passed = row.verdict !== 'blocked' && score >= threshold;
+
+    const markdown = buildPrAuditCommentMarkdown({
+      projectName: row.project_name || 'Project',
+      score,
+      delta: typeof report.diff?.score_delta === 'number' ? report.diff.score_delta : null,
+      threshold,
+      passed,
+      findings: Array.isArray(report.findings) ? report.findings : [],
+      diffSummary: report.diff || null,
+      reportUrl,
+      codeScore: row.code_score,
+      liveScore: row.live_score,
+      counts: report.counts || null,
+    });
+
+    return res.status(200).json({ markdown, fromScan: true });
   } catch (err) {
     return next(err);
   }

@@ -52,6 +52,10 @@ app.use('/api/scans', scanRoutes);
 app.use('/api/public', publicRoutes);
 app.use('/api/keys', apiKeysRoutes);
 app.use('/api/github', githubRoutes);
+app.post('/api/ci/audit', (req, res, next) => {
+  req.url = '/run';
+  return scanRoutes(req, res, next);
+});
 
 // 404 Handler
 app.use((_req, res) => {

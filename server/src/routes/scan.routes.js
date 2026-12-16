@@ -23,6 +23,11 @@ import { calculateReadinessScore, attachAiFixPrompts } from '../modules/reportGe
 import { computeScanDiff } from '../modules/reportGen/diffEngine.js';
 import { sendReleaseGateWebhook } from '../modules/notifications/webhookNotifier.js';
 import { getUserGithubAccessToken } from '../modules/github/githubOAuth.js';
+import {
+  buildPrAuditCommentMarkdown,
+  parseGithubOwnerRepo,
+  postOrUpdatePrComment,
+} from '../modules/github/prCommentBot.js';
 
 const router = Router();
 
@@ -210,6 +215,18 @@ router.post('/run', scanLimiter, handleProjectZipUpload, async (req, res, next) 
   const failOnGate =
     req.body?.fail_on_gate === true ||
     String(req.body?.fail_on_gate || '').toLowerCase() === 'true';
+
+  const rawPrNumber = req.body?.prNumber ?? req.body?.pr_number;
+  const parsedPrNumber =
+    rawPrNumber !== undefined && rawPrNumber !== null && String(rawPrNumber).trim() !== ''
+      ? Number(rawPrNumber)
+      : null;
+  const validPrNumber =
+    Number.isInteger(parsedPrNumber) && parsedPrNumber > 0 ? parsedPrNumber : null;
+  const requestGithubToken =
+    typeof (req.body?.githubToken ?? req.body?.github_token) === 'string'
+      ? String(req.body?.githubToken ?? req.body?.github_token).trim()
+      : '';
 
   try {
     await ensureScanTables();
@@ -486,6 +503,15 @@ router.post('/run', scanLimiter, handleProjectZipUpload, async (req, res, next) 
       reason: gateReason,
     };
 
+    const clientOrigin = String(process.env.CLIENT_URL || 'https://shipcheck-sigma.vercel.app')
+      .split(',')[0]
+      .trim()
+      .replace(/\/+$/, '');
+    const publicReportUrl =
+      savedScan?.is_public && savedScan?.public_slug
+        ? `${clientOrigin}/report/${savedScan.public_slug}`
+        : '';
+
     let webhookAlert = { triggered: false, sent: false };
 
     if (project?.alert_webhook_url) {
@@ -500,15 +526,6 @@ router.post('/run', scanLimiter, handleProjectZipUpload, async (req, res, next) 
         if (isBlocked) reasons.push('Release blocked by critical findings');
         if (gateFailed) reasons.push(ciGate.reason);
         if (scoreRegressed) reasons.push(`Score regressed (${prevScore} -> ${overallScore})`);
-
-        const clientOrigin = String(process.env.CLIENT_URL || 'https://shipcheck-sigma.vercel.app')
-          .split(',')[0]
-          .trim()
-          .replace(/\/+$/, '');
-        const publicReportUrl =
-          savedScan?.is_public && savedScan?.public_slug
-            ? `${clientOrigin}/report/${savedScan.public_slug}`
-            : '';
 
         const delivery = await sendReleaseGateWebhook(project.alert_webhook_url, {
           projectName: project.name || projectName,
@@ -530,11 +547,64 @@ router.post('/run', scanLimiter, handleProjectZipUpload, async (req, res, next) 
       }
     }
 
+    let prComment = null;
+    if (validPrNumber) {
+      try {
+        const parsedOwnerRepo = parseGithubOwnerRepo(repoUrl || project?.repo_url);
+        if (!parsedOwnerRepo) {
+          prComment = {
+            posted: false,
+            reason: 'Could not determine GitHub owner/repository from repo_url.',
+          };
+        } else {
+          const effectiveToken =
+            requestGithubToken || (await getUserGithubAccessToken(pool, req.user.id));
+          if (!effectiveToken) {
+            prComment = {
+              posted: false,
+              reason: 'No GitHub token provided or connected to post PR comment.',
+            };
+          } else {
+            const commentBody = buildPrAuditCommentMarkdown({
+              projectName: project?.name || projectName,
+              score: overallScore,
+              delta:
+                typeof diffSummary?.score_delta === 'number'
+                  ? diffSummary.score_delta
+                  : null,
+              threshold: minScore,
+              passed: gatePassed,
+              findings: taggedFindings,
+              diffSummary,
+              reportUrl: publicReportUrl,
+              codeScore: scored.codeScore,
+              liveScore: scored.liveScore,
+              counts: scored.counts,
+            });
+
+            prComment = await postOrUpdatePrComment({
+              owner: parsedOwnerRepo.owner,
+              repo: parsedOwnerRepo.repo,
+              prNumber: validPrNumber,
+              token: effectiveToken,
+              body: commentBody,
+            });
+          }
+        }
+      } catch (prErr) {
+        prComment = {
+          posted: false,
+          reason: prErr?.message || 'Failed to post PR bot comment.',
+        };
+      }
+    }
+
     const statusCode = failOnGate && !gatePassed ? 422 : 201;
     return res.status(statusCode).json({
       scan: savedScan,
       ci_gate: ciGate,
       webhook_alert: webhookAlert,
+      ...(prComment ? { prComment } : {}),
     });
   } catch (err) {
     return next(err);

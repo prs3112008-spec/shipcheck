@@ -50,6 +50,7 @@ import {
   matchFindingToConfigKey,
 } from '../lib/configGenerators';
 import { deriveProjectName } from '../lib/projectNaming';
+import { generateFindingPatchDiff } from '../lib/patchDiffGenerator';
 import {
   buildWorkspaceGroupSummary,
   normalizeWorkspaceGroup,
@@ -267,25 +268,38 @@ function buildGitHubActionsWorkflow({
     '    branches: [main]',
     '  pull_request:',
     '    branches: [main]',
+    '    types: [opened, synchronize, reopened]',
     '  workflow_dispatch:',
+    '',
+    'permissions:',
+    '  pull-requests: write',
+    '  contents: read',
     '',
     'jobs:',
     '  shipcheck-audit:',
     '    runs-on: ubuntu-latest',
     '    steps:',
-    '      - name: Run ShipCheck Pre-Launch Audit',
+    '      - name: Run ShipCheck Pre-Launch Audit & PR Bot',
     '        env:',
     '          SHIPCHECK_API_KEY: ${{ secrets.SHIPCHECK_API_KEY }}',
+    '          PR_NUMBER: ${{ github.event.pull_request.number }}',
+    '          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}',
     '        run: |',
     '          if [ -z "$SHIPCHECK_API_KEY" ]; then',
     '            echo "Error: SHIPCHECK_API_KEY repository secret is not set."',
     '            exit 1',
     '          fi',
     '',
-    `          RESPONSE=$(curl -sS -w "\\n%{http_code}" -X POST "${apiBase}/api/scans/run" \\`,
+    '          PAYLOAD=$(jq -n \\',
+    `            --argjson base '${safeJsonPayload}' \\`,
+    '            --arg pr_num "$PR_NUMBER" \\',
+    '            --arg gh_token "$GITHUB_TOKEN" \\',
+    '            \'$base + (if ($pr_num | length) > 0 then {prNumber: ($pr_num | tonumber), githubToken: $gh_token} else {} end)\')',
+    '',
+    `          RESPONSE=$(curl -sS -w "\\n%{http_code}" -X POST "${apiBase}/api/ci/audit" \\`,
     '            -H "Authorization: Bearer $SHIPCHECK_API_KEY" \\',
     '            -H "Content-Type: application/json" \\',
-    `            -d '${safeJsonPayload}')`,
+    '            -d "$PAYLOAD")',
     '',
     '          HTTP_STATUS=$(echo "$RESPONSE" | tail -n1)',
     '          BODY=$(echo "$RESPONSE" | sed \'$d\')',
@@ -707,6 +721,13 @@ export default function AuditWorkspace({
   const [ciFailOnGate, setCiFailOnGate] = useState(true);
   const [copiedWorkflow, setCopiedWorkflow] = useState(false);
   const [workflowCopyError, setWorkflowCopyError] = useState('');
+  const [prPreviewOpen, setPrPreviewOpen] = useState(false);
+  const [prPreviewLoading, setPrPreviewLoading] = useState(false);
+  const [prPreviewMarkdown, setPrPreviewMarkdown] = useState('');
+  const [prPreviewError, setPrPreviewError] = useState('');
+  const [copiedPrPreview, setCopiedPrPreview] = useState(false);
+  const [expandedDiffKeys, setExpandedDiffKeys] = useState({});
+  const [copiedDiffKey, setCopiedDiffKey] = useState('');
 
   const generatedWorkflowYaml = buildGitHubActionsWorkflow({
     projectName,
@@ -1502,6 +1523,64 @@ export default function AuditWorkspace({
       setTimeout(() => setCopiedIdx(null), 2000);
     } catch (err) {
       setPromptCopyError(err.message || 'Failed to copy fix prompt to clipboard.');
+    }
+  }
+
+  function handleTogglePatchDiff(key) {
+    setExpandedDiffKeys((prev) => ({
+      ...prev,
+      [key]: !prev[key],
+    }));
+  }
+
+  async function handleCopyPatchDiff(diffText, key) {
+    setPromptCopyError('');
+    try {
+      await navigator.clipboard.writeText(diffText);
+      setCopiedDiffKey(key);
+      setTimeout(() => setCopiedDiffKey(''), 2000);
+    } catch (err) {
+      setPromptCopyError(err.message || 'Failed to copy patch diff to clipboard.');
+    }
+  }
+
+  async function handlePreviewPrComment() {
+    if (prPreviewLoading) return;
+    if (prPreviewOpen && prPreviewMarkdown) {
+      setPrPreviewOpen(false);
+      return;
+    }
+
+    setPrPreviewOpen(true);
+    setPrPreviewLoading(true);
+    setPrPreviewError('');
+    try {
+      const data = await apiRequest('/api/github/pr-preview', {
+        method: 'POST',
+        body: {
+          scanId: activeScan?.id || undefined,
+          projectId: selectedProject?.id || undefined,
+          minScore: Math.min(100, Math.max(0, Number(ciMinScore) || 80)),
+          projectName: activeReportProjectName,
+        },
+      });
+      setPrPreviewMarkdown(data?.markdown || '');
+    } catch (err) {
+      setPrPreviewError(err.message || 'Could not generate PR comment preview.');
+    } finally {
+      setPrPreviewLoading(false);
+    }
+  }
+
+  async function handleCopyPrPreview() {
+    if (!prPreviewMarkdown) return;
+    setPrPreviewError('');
+    try {
+      await navigator.clipboard.writeText(prPreviewMarkdown);
+      setCopiedPrPreview(true);
+      setTimeout(() => setCopiedPrPreview(false), 2000);
+    } catch (err) {
+      setPrPreviewError(err.message || 'Failed to copy PR comment Markdown.');
     }
   }
 
@@ -3318,6 +3397,56 @@ export default function AuditWorkspace({
               shipcheck.yml
             </button>
           </div>
+
+          <div className="pt-1 border-t border-zinc-800/80 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={handlePreviewPrComment}
+                disabled={prPreviewLoading}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-zinc-950 hover:bg-zinc-800 border border-zinc-800 text-xs font-medium text-zinc-200 transition cursor-pointer"
+              >
+                {prPreviewLoading ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-400" />
+                ) : (
+                  <GitBranch className="w-3.5 h-3.5 text-emerald-400" />
+                )}
+                {prPreviewOpen ? 'Hide PR Bot Comment Preview' : 'Preview PR Bot Comment'}
+              </button>
+
+              {prPreviewOpen && prPreviewMarkdown && (
+                <button
+                  type="button"
+                  onClick={handleCopyPrPreview}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-[11px] font-medium text-zinc-200 cursor-pointer"
+                >
+                  {copiedPrPreview ? (
+                    <>
+                      <Check className="w-3 h-3 text-emerald-400" />
+                      Copied Markdown
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="w-3 h-3" />
+                      Copy PR Comment Markdown
+                    </>
+                  )}
+                </button>
+              )}
+            </div>
+
+            {prPreviewError && (
+              <div className="rounded-xl bg-red-500/10 border border-red-500/30 px-3 py-2 text-xs text-red-300">
+                {prPreviewError}
+              </div>
+            )}
+
+            {prPreviewOpen && prPreviewMarkdown && (
+              <pre className="max-h-64 overflow-auto rounded-xl bg-zinc-950 border border-zinc-800 p-3 text-[11px] font-mono text-zinc-300 leading-relaxed whitespace-pre-wrap">
+                {prPreviewMarkdown}
+              </pre>
+            )}
+          </div>
         </div>
 
         {selectedProject?.id ? (
@@ -4080,60 +4209,128 @@ export default function AuditWorkspace({
                         <strong>Fix:</strong> {item.remediation_hint}
                       </p>
 
-                      {item.ai_fix_prompt ? (
-                        <div className="rounded-lg bg-zinc-950 border border-zinc-800 p-3 space-y-2">
-                          <div className="flex flex-wrap items-center justify-between gap-2">
-                            <span className="text-[11px] font-mono text-zinc-400">
-                              AI Editor Fix Prompt
-                            </span>
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              {matchedConfigKey && (
-                                <button
-                                  type="button"
-                                  onClick={() => handleOpenGeneratedConfig(matchedConfigKey, true)}
-                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-zinc-900 hover:bg-zinc-800 border border-emerald-500/30 text-[11px] font-medium text-emerald-400 cursor-pointer"
-                                >
-                                  <FileCode2 className="w-3 h-3" />
-                                  Generate {matchedConfigKey}
-                                </button>
-                              )}
-                              <button
-                                type="button"
-                                onClick={() => handleCopyPrompt(item.ai_fix_prompt, idx)}
-                                className="flex items-center gap-1 px-2.5 py-1 rounded bg-zinc-800 hover:bg-zinc-700 text-[11px] font-medium text-zinc-200 cursor-pointer"
-                              >
-                                {copiedIdx === idx ? (
-                                  <>
-                                    <Check className="w-3 h-3 text-emerald-400" />
-                                    Copied Prompt
-                                  </>
-                                ) : (
-                                  <>
-                                    <Copy className="w-3 h-3" />
-                                    Copy Fix Prompt
-                                  </>
-                                )}
-                              </button>
-                            </div>
-                          </div>
-                          <p className="text-xs font-mono text-zinc-300 whitespace-pre-wrap">
-                            {item.ai_fix_prompt}
-                          </p>
-                        </div>
-                      ) : (
-                        matchedConfigKey && (
-                          <div className="flex items-center justify-end">
+                      {(() => {
+                        const patchDiffText = generateFindingPatchDiff(item);
+                        const isDiffExpanded = Boolean(expandedDiffKeys[checklistKey]);
+                        const diffActionButtons = (
+                          <>
                             <button
                               type="button"
-                              onClick={() => handleOpenGeneratedConfig(matchedConfigKey, true)}
-                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-zinc-950 hover:bg-zinc-800 border border-emerald-500/30 text-[11px] font-medium text-emerald-400 cursor-pointer"
+                              onClick={() => handleTogglePatchDiff(checklistKey)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-[11px] font-medium text-zinc-200 cursor-pointer"
                             >
-                              <FileCode2 className="w-3 h-3" />
-                              Generate {matchedConfigKey}
+                              <FileCode2 className="w-3 h-3 text-emerald-400" />
+                              {isDiffExpanded ? 'Hide Patch Diff' : 'View Patch Diff'}
                             </button>
+                            <button
+                              type="button"
+                              onClick={() => handleCopyPatchDiff(patchDiffText, checklistKey)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-zinc-800 hover:bg-zinc-700 text-[11px] font-medium text-zinc-200 cursor-pointer"
+                            >
+                              {copiedDiffKey === checklistKey ? (
+                                <>
+                                  <Check className="w-3 h-3 text-emerald-400" />
+                                  Copied Diff
+                                </>
+                              ) : (
+                                <>
+                                  <Copy className="w-3 h-3" />
+                                  Copy Patch Diff
+                                </>
+                              )}
+                            </button>
+                          </>
+                        );
+
+                        return (
+                          <div className="space-y-2.5">
+                            {item.ai_fix_prompt ? (
+                              <div className="rounded-lg bg-zinc-950 border border-zinc-800 p-3 space-y-2">
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <span className="text-[11px] font-mono text-zinc-400">
+                                    AI Editor Fix Prompt
+                                  </span>
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    {matchedConfigKey && (
+                                      <button
+                                        type="button"
+                                        onClick={() => handleOpenGeneratedConfig(matchedConfigKey, true)}
+                                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-zinc-900 hover:bg-zinc-800 border border-emerald-500/30 text-[11px] font-medium text-emerald-400 cursor-pointer"
+                                      >
+                                        <FileCode2 className="w-3 h-3" />
+                                        Generate {matchedConfigKey}
+                                      </button>
+                                    )}
+                                    {diffActionButtons}
+                                    <button
+                                      type="button"
+                                      onClick={() => handleCopyPrompt(item.ai_fix_prompt, idx)}
+                                      className="flex items-center gap-1 px-2.5 py-1 rounded bg-zinc-800 hover:bg-zinc-700 text-[11px] font-medium text-zinc-200 cursor-pointer"
+                                    >
+                                      {copiedIdx === idx ? (
+                                        <>
+                                          <Check className="w-3 h-3 text-emerald-400" />
+                                          Copied Prompt
+                                        </>
+                                      ) : (
+                                        <>
+                                          <Copy className="w-3 h-3" />
+                                          Copy Fix Prompt
+                                        </>
+                                      )}
+                                    </button>
+                                  </div>
+                                </div>
+                                <p className="text-xs font-mono text-zinc-300 whitespace-pre-wrap">
+                                  {item.ai_fix_prompt}
+                                </p>
+                              </div>
+                            ) : (
+                              <div className="flex flex-wrap items-center justify-end gap-1.5">
+                                {matchedConfigKey && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleOpenGeneratedConfig(matchedConfigKey, true)}
+                                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-zinc-950 hover:bg-zinc-800 border border-emerald-500/30 text-[11px] font-medium text-emerald-400 cursor-pointer"
+                                  >
+                                    <FileCode2 className="w-3 h-3" />
+                                    Generate {matchedConfigKey}
+                                  </button>
+                                )}
+                                {diffActionButtons}
+                              </div>
+                            )}
+
+                            {isDiffExpanded && (
+                              <div className="rounded-lg bg-zinc-950 border border-zinc-800 overflow-hidden">
+                                <div className="px-3 py-1.5 border-b border-zinc-800 flex items-center justify-between text-[11px] font-mono text-zinc-400">
+                                  <span>Unified Patch Diff</span>
+                                  <span>Apply with git apply / patch</span>
+                                </div>
+                                <pre className="p-3 text-[11px] font-mono overflow-x-auto leading-relaxed">
+                                  {patchDiffText.split('\n').map((line, lineIdx) => {
+                                    const lineClass =
+                                      line.startsWith('+++') || line.startsWith('---')
+                                        ? 'text-zinc-200 font-semibold'
+                                        : line.startsWith('@@')
+                                          ? 'text-sky-400'
+                                          : line.startsWith('+')
+                                            ? 'text-emerald-300 bg-emerald-950/40 block px-1 -mx-1'
+                                            : line.startsWith('-')
+                                              ? 'text-red-300 bg-red-950/40 block px-1 -mx-1'
+                                              : 'text-zinc-400';
+                                    return (
+                                      <span key={lineIdx} className={`block ${lineClass}`}>
+                                        {line || ' '}
+                                      </span>
+                                    );
+                                  })}
+                                </pre>
+                              </div>
+                            )}
                           </div>
-                        )
-                      )}
+                        );
+                      })()}
                     </div>
                   );
                 })}
