@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   buildFixBundle,
+  createUnifiedDiffPreview,
   detectRepoLayout,
   isFindingAutoFixable,
   mapFindingToFixTarget,
@@ -96,9 +97,17 @@ test('buildFixBundle safely merges vercel.json headers while preserving existing
   assert.equal(parsedVercel.headers[0].source, '/assets/(.*)');
   const catchAll = parsedVercel.headers.find((h) => h.source === '/(.*)');
   assert.ok(catchAll);
-  assert.ok(catchAll.headers.some((h) => h.key === 'Strict-Transport-Security'));
-  assert.ok(catchAll.headers.some((h) => h.key === 'Content-Security-Policy'));
-  assert.match(mergedResult.prBodyMarkdown, /Preview Testing Reminder/i);
+  const headerMap = Object.fromEntries(catchAll.headers.map((h) => [h.key, h.value]));
+  assert.equal(headerMap['Strict-Transport-Security'], 'max-age=31536000; includeSubDomains');
+  assert.equal(headerMap['Permissions-Policy'], 'camera=(self), microphone=(self), geolocation=(self)');
+  assert.equal(headerMap['X-Content-Type-Options'], 'nosniff');
+  assert.equal(headerMap['X-Frame-Options'], 'DENY');
+  assert.equal(headerMap['Referrer-Policy'], 'strict-origin-when-cross-origin');
+  assert.ok(headerMap['Content-Security-Policy-Report-Only']);
+  assert.match(headerMap['Content-Security-Policy-Report-Only'], /font-src 'self' https: data:/);
+  assert.match(headerMap['Content-Security-Policy-Report-Only'], /worker-src 'self' blob:/);
+  assert.equal(headerMap['Content-Security-Policy'], undefined);
+  assert.match(mergedResult.prBodyMarkdown, /Content-Security-Policy-Report-Only/);
 
   const secChange = mergedResult.changes.find(
     (c) => c.path === 'public/.well-known/security.txt'
@@ -251,5 +260,45 @@ test('does not match or check off Unknown routes return HTTP 200 instead of 404 
   assert.match(consolidated.skipped[0].reason, /SPA routing vs\. server\/edge routes/i);
   assert.doesNotMatch(consolidated.prBodyMarkdown, /- \[x\][^\n]*Unknown routes return HTTP 200 instead of 404/);
   assert.match(consolidated.prBodyMarkdown, /### Skipped Items[\s\S]*Unknown routes return HTTP 200 instead of 404/);
+});
+
+test('createUnifiedDiffPreview preserves contiguous JSON context lines around changed hunks', () => {
+  const beforeJson = JSON.stringify(
+    {
+      framework: 'vite',
+      rewrites: [{ source: '/(.*)', destination: '/index.html' }],
+    },
+    null,
+    2
+  );
+  const afterJson = JSON.stringify(
+    {
+      framework: 'vite',
+      rewrites: [{ source: '/(.*)', destination: '/index.html' }],
+      headers: [
+        {
+          source: '/(.*)',
+          headers: [
+            { key: 'Strict-Transport-Security', value: 'max-age=31536000; includeSubDomains' },
+            { key: 'X-Content-Type-Options', value: 'nosniff' },
+          ],
+        },
+      ],
+    },
+    null,
+    2
+  );
+
+  const diff = createUnifiedDiffPreview('vercel.json', beforeJson, afterJson);
+  assert.match(diff, /^--- a\/vercel\.json/m);
+  assert.match(diff, /^\+\+\+ b\/vercel\.json/m);
+  assert.match(diff, /^@@ -\d+,\d+ \+\d+,\d+ @@/m);
+  // Preserves surrounding JSON context lines with leading space
+  assert.match(diff, /^ {7}"destination": "\/index\.html",?$/m);
+  assert.match(diff, /^ {5}\}$/m);
+  assert.match(diff, /^\+ {2}\],$/m);
+  assert.match(diff, /^\+ {2}"headers": \[$/m);
+  assert.match(diff, /^ {3}\]$/m);
+  assert.match(diff, /^ \}$/m);
 });
 

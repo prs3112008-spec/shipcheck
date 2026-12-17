@@ -19,15 +19,15 @@ export const MAX_BUNDLE_FILES = 10;
 export const MAX_FILE_BYTES = 64 * 1024;
 
 const SECURITY_HEADERS_REQUIRED = [
-  { key: 'Strict-Transport-Security', value: 'max-age=63072000; includeSubDomains; preload' },
+  { key: 'Strict-Transport-Security', value: 'max-age=31536000; includeSubDomains' },
   { key: 'X-Content-Type-Options', value: 'nosniff' },
   { key: 'X-Frame-Options', value: 'DENY' },
   { key: 'Referrer-Policy', value: 'strict-origin-when-cross-origin' },
-  { key: 'Permissions-Policy', value: 'camera=(), microphone=(), geolocation=()' },
+  { key: 'Permissions-Policy', value: 'camera=(self), microphone=(self), geolocation=(self)' },
   {
-    key: 'Content-Security-Policy',
+    key: 'Content-Security-Policy-Report-Only',
     value:
-      "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; connect-src 'self' https:; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'",
+      "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; connect-src 'self' https:; font-src 'self' https: data:; worker-src 'self' blob:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'",
   },
 ];
 
@@ -172,57 +172,225 @@ export function isFindingAutoFixable(finding, layout = null) {
   return true;
 }
 
-/**
- * Creates a concise line-based unified diff preview for UI inspection.
- */
-export function createUnifiedDiffPreview(filePath, oldContent, newContent) {
-  const newLines = String(newContent || '').replace(/\r\n/g, '\n').split('\n');
-  if (newLines.length > 0 && newLines[newLines.length - 1] === '') {
-    newLines.pop();
+function splitLinesForDiff(text) {
+  const lines = String(text || '').replace(/\r\n/g, '\n').split('\n');
+  if (lines.length > 0 && lines[lines.length - 1] === '') {
+    lines.pop();
+  }
+  return lines;
+}
+
+function buildLineDiffOps(oldLines, newLines) {
+  let prefixLen = 0;
+  while (
+    prefixLen < oldLines.length &&
+    prefixLen < newLines.length &&
+    oldLines[prefixLen] === newLines[prefixLen]
+  ) {
+    prefixLen += 1;
   }
 
+  let suffixLen = 0;
+  while (
+    suffixLen < oldLines.length - prefixLen &&
+    suffixLen < newLines.length - prefixLen &&
+    oldLines[oldLines.length - 1 - suffixLen] === newLines[newLines.length - 1 - suffixLen]
+  ) {
+    suffixLen += 1;
+  }
+
+  const midOld = oldLines.slice(prefixLen, oldLines.length - suffixLen);
+  const midNew = newLines.slice(prefixLen, newLines.length - suffixLen);
+
+  const ops = [];
+  for (let i = 0; i < prefixLen; i += 1) {
+    ops.push({ type: 'context', line: oldLines[i] });
+  }
+
+  if (midOld.length * midNew.length <= 250000) {
+    const m = midOld.length;
+    const n = midNew.length;
+    const dp = Array.from({ length: m + 1 }, () => new Uint16Array(n + 1));
+
+    for (let i = m - 1; i >= 0; i -= 1) {
+      for (let j = n - 1; j >= 0; j -= 1) {
+        if (midOld[i] === midNew[j]) {
+          dp[i][j] = dp[i + 1][j + 1] + 1;
+        } else {
+          dp[i][j] = dp[i + 1][j] >= dp[i][j + 1] ? dp[i + 1][j] : dp[i][j + 1];
+        }
+      }
+    }
+
+    let i = 0;
+    let j = 0;
+    while (i < m && j < n) {
+      if (midOld[i] === midNew[j]) {
+        ops.push({ type: 'context', line: midOld[i] });
+        i += 1;
+        j += 1;
+      } else if (dp[i + 1][j] >= dp[i][j + 1]) {
+        ops.push({ type: 'remove', line: midOld[i] });
+        i += 1;
+      } else {
+        ops.push({ type: 'add', line: midNew[j] });
+        j += 1;
+      }
+    }
+    while (i < m) {
+      ops.push({ type: 'remove', line: midOld[i] });
+      i += 1;
+    }
+    while (j < n) {
+      ops.push({ type: 'add', line: midNew[j] });
+      j += 1;
+    }
+  } else {
+    for (const line of midOld) ops.push({ type: 'remove', line });
+    for (const line of midNew) ops.push({ type: 'add', line });
+  }
+
+  for (let i = oldLines.length - suffixLen; i < oldLines.length; i += 1) {
+    ops.push({ type: 'context', line: oldLines[i] });
+  }
+
+  return ops;
+}
+
+/**
+ * Creates a readable unified diff preview preserving contiguous hunks and surrounding context.
+ */
+export function createUnifiedDiffPreview(filePath, oldContent, newContent) {
+  const newLines = splitLinesForDiff(newContent);
+
   if (oldContent === null || oldContent === undefined) {
-    return [
+    const previewLines = newLines.slice(0, 80);
+    const body = [
       '--- /dev/null',
       `+++ b/${filePath}`,
       `@@ -0,0 +1,${newLines.length} @@`,
-      ...newLines.slice(0, 80).map((line) => `+${line}`),
-    ].join('\n');
+      ...previewLines.map((line) => `+${line}`),
+    ];
+    if (newLines.length > previewLines.length) {
+      body.push(`... (${newLines.length - previewLines.length} more lines)`);
+    }
+    return body.join('\n');
   }
 
-  const oldLines = String(oldContent).replace(/\r\n/g, '\n').split('\n');
-  if (oldLines.length > 0 && oldLines[oldLines.length - 1] === '') {
-    oldLines.pop();
+  const oldLines = splitLinesForDiff(oldContent);
+  const ops = buildLineDiffOps(oldLines, newLines);
+  const changedIndices = [];
+  for (let idx = 0; idx < ops.length; idx += 1) {
+    if (ops[idx].type !== 'context') {
+      changedIndices.push(idx);
+    }
   }
 
-  const oldSet = new Set(oldLines);
-  const newSet = new Set(newLines);
-  const removed = oldLines.filter((line) => !newSet.has(line));
-  const added = newLines.filter((line) => !oldSet.has(line));
-
-  if (removed.length === 0 && added.length === 0) {
+  if (changedIndices.length === 0) {
     return '';
   }
 
-  const contextSample = newLines.filter((line) => oldSet.has(line)).slice(0, 2);
-  const hunkBody = [
-    ...contextSample.slice(0, 1).map((line) => ` ${line}`),
-    ...removed.slice(0, 35).map((line) => `-${line}`),
-    ...added.slice(0, 50).map((line) => `+${line}`),
-    ...contextSample.slice(1, 2).map((line) => ` ${line}`),
-  ];
+  const CONTEXT_LINES = 3;
+  const hunks = [];
+  let hunkStart = Math.max(0, changedIndices[0] - CONTEXT_LINES);
+  let hunkEnd = Math.min(ops.length - 1, changedIndices[0] + CONTEXT_LINES);
 
-  return [
-    `--- a/${filePath}`,
-    `+++ b/${filePath}`,
-    `@@ -1,${Math.max(1, oldLines.length)} +1,${Math.max(1, newLines.length)} @@`,
-    ...hunkBody,
-  ].join('\n');
+  for (let c = 1; c < changedIndices.length; c += 1) {
+    const nextStart = Math.max(0, changedIndices[c] - CONTEXT_LINES);
+    const nextEnd = Math.min(ops.length - 1, changedIndices[c] + CONTEXT_LINES);
+    if (nextStart <= hunkEnd + 1) {
+      hunkEnd = Math.max(hunkEnd, nextEnd);
+    } else {
+      hunks.push([hunkStart, hunkEnd]);
+      hunkStart = nextStart;
+      hunkEnd = nextEnd;
+    }
+  }
+  hunks.push([hunkStart, hunkEnd]);
+
+  const output = [`--- a/${filePath}`, `+++ b/${filePath}`];
+  const MAX_DIFF_LINES = 140;
+
+  let oldLineNum = 1;
+  let newLineNum = 1;
+  let opCursor = 0;
+
+  for (const [start, end] of hunks) {
+    while (opCursor < start) {
+      const op = ops[opCursor];
+      if (op.type === 'context' || op.type === 'remove') oldLineNum += 1;
+      if (op.type === 'context' || op.type === 'add') newLineNum += 1;
+      opCursor += 1;
+    }
+
+    const hunkOldStart = oldLineNum;
+    const hunkNewStart = newLineNum;
+    let hunkOldCount = 0;
+    let hunkNewCount = 0;
+    const hunkLines = [];
+
+    for (let idx = start; idx <= end; idx += 1) {
+      const op = ops[idx];
+      if (op.type === 'context') {
+        hunkLines.push(` ${op.line}`);
+        hunkOldCount += 1;
+        hunkNewCount += 1;
+        oldLineNum += 1;
+        newLineNum += 1;
+      } else if (op.type === 'remove') {
+        hunkLines.push(`-${op.line}`);
+        hunkOldCount += 1;
+        oldLineNum += 1;
+      } else {
+        hunkLines.push(`+${op.line}`);
+        hunkNewCount += 1;
+        newLineNum += 1;
+      }
+      opCursor = idx + 1;
+    }
+
+    output.push(`@@ -${hunkOldStart},${hunkOldCount} +${hunkNewStart},${hunkNewCount} @@`);
+    for (const line of hunkLines) {
+      if (output.length >= MAX_DIFF_LINES) {
+        output.push('... (diff preview truncated)');
+        return output.join('\n');
+      }
+      output.push(line);
+    }
+  }
+
+  return output.join('\n');
+}
+
+function buildSafePrVercelContent(fallbackTemplateContent) {
+  let rewrites = [{ source: '/(.*)', destination: '/index.html' }];
+  try {
+    const parsedFallback = JSON.parse(String(fallbackTemplateContent || '{}'));
+    if (Array.isArray(parsedFallback.rewrites) && parsedFallback.rewrites.length > 0) {
+      rewrites = parsedFallback.rewrites;
+    }
+  } catch {
+    // Use standard SPA rewrite fallback
+  }
+
+  return `${JSON.stringify(
+    {
+      headers: [
+        {
+          source: '/(.*)',
+          headers: SECURITY_HEADERS_REQUIRED.map((item) => ({ ...item })),
+        },
+      ],
+      rewrites,
+    },
+    null,
+    2
+  )}\n`;
 }
 
 function mergeVercelJson(existingContent, fallbackTemplateContent) {
   if (existingContent === null || existingContent === undefined) {
-    return { changed: true, content: fallbackTemplateContent };
+    return { changed: true, content: buildSafePrVercelContent(fallbackTemplateContent) };
   }
 
   let parsed;
@@ -276,7 +444,17 @@ function mergeVercelJson(existingContent, fallbackTemplateContent) {
 
   let addedHeadersCount = 0;
   for (const requiredHeader of SECURITY_HEADERS_REQUIRED) {
-    if (!presentHeaderKeys.has(requiredHeader.key.toLowerCase())) {
+    const keyLower = requiredHeader.key.toLowerCase();
+    // Treat either enforcing or report-only CSP as an existing CSP policy
+    if (
+      keyLower === 'content-security-policy-report-only' &&
+      (presentHeaderKeys.has('content-security-policy') ||
+        presentHeaderKeys.has('content-security-policy-report-only'))
+    ) {
+      continue;
+    }
+
+    if (!presentHeaderKeys.has(keyLower)) {
       catchAllRule.headers.push({ ...requiredHeader });
       addedHeadersCount += 1;
     }
@@ -653,9 +831,12 @@ export function buildFixBundle({
         })
       : changes.map((c) => `- [x] \`${c.path}\` — ${c.summary}`);
 
-  const includesCsp = changes.some(
-    (c) => c.path === 'vercel.json' && c.content.includes('Content-Security-Policy')
+  const includesReportOnlyCsp = changes.some(
+    (c) => c.path === 'vercel.json' && c.content.includes('Content-Security-Policy-Report-Only')
   );
+  const includesEnforcingCsp =
+    !includesReportOnlyCsp &&
+    changes.some((c) => c.path === 'vercel.json' && c.content.includes('"Content-Security-Policy"'));
 
   const prBodyLines = [
     '## ShipCheck Automated Security & Readiness Fix PR',
@@ -670,7 +851,12 @@ export function buildFixBundle({
     ...checklistLines,
   ];
 
-  if (includesCsp) {
+  if (includesReportOnlyCsp) {
+    prBodyLines.push(
+      '',
+      '> **Preview Testing Reminder:** CSP is added in `Content-Security-Policy-Report-Only` mode first so violations are logged without blocking live third-party scripts, fonts, or workers. Check your browser console on your Vercel Preview deployment, then switch `Content-Security-Policy-Report-Only` to `Content-Security-Policy` once clean.'
+    );
+  } else if (includesEnforcingCsp) {
     prBodyLines.push(
       '',
       '> **Preview Testing Reminder:** This PR adds a baseline `Content-Security-Policy` header in `vercel.json`. Verify third-party scripts, fonts, and API endpoints on your Vercel Preview deployment before merging.'
