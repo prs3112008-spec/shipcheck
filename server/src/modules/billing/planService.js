@@ -6,8 +6,12 @@ export const PLAN_LIMITS = {
     apkScansPerMonth: 2,
     blueprintsPerMonth: 3,
     fixPrsPerMonth: 3,
+    askQuestionsPerMonth: 5,
     consolidatedFixPr: false,
     activeSurfaceProbe: false,
+    reachabilityVerify: false,
+    sbomExport: false,
+    weeklyDigest: false,
     loadTests: false,
     loadTestsPerMonth: 0,
     privateRepos: false,
@@ -19,8 +23,12 @@ export const PLAN_LIMITS = {
     apkScansPerMonth: 25,
     blueprintsPerMonth: 50,
     fixPrsPerMonth: 50,
+    askQuestionsPerMonth: 50,
     consolidatedFixPr: true,
     activeSurfaceProbe: true,
+    reachabilityVerify: true,
+    sbomExport: true,
+    weeklyDigest: true,
     loadTests: true,
     loadTestsPerMonth: 30,
     privateRepos: true,
@@ -35,6 +43,7 @@ export const ALLOWED_USAGE_FIELDS = new Set([
   'blueprints_used',
   'load_tests_used',
   'fix_prs_used',
+  'ask_questions_used',
 ]);
 
 const GRACE_WINDOW_MS = 3 * 24 * 60 * 60 * 1000;
@@ -116,7 +125,9 @@ export async function ensureBillingAndAdminTables(pool) {
         ADD COLUMN IF NOT EXISTS plan_status TEXT NOT NULL DEFAULT 'active',
         ADD COLUMN IF NOT EXISTS plan_expires_at TIMESTAMPTZ,
         ADD COLUMN IF NOT EXISTS provider_customer_id TEXT,
-        ADD COLUMN IF NOT EXISTS provider_subscription_id TEXT;
+        ADD COLUMN IF NOT EXISTS provider_subscription_id TEXT,
+        ADD COLUMN IF NOT EXISTS weekly_digest_enabled BOOLEAN NOT NULL DEFAULT false,
+        ADD COLUMN IF NOT EXISTS last_weekly_digest_at TIMESTAMPTZ;
     `);
 
     const adminEmail = String(process.env.ADMIN_EMAIL || 'prs3112008@gmail.com')
@@ -143,6 +154,7 @@ export async function ensureBillingAndAdminTables(pool) {
         blueprints_used INTEGER NOT NULL DEFAULT 0,
         load_tests_used INTEGER NOT NULL DEFAULT 0,
         fix_prs_used INTEGER NOT NULL DEFAULT 0,
+        ask_questions_used INTEGER NOT NULL DEFAULT 0,
         updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
         PRIMARY KEY (user_id, period_key)
       );
@@ -150,7 +162,8 @@ export async function ensureBillingAndAdminTables(pool) {
 
     await pool.query(`
       ALTER TABLE usage_counters
-        ADD COLUMN IF NOT EXISTS fix_prs_used INTEGER NOT NULL DEFAULT 0;
+        ADD COLUMN IF NOT EXISTS fix_prs_used INTEGER NOT NULL DEFAULT 0,
+        ADD COLUMN IF NOT EXISTS ask_questions_used INTEGER NOT NULL DEFAULT 0;
     `);
 
     await pool.query(`
@@ -206,13 +219,14 @@ export async function getUserUsage(pool, userId, periodKey = getCurrentPeriodKey
       blueprints_used: 0,
       load_tests_used: 0,
       fix_prs_used: 0,
+      ask_questions_used: 0,
     };
   }
 
   await ensureBillingAndAdminTables(pool);
 
   const { rows } = await pool.query(
-    `SELECT period_key, scans_used, apk_scans_used, blueprints_used, load_tests_used, fix_prs_used, updated_at
+    `SELECT period_key, scans_used, apk_scans_used, blueprints_used, load_tests_used, fix_prs_used, ask_questions_used, updated_at
      FROM usage_counters
      WHERE user_id = $1 AND period_key = $2
      LIMIT 1`,
@@ -227,6 +241,7 @@ export async function getUserUsage(pool, userId, periodKey = getCurrentPeriodKey
       blueprints_used: 0,
       load_tests_used: 0,
       fix_prs_used: 0,
+      ask_questions_used: 0,
       updated_at: null,
     };
   }
@@ -253,7 +268,7 @@ export async function incrementUsage(pool, userId, field, amount = 1) {
      DO UPDATE SET
        ${field} = usage_counters.${field} + EXCLUDED.${field},
        updated_at = NOW()
-     RETURNING period_key, scans_used, apk_scans_used, blueprints_used, load_tests_used, fix_prs_used, updated_at`,
+     RETURNING period_key, scans_used, apk_scans_used, blueprints_used, load_tests_used, fix_prs_used, ask_questions_used, updated_at`,
     [userId, periodKey, safeAmount]
   );
 
@@ -268,9 +283,9 @@ export async function resetUserUsage(pool, userId, periodKey = getCurrentPeriodK
 
   const { rows } = await pool.query(
     `INSERT INTO usage_counters (
-       user_id, period_key, scans_used, apk_scans_used, blueprints_used, load_tests_used, fix_prs_used, updated_at
+       user_id, period_key, scans_used, apk_scans_used, blueprints_used, load_tests_used, fix_prs_used, ask_questions_used, updated_at
      )
-     VALUES ($1, $2, 0, 0, 0, 0, 0, NOW())
+     VALUES ($1, $2, 0, 0, 0, 0, 0, 0, NOW())
      ON CONFLICT (user_id, period_key)
      DO UPDATE SET
        scans_used = 0,
@@ -278,8 +293,9 @@ export async function resetUserUsage(pool, userId, periodKey = getCurrentPeriodK
        blueprints_used = 0,
        load_tests_used = 0,
        fix_prs_used = 0,
+       ask_questions_used = 0,
        updated_at = NOW()
-     RETURNING period_key, scans_used, apk_scans_used, blueprints_used, load_tests_used, fix_prs_used, updated_at`,
+     RETURNING period_key, scans_used, apk_scans_used, blueprints_used, load_tests_used, fix_prs_used, ask_questions_used, updated_at`,
     [userId, periodKey]
   );
 

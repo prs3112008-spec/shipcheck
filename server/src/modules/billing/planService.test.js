@@ -100,6 +100,14 @@ test('isPlanActive and getEffectivePlan handle active, expired, canceled, and 3-
   assert.equal(PLAN_LIMITS.pro.consolidatedFixPr, true);
   assert.equal(PLAN_LIMITS.free.activeSurfaceProbe, false);
   assert.equal(PLAN_LIMITS.pro.activeSurfaceProbe, true);
+  assert.equal(PLAN_LIMITS.free.reachabilityVerify, false);
+  assert.equal(PLAN_LIMITS.pro.reachabilityVerify, true);
+  assert.equal(PLAN_LIMITS.free.sbomExport, false);
+  assert.equal(PLAN_LIMITS.pro.sbomExport, true);
+  assert.equal(PLAN_LIMITS.free.weeklyDigest, false);
+  assert.equal(PLAN_LIMITS.pro.weeklyDigest, true);
+  assert.equal(PLAN_LIMITS.free.askQuestionsPerMonth, 5);
+  assert.equal(PLAN_LIMITS.pro.askQuestionsPerMonth, 50);
 });
 
 test('verifyRazorpayWebhookSignature validates HMAC-SHA256 safely and rejects tampered payloads', () => {
@@ -148,6 +156,10 @@ test('requirePlan enforces 402 UPGRADE_REQUIRED for Free users and permits Pro u
   assert.equal(formatFeatureLabel('consolidated_fix_pr'), 'Consolidated GitHub Fix PRs');
   assert.equal(formatFeatureLabel('fix_prs'), 'Monthly GitHub Fix PRs');
   assert.equal(formatFeatureLabel('active_surface_probe'), 'Active Attack-Surface Prober');
+  assert.equal(formatFeatureLabel('reachability_verify'), 'AI Reachability Verifier');
+  assert.equal(formatFeatureLabel('ask_shipcheck'), 'Ask ShipCheck AI Assistant');
+  assert.equal(formatFeatureLabel('sbom_export'), 'CycloneDX 1.5 SBOM Export');
+  assert.equal(formatFeatureLabel('weekly_digest'), 'Weekly Brevo Readiness Digest');
 
   const proPool = createMockPoolForUser({
     id: 'user-2',

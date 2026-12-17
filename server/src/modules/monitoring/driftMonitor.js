@@ -7,6 +7,7 @@ import { computeScanDiff } from '../reportGen/diffEngine.js';
 import { enrichFindingsWithStandards } from '../reportGen/standardsMapper.js';
 import { sendReleaseGateWebhook } from '../notifications/webhookNotifier.js';
 import { sendDriftAlertEmail } from '../notifications/emailNotifier.js';
+import { processDueWeeklyDigests } from '../drift/weeklyDigest.js';
 
 export const VALID_MONITOR_FREQUENCIES = new Set(['off', 'daily', 'weekly']);
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -379,6 +380,12 @@ export function startDriftMonitorScheduler(pool) {
         } catch (err) {
           console.error(`Scheduled drift check failed for project ${project.id}:`, err.message);
         }
+      }
+
+      try {
+        await processDueWeeklyDigests(pool);
+      } catch (digestErr) {
+        console.error('Scheduled weekly digest run failed:', digestErr.message);
       }
     } catch (err) {
       console.error('Drift monitor scheduler tick failed:', err.message);

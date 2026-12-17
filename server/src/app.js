@@ -12,6 +12,7 @@ import githubRoutes from './routes/github.routes.js';
 import fixPrRoutes from './routes/fixPr.routes.js';
 import billingRoutes, { handleRazorpayWebhook } from './routes/billing.routes.js';
 import adminRoutes from './routes/admin.routes.js';
+import accountRoutes from './routes/account.routes.js';
 import pool from './config/db.js';
 import { registerTrustEndpoints, SECURITY_TXT_CONTENT } from './modules/public/trustEndpoints.js';
 import { startDriftMonitorScheduler } from './modules/monitoring/driftMonitor.js';
@@ -79,6 +80,7 @@ app.use('/api/github/fix-pr', fixPrRoutes);
 app.use('/api/github', githubRoutes);
 app.use('/api/billing', billingRoutes);
 app.use('/api/admin', adminRoutes);
+app.use('/api/account', accountRoutes);
 app.post('/api/ci/audit', (req, res, next) => {
   req.url = '/run';
   return scanRoutes(req, res, next);

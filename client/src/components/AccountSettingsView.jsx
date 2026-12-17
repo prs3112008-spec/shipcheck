@@ -17,6 +17,7 @@ import {
   Clock,
   Sparkles,
   CheckCircle2,
+  Mail,
 } from 'lucide-react';
 import { apiRequest } from '../lib/api';
 
@@ -36,6 +37,8 @@ export default function AccountSettingsView({
   billing = null,
   onBackWorkspace,
   onUserUpdated,
+  onBillingUpdated,
+  onRequireUpgrade,
   onManageApiKeys,
   onAccountDeleted,
   onNavigate,
@@ -72,6 +75,11 @@ export default function AccountSettingsView({
   const [confirmDeletion, setConfirmDeletion] = useState(false);
   const [deletingAccount, setDeletingAccount] = useState(false);
   const [deleteError, setDeleteError] = useState('');
+
+  // Weekly Brevo Digest preferences state
+  const [savingDigest, setSavingDigest] = useState(false);
+  const [sendingTestDigest, setSendingTestDigest] = useState(false);
+  const [digestFeedback, setDigestFeedback] = useState(null);
 
   useEffect(() => {
     let active = true;
@@ -273,6 +281,11 @@ export default function AccountSettingsView({
               used: usage.fix_prs_used ?? 0,
               limit: limits.fixPrsPerMonth ?? (isPro ? 50 : 3),
             },
+            {
+              label: 'Ask ShipCheck',
+              used: usage.ask_questions_used ?? 0,
+              limit: limits.askQuestionsPerMonth ?? (isPro ? 50 : 5),
+            },
           ];
           const featureItems = [
             { label: 'Private GitHub Repos', enabled: Boolean(limits.privateRepos) },
@@ -281,6 +294,9 @@ export default function AccountSettingsView({
             { label: 'SARIF Export', enabled: Boolean(limits.sarifExport) },
             { label: 'Consolidated Fix PRs', enabled: Boolean(limits.consolidatedFixPr) },
             { label: 'Active Attack-Surface Prober', enabled: Boolean(limits.activeSurfaceProbe) },
+            { label: 'AI Reachability Verifier', enabled: Boolean(limits.reachabilityVerify) },
+            { label: 'CycloneDX 1.5 SBOM Export', enabled: Boolean(limits.sbomExport) },
+            { label: 'Weekly Brevo Readiness Digest', enabled: Boolean(limits.weeklyDigest) },
           ];
 
           return (
@@ -769,6 +785,157 @@ export default function AccountSettingsView({
             </form>
           </section>
         </div>
+
+        {/* Weekly Brevo Readiness Digest Card */}
+        <section className="bg-zinc-900 border border-zinc-800 rounded-2xl p-6 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5">
+              <Mail className="w-4 h-4 text-emerald-400" />
+              <div>
+                <div className="flex items-center gap-2">
+                  <h2 className="text-sm font-semibold text-zinc-100">
+                    Weekly Brevo Readiness Digest
+                  </h2>
+                  <span className="text-[10px] font-mono uppercase px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                    Pro
+                  </span>
+                </div>
+                <p className="text-xs text-zinc-400 mt-0.5">
+                  Opt-in weekly summary of project scores, weekly deltas, open Crit/High counts, and Fix PR activity sent to{' '}
+                  <span className="text-zinc-200 font-mono">{user?.email}</span>.
+                </p>
+              </div>
+            </div>
+
+            <span
+              className={`text-[11px] font-mono px-2.5 py-0.5 rounded-full border ${
+                billing?.weeklyDigestEnabled
+                  ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                  : 'bg-zinc-950 text-zinc-400 border-zinc-800'
+              }`}
+            >
+              {billing?.weeklyDigestEnabled ? 'Subscribed' : 'Opted Out'}
+            </span>
+          </div>
+
+          {billing?.lastWeeklyDigestAt && (
+            <p className="text-[11px] text-zinc-500">
+              Last sent: {formatKeyDate(billing.lastWeeklyDigestAt)}
+            </p>
+          )}
+
+          {digestFeedback && (
+            <div
+              role={digestFeedback.type === 'error' ? 'alert' : 'status'}
+              className={`rounded-lg px-3 py-2 text-xs border ${
+                digestFeedback.type === 'success'
+                  ? 'bg-emerald-950/50 border-emerald-800 text-emerald-300'
+                  : 'bg-red-950/60 border-red-800 text-red-300'
+              }`}
+            >
+              {digestFeedback.text}
+            </div>
+          )}
+
+          <div className="flex flex-wrap items-center gap-2.5">
+            <button
+              type="button"
+              disabled={savingDigest}
+              onClick={async () => {
+                if (savingDigest) return;
+                const nextVal = !billing?.weeklyDigestEnabled;
+                if (nextVal && billing?.plan !== 'pro' && typeof onRequireUpgrade === 'function') {
+                  onRequireUpgrade({
+                    error: 'Upgrade to ShipCheck Pro to enable Weekly Brevo Readiness Digests.',
+                    code: 'UPGRADE_REQUIRED',
+                    requiredPlan: 'pro',
+                    feature: 'weekly_digest',
+                  });
+                  return;
+                }
+                setSavingDigest(true);
+                setDigestFeedback(null);
+                try {
+                  const res = await apiRequest('/api/account/preferences', {
+                    method: 'PATCH',
+                    body: { weeklyDigestEnabled: nextVal },
+                  });
+                  setDigestFeedback({
+                    type: 'success',
+                    text: res?.weeklyDigestEnabled
+                      ? 'Subscribed to Weekly Brevo Readiness Digests.'
+                      : 'Unsubscribed from Weekly Brevo Readiness Digests.',
+                  });
+                  if (typeof onBillingUpdated === 'function') {
+                    await onBillingUpdated();
+                  }
+                } catch (err) {
+                  if (
+                    (err?.status === 402 || err?.code === 'UPGRADE_REQUIRED') &&
+                    typeof onRequireUpgrade === 'function'
+                  ) {
+                    onRequireUpgrade(err.data || { error: err.message, code: 'UPGRADE_REQUIRED' });
+                  }
+                  setDigestFeedback({
+                    type: 'error',
+                    text: err.message || 'Could not update weekly digest preference.',
+                  });
+                } finally {
+                  setSavingDigest(false);
+                }
+              }}
+              className="inline-flex items-center gap-2 rounded-lg bg-zinc-950 hover:bg-zinc-800 border border-emerald-500/30 disabled:opacity-60 text-emerald-400 font-semibold text-xs py-2 px-4 transition cursor-pointer"
+            >
+              {savingDigest && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+              {billing?.weeklyDigestEnabled ? 'Disable Weekly Digest' : 'Enable Weekly Digest'}
+            </button>
+
+            <button
+              type="button"
+              disabled={sendingTestDigest}
+              onClick={async () => {
+                if (sendingTestDigest) return;
+                if (billing?.plan !== 'pro' && typeof onRequireUpgrade === 'function') {
+                  onRequireUpgrade({
+                    error: 'Upgrade to ShipCheck Pro to send Weekly Brevo Readiness Digests.',
+                    code: 'UPGRADE_REQUIRED',
+                    requiredPlan: 'pro',
+                    feature: 'weekly_digest',
+                  });
+                  return;
+                }
+                setSendingTestDigest(true);
+                setDigestFeedback(null);
+                try {
+                  const res = await apiRequest('/api/account/weekly-digest/test', {
+                    method: 'POST',
+                  });
+                  setDigestFeedback({
+                    type: 'success',
+                    text: res?.message || 'Test weekly digest sent.',
+                  });
+                } catch (err) {
+                  if (
+                    (err?.status === 402 || err?.code === 'UPGRADE_REQUIRED') &&
+                    typeof onRequireUpgrade === 'function'
+                  ) {
+                    onRequireUpgrade(err.data || { error: err.message, code: 'UPGRADE_REQUIRED' });
+                  }
+                  setDigestFeedback({
+                    type: 'error',
+                    text: err.message || 'Could not send test digest.',
+                  });
+                } finally {
+                  setSendingTestDigest(false);
+                }
+              }}
+              className="inline-flex items-center gap-2 rounded-lg bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 disabled:opacity-60 text-zinc-100 font-medium text-xs py-2 px-3.5 transition cursor-pointer"
+            >
+              {sendingTestDigest && <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-400" />}
+              {sendingTestDigest ? 'Sending Test...' : 'Send Test Digest'}
+            </button>
+          </div>
+        </section>
       </main>
 
       {footer}

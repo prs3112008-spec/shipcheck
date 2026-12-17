@@ -129,12 +129,14 @@ async function checkNpmAdvisories(depMap) {
 export async function scanDependencies(projectRoot) {
   const manifests = await findPackageJsons(projectRoot, projectRoot);
   const findings = [];
+  const inventoryMap = new Map();
   let packagesChecked = 0;
 
   if (manifests.length === 0) {
     return {
       score: 100,
       packagesChecked: 0,
+      dependenciesInventory: [],
       findings: [],
     };
   }
@@ -170,9 +172,11 @@ export async function scanDependencies(projectRoot) {
       });
     }
 
+    const prodDeps = pkgJson.dependencies || {};
+    const devDeps = pkgJson.devDependencies || {};
     const allDeps = {
-      ...(pkgJson.dependencies || {}),
-      ...(pkgJson.devDependencies || {}),
+      ...prodDeps,
+      ...devDeps,
     };
 
     const resolvedVersions = {};
@@ -180,6 +184,22 @@ export async function scanDependencies(projectRoot) {
     for (const [depName, rawRange] of Object.entries(allDeps)) {
       packagesChecked += 1;
       const rangeStr = String(rawRange || '').trim();
+      const semver = normalizeSemver(rangeStr);
+
+      if (inventoryMap.size < 500) {
+        const cleanName = String(depName || '').trim();
+        const isDev = !Object.prototype.hasOwnProperty.call(prodDeps, depName);
+        const versionVal = semver || rangeStr.replace(/^[\^~>=<\s]+/, '') || 'unknown';
+        const key = `npm:${cleanName}@${versionVal}`;
+        if (cleanName && !inventoryMap.has(key)) {
+          inventoryMap.set(key, {
+            ecosystem: 'npm',
+            name: cleanName,
+            version: versionVal,
+            dev: isDev,
+          });
+        }
+      }
 
       // 2. Flag dangerous wildcard or "latest" version ranges
       if (rangeStr === '*' || rangeStr.toLowerCase() === 'latest' || rangeStr === '') {
@@ -194,7 +214,6 @@ export async function scanDependencies(projectRoot) {
         continue;
       }
 
-      const semver = normalizeSemver(rangeStr);
       if (semver) {
         resolvedVersions[depName] = semver;
       }
@@ -233,6 +252,7 @@ export async function scanDependencies(projectRoot) {
   return {
     score: Math.max(0, 100 - penalty),
     packagesChecked,
+    dependenciesInventory: Array.from(inventoryMap.values()),
     findings,
   };
 }

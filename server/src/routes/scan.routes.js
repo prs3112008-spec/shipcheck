@@ -1,3 +1,4 @@
+import fs from 'node:fs/promises';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { Router } from 'express';
@@ -5,7 +6,7 @@ import { z } from 'zod';
 import pool from '../config/db.js';
 import { authenticate } from '../middleware/auth.js';
 import { scanLimiter } from '../middleware/rateLimiter.js';
-import { verifyUserQuota } from '../middleware/planGuard.js';
+import { requirePlan, verifyUserQuota } from '../middleware/planGuard.js';
 import { incrementUsage, logAbuseEvent } from '../modules/billing/planService.js';
 import { handleProjectZipUpload } from '../middleware/upload.js';
 import { createTempWorkspace, cleanupTempWorkspace } from '../utils/tempCleaner.js';
@@ -26,6 +27,14 @@ import { inspectJwtInMemory } from '../modules/liveProbe/jwtInspector.js';
 import { runAuthenticatedProbe } from '../modules/liveProbe/authProbe.js';
 import { calculateReadinessScore, attachAiFixPrompts } from '../modules/reportGen/scoringAndFixes.js';
 import { computeScanDiff } from '../modules/reportGen/diffEngine.js';
+import { generateCycloneDxSbom } from '../modules/reportGen/sbomGenerator.js';
+import { verifyReachabilityWithGemini } from '../modules/ai/reachabilityVerifier.js';
+import { answerReportQuestion } from '../modules/ai/askShipCheck.js';
+import {
+  MAX_POLICY_BYTES,
+  evaluatePolicy,
+  parseShipCheckPolicyYaml,
+} from '../modules/policy/policyEngine.js';
 import { sendReleaseGateWebhook } from '../modules/notifications/webhookNotifier.js';
 import { getUserGithubAccessToken } from '../modules/github/githubOAuth.js';
 import {
@@ -354,6 +363,7 @@ router.post('/run', scanLimiter, handleProjectZipUpload, async (req, res, next) 
 
     // 1. Run Code Audit (APK/ZIP upload takes priority over repo_url if both supplied)
     let codeAudit = null;
+    let parsedPolicyResult = null;
     if (isApk) {
       try {
         const androidRes = await scanAndroidApk(req.file.buffer, req.file.originalname);
@@ -386,6 +396,25 @@ router.post('/run', scanLimiter, handleProjectZipUpload, async (req, res, next) 
           scanUxResilience(fetched.projectRoot),
           scanAndroidProject(fetched.projectRoot),
         ]);
+
+        try {
+          const ymlPath = path.join(fetched.projectRoot, '.shipcheck.yml');
+          const ymlStat = await fs.stat(ymlPath);
+          if (ymlStat.isFile()) {
+            if (ymlStat.size > MAX_POLICY_BYTES) {
+              parsedPolicyResult = {
+                valid: false,
+                policy: null,
+                warnings: ['.shipcheck.yml exceeds the 16 KB file limit and was ignored.'],
+              };
+            } else {
+              const rawYml = await fs.readFile(ymlPath, 'utf8');
+              parsedPolicyResult = parseShipCheckPolicyYaml(rawYml);
+            }
+          }
+        } catch {
+          // Optional .shipcheck.yml not present
+        }
 
         codeAudit = {
           sourceType: hasZip ? 'zip' : 'github',
@@ -479,8 +508,13 @@ router.post('/run', scanLimiter, handleProjectZipUpload, async (req, res, next) 
 
     // 3. Calculate Launch Readiness Score & Generate Copy-Paste AI Fix Prompts
     const scored = calculateReadinessScore({ codeAudit, liveProbe });
+    const policyEval = evaluatePolicy({
+      findings: scored.findings,
+      overallScore: scored.overallScore,
+      policyParseResult: parsedPolicyResult,
+    });
     const findingsWithPrompts = await attachAiFixPrompts(
-      scored.findings,
+      policyEval.findings,
       `${projectName} (${[repoUrl, liveUrl].filter(Boolean).join(' | ') || 'ZIP archive'})`
     );
 
@@ -543,12 +577,14 @@ router.post('/run', scanLimiter, handleProjectZipUpload, async (req, res, next) 
       is_domain_verified: isVerified,
       auth_probe: authProbeResult.meta,
       attackSurface: attackSurfaceSummary,
+      policy: policyEval.policy,
       diff: diffSummary,
       meta: {
         files_scanned:
           (codeAudit?.secretRes?.filesScanned ?? 0) +
           (codeAudit?.androidRes?.filesScanned ?? 0),
         packages_checked: codeAudit?.depRes?.packagesChecked ?? 0,
+        dependencies_inventory: codeAudit?.depRes?.dependenciesInventory ?? [],
         headers_summary: liveProbe?.edgeRes?.headersSummary ?? null,
         trust_checks: liveProbe?.trustRes?.checks ?? null,
         attack_surface: attackSurfaceSummary,
@@ -590,25 +626,41 @@ router.post('/run', scanLimiter, handleProjectZipUpload, async (req, res, next) 
     }
     const overallScore = scored.overallScore;
     const verdict = scored.verdict;
-    const gateEnabled = minScore !== null;
-    const gatePassed = verdict !== 'blocked' && (!gateEnabled || overallScore >= minScore);
+    const effectiveMinScore =
+      minScore !== null
+        ? minScore
+        : policyEval.policy.found && typeof policyEval.policy.minScore === 'number'
+          ? policyEval.policy.minScore
+          : null;
+    const gateEnabled = effectiveMinScore !== null || Boolean(policyEval.policy.found);
+    const policyBlocked = Boolean(policyEval.policy.found && !policyEval.policy.passed);
+    const gatePassed =
+      verdict !== 'blocked' &&
+      !policyBlocked &&
+      (effectiveMinScore === null || overallScore >= effectiveMinScore);
 
     let gateReason = 'Ready to ship';
     if (verdict === 'blocked') {
       gateReason = 'Release blocked due to critical security findings.';
-    } else if (gateEnabled && overallScore < minScore) {
-      gateReason = `Readiness score ${overallScore}/100 is below required min_score ${minScore}/100.`;
-    } else if (gateEnabled) {
-      gateReason = `Passed quality gate (${overallScore}/100 >= ${minScore}/100).`;
+    } else if (policyBlocked) {
+      gateReason =
+        policyEval.policy.violations[0] || 'Failed .shipcheck.yml policy-as-code quality gate.';
+    } else if (effectiveMinScore !== null && overallScore < effectiveMinScore) {
+      gateReason = `Readiness score ${overallScore}/100 is below required min_score ${effectiveMinScore}/100.`;
+    } else if (effectiveMinScore !== null) {
+      gateReason = `Passed quality gate (${overallScore}/100 >= ${effectiveMinScore}/100).`;
+    } else if (policyEval.policy.found) {
+      gateReason = 'Passed .shipcheck.yml policy-as-code checks.';
     }
 
     const ciGate = {
       enabled: gateEnabled,
-      min_score: minScore,
+      min_score: effectiveMinScore,
       actual_score: overallScore,
       verdict,
       passed: gatePassed,
       reason: gateReason,
+      policy: policyEval.policy,
     };
 
     const clientOrigin = String(process.env.CLIENT_URL || 'https://shipcheck-sigma.vercel.app')
@@ -836,6 +888,171 @@ router.patch('/:id/share', async (req, res, next) => {
     );
 
     return res.status(200).json({ share: rows[0] });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// POST /api/scans/:id/verify-reachability (Pro on-demand advisory Gemini triage)
+router.post(
+  '/:id/verify-reachability',
+  requirePlan('pro', 'reachability_verify'),
+  async (req, res, next) => {
+    const idCheck = uuidSchema.safeParse(req.params.id);
+    if (!idCheck.success) {
+      return res.status(400).json({ error: 'Invalid scan ID' });
+    }
+
+    try {
+      await ensureScanTables();
+      const { rows } = await pool.query(
+        `SELECT id, user_id, project_id, project_name, target_repo, target_url,
+                overall_score, code_score, live_score, verdict, report_json, created_at
+         FROM scan_runs
+         WHERE id = $1 AND user_id = $2`,
+        [idCheck.data, req.user.id]
+      );
+      const scan = rows[0];
+      if (!scan) {
+        return res.status(404).json({ error: 'Scan report not found' });
+      }
+
+      const reachability = await verifyReachabilityWithGemini({ scan });
+      const updatedRes = await pool.query(
+        `UPDATE scan_runs
+         SET report_json = jsonb_set(report_json, '{reachability}', $1::jsonb, true)
+         WHERE id = $2 AND user_id = $3
+         RETURNING id, report_json`,
+        [JSON.stringify(reachability), scan.id, req.user.id]
+      );
+
+      return res.status(200).json({
+        reachability,
+        scanId: scan.id,
+        report_json: updatedRes.rows[0]?.report_json || null,
+      });
+    } catch (err) {
+      if (err?.statusCode) {
+        return res.status(err.statusCode).json({
+          error: err.message,
+          ...(err.code ? { code: err.code } : {}),
+        });
+      }
+      return next(err);
+    }
+  }
+);
+
+const askSchema = z.object({
+  question: z.string().trim().min(1, 'Question is required').max(1000, 'Question must be <= 1000 characters'),
+  history: z
+    .array(
+      z.object({
+        role: z.enum(['user', 'assistant']),
+        content: z.string().max(1000),
+      })
+    )
+    .max(12)
+    .optional(),
+});
+
+// POST /api/scans/:id/ask (Ask ShipCheck grounded report chat; Free=5/mo, Pro=50/mo)
+router.post('/:id/ask', async (req, res, next) => {
+  const idCheck = uuidSchema.safeParse(req.params.id);
+  if (!idCheck.success) {
+    return res.status(400).json({ error: 'Invalid scan ID' });
+  }
+
+  const parsed = askSchema.safeParse(req.body || {});
+  if (!parsed.success) {
+    return res.status(400).json({
+      error: parsed.error.issues[0]?.message || 'Invalid Ask ShipCheck question payload.',
+    });
+  }
+
+  try {
+    const quota = await verifyUserQuota({
+      pool,
+      userId: req.user.id,
+      counterField: 'ask_questions_used',
+      limitKey: 'askQuestionsPerMonth',
+      featureName: 'ask_shipcheck',
+    });
+    if (!quota.allowed) {
+      return res.status(quota.statusCode).json(quota.body);
+    }
+
+    await ensureScanTables();
+    const { rows } = await pool.query(
+      `SELECT id, user_id, project_id, project_name, target_repo, target_url,
+              overall_score, code_score, live_score, verdict, report_json, created_at
+       FROM scan_runs
+       WHERE id = $1 AND user_id = $2`,
+      [idCheck.data, req.user.id]
+    );
+    const scan = rows[0];
+    if (!scan) {
+      return res.status(404).json({ error: 'Scan report not found' });
+    }
+
+    const result = await answerReportQuestion({
+      scan,
+      question: parsed.data.question,
+      history: parsed.data.history || [],
+    });
+
+    const updatedUsage = await incrementUsage(pool, req.user.id, 'ask_questions_used', 1);
+    const usedCount = Number(updatedUsage?.ask_questions_used ?? quota.used + 1);
+    const limitCount = Number(quota.limit || 5);
+
+    return res.status(200).json({
+      answer: result.answer,
+      usage: {
+        ask_questions_used: usedCount,
+        limit: limitCount,
+        remaining: Math.max(0, limitCount - usedCount),
+      },
+    });
+  } catch (err) {
+    if (err?.statusCode) {
+      return res.status(err.statusCode).json({
+        error: err.message,
+        ...(err.code ? { code: err.code } : {}),
+      });
+    }
+    return next(err);
+  }
+});
+
+// GET /api/scans/:id/sbom.json (Pro CycloneDX 1.5 SBOM export)
+router.get('/:id/sbom.json', requirePlan('pro', 'sbom_export'), async (req, res, next) => {
+  const idCheck = uuidSchema.safeParse(req.params.id);
+  if (!idCheck.success) {
+    return res.status(400).json({ error: 'Invalid scan ID' });
+  }
+
+  try {
+    await ensureScanTables();
+    const { rows } = await pool.query(
+      `SELECT id, project_name, report_json, created_at
+       FROM scan_runs
+       WHERE id = $1 AND user_id = $2`,
+      [idCheck.data, req.user.id]
+    );
+    const scan = rows[0];
+    if (!scan) {
+      return res.status(404).json({ error: 'Scan report not found' });
+    }
+
+    const sbom = generateCycloneDxSbom(scan);
+    const safeSlug = String(scan.project_name || 'shipcheck-project')
+      .toLowerCase()
+      .replace(/[^a-z0-9-_]+/g, '-')
+      .replace(/^-+|-+$/g, '') || 'shipcheck-project';
+
+    res.setHeader('Content-Type', 'application/vnd.cyclonedx+json; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="${safeSlug}-sbom.cdx.json"`);
+    return res.status(200).send(JSON.stringify(sbom, null, 2));
   } catch (err) {
     return next(err);
   }

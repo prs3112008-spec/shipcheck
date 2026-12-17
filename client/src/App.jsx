@@ -1219,6 +1219,8 @@ export default function App() {
             navigateTo('/audit');
           }}
           onUserUpdated={(updatedUser) => setUser(updatedUser)}
+          onBillingUpdated={refreshBilling}
+          onRequireUpgrade={setUpgradeDetail}
           onManageApiKeys={() => {
             setActiveTab('audit');
             setAuditInitialSubTab('cicd');

@@ -33,5 +33,12 @@
   - **CORS & `Set-Cookie` Security Analyzer (`corsCookieAnalyzer.js`):** Arbitrary & `null` origin reflection probes with credential awareness plus `HttpOnly`/`Secure`/`SameSite` attribute checks (never storing cookie values).
   - **In-Memory JWT Inspector (`jwtInspector.js` + browser mirror):** Zero-persistence inspection of `alg: none`, risky `jwk`/`jku`/`x5u` headers, expiry/TTL, and sensitive claim key names (values omitted).
 
-## Phase 4: AI Verification, SBOM & Policy-as-Code
-- Gemini-assisted reachability verifier to filter false positives, interactive **Ask ShipCheck** finding chat drawer, **CycloneDX 1.5 SBOM** export, `.shipcheck.yml` policy-as-code thresholds in repo root, and weekly Brevo posture digests.
+## Phase 4: AI Verification, SBOM & Policy-as-Code *(Completed)*
+- **Gemini Reachability Verifier (`reachabilityVerifier.js`, `POST /api/scans/:id/verify-reachability`):** Pro on-demand advisory triage over secret-scrubbed static/dependency findings cached in `scan_runs.report_json` without mutating scores.
+- **Ask ShipCheck Report Assistant (`askShipCheck.js`, `POST /api/scans/:id/ask`, `AskShipCheckDrawer.jsx`):** Sanitized grounded report chat drawer with prompt-injection defense, starter chips, and monthly quotas (`5` Free / `50` Pro).
+- **CycloneDX 1.5 SBOM Export (`sbomGenerator.js`, `GET /api/scans/:id/sbom.json`):** Pro valid CycloneDX 1.5 JSON generator with URL-encoded `purl` identifiers and CVE/GHSA vulnerability mappings (`depScanner.js` inventory capture).
+- **Policy-as-Code (`.shipcheck.yml`, `policyEngine.js`):** Safe 16 KB strict YAML subset parser with `min_score`, `fail_on`, reason- & expiration-validated `ignore_findings`, transparent `policyIgnored` badges, CI/CD gate enforcement, and `.shipcheck.yml` template generator.
+- **Weekly Brevo Readiness Digests (`weeklyDigest.js`, `/api/account/*`, `/api/billing/digest/unsubscribe`):** Pro opt-in weekly email digests with 7-day deduplication, HTML escaping, one-click HMAC unsubscribe, and `Send Test Digest`.
+
+## Phase 4.5: Shareable Readiness Certificate & Multi-Platform Share Kit *(Next)*
+- Public certificate badge cards, dynamic Open Graph social preview cards (`/api/badge` & `/report/:slug`), and one-click founder launch announcement snippets.

@@ -173,7 +173,12 @@ export function isNonConfigAttackSurfaceFinding(finding) {
     text.includes('jwt uses') ||
     text.includes('jwt header contains') ||
     text.includes('jwt lifetime exceeds') ||
-    text.includes('inspected jwt')
+    text.includes('inspected jwt') ||
+    text.includes('.shipcheck.yml') ||
+    text.includes('policy ignore') ||
+    text.includes('likely_reachable') ||
+    text.includes('likely_unreachable') ||
+    text.includes('reachability triage')
   );
 }
 

@@ -43,6 +43,9 @@ import {
   Lightbulb,
   Shield,
   ChevronRight,
+  Sparkles,
+  MessageSquare,
+  FileCheck2,
 } from 'lucide-react';
 import { apiRequest } from '../lib/api';
 import { buildMasterFixPlan } from '../lib/masterFixPlan';
@@ -72,6 +75,7 @@ import {
 } from '../lib/apkSlimmer';
 import { LoadLatencyChart, HistoryScoreChart } from './AuditCharts';
 import FixPrModal from './FixPrModal';
+import AskShipCheckDrawer from './AskShipCheckDrawer';
 
 const LOAD_TEST_PRESETS = [
   { name: 'Light', connections: 10, duration: 5 },
@@ -764,6 +768,11 @@ export default function AuditWorkspace({
   const [showJwtInspectorInput, setShowJwtInspectorInput] = useState(false);
   const [jwtInspectorResult, setJwtInspectorResult] = useState(null);
   const [jwtInspectorError, setJwtInspectorError] = useState('');
+  const [verifyingReachability, setVerifyingReachability] = useState(false);
+  const [reachabilityError, setReachabilityError] = useState('');
+  const [askDrawerOpen, setAskDrawerOpen] = useState(false);
+  const [askDrawerSessionKey, setAskDrawerSessionKey] = useState(0);
+  const [downloadingSbom, setDownloadingSbom] = useState(false);
 
   const generatedWorkflowYaml = buildGitHubActionsWorkflow({
     projectName,
@@ -1201,6 +1210,14 @@ export default function AuditWorkspace({
     setActiveConfigKey('');
     setLastFixPrBanner(null);
     setFixPrRequest(null);
+    setJwtInspectorInput('');
+    setShowJwtInspectorInput(false);
+    setJwtInspectorResult(null);
+    setJwtInspectorError('');
+    setReportJwtInspectorOpen(false);
+    setReachabilityError('');
+    setAskDrawerOpen(false);
+    setAskDrawerSessionKey((prev) => prev + 1);
     setZipFile(null);
     setZipSlimMeta(null);
     setZipDropError('');
@@ -1364,6 +1381,14 @@ export default function AuditWorkspace({
       setMonitorFrequency('off');
       setMonitorAlertEmail(true);
       setPolishAuditError('');
+      setJwtInspectorInput('');
+      setShowJwtInspectorInput(false);
+      setJwtInspectorResult(null);
+      setJwtInspectorError('');
+      setReportJwtInspectorOpen(false);
+      setReachabilityError('');
+      setAskDrawerOpen(false);
+      setAskDrawerSessionKey((prev) => prev + 1);
       activateScan(null);
     } catch (err) {
       setProjectFormError(err.message || 'Failed to delete project.');
@@ -1889,6 +1914,88 @@ export default function AuditWorkspace({
       'application/json;charset=utf-8',
       `${getReportSlug()}-shipcheck-report.json`
     );
+  }
+
+  async function handleDownloadSbom() {
+    if (!activeScan?.id || downloadingSbom) return;
+    if (billing && billing.plan !== 'pro') {
+      if (typeof onRequireUpgrade === 'function') {
+        onRequireUpgrade({
+          error: 'CycloneDX 1.5 SBOM exports require ShipCheck Pro.',
+          code: 'UPGRADE_REQUIRED',
+          requiredPlan: 'pro',
+          feature: 'sbom_export',
+        });
+      }
+      return;
+    }
+
+    setDownloadingSbom(true);
+    setError('');
+    try {
+      const sbomData = await apiRequest(`/api/scans/${activeScan.id}/sbom.json`);
+      triggerBlobDownload(
+        JSON.stringify(sbomData, null, 2),
+        'application/vnd.cyclonedx+json;charset=utf-8',
+        `${getReportSlug()}-sbom.cdx.json`
+      );
+    } catch (err) {
+      if (
+        (err?.status === 402 || err?.code === 'UPGRADE_REQUIRED') &&
+        typeof onRequireUpgrade === 'function'
+      ) {
+        onRequireUpgrade(err.data || { error: err.message, code: 'UPGRADE_REQUIRED' });
+      }
+      setError(err.message || 'Failed to download CycloneDX 1.5 SBOM.');
+    } finally {
+      setDownloadingSbom(false);
+    }
+  }
+
+  async function handleVerifyReachability() {
+    if (!activeScan?.id || verifyingReachability) return;
+    if (billing && billing.plan !== 'pro') {
+      if (typeof onRequireUpgrade === 'function') {
+        onRequireUpgrade({
+          error: 'Upgrade to ShipCheck Pro to use AI Reachability Verifier.',
+          code: 'UPGRADE_REQUIRED',
+          requiredPlan: 'pro',
+          feature: 'reachability_verify',
+        });
+      }
+      return;
+    }
+
+    setVerifyingReachability(true);
+    setReachabilityError('');
+    try {
+      const data = await apiRequest(`/api/scans/${activeScan.id}/verify-reachability`, {
+        method: 'POST',
+      });
+      if (data?.reachability) {
+        setActiveScan((prev) =>
+          prev
+            ? {
+                ...prev,
+                report_json: data.report_json || {
+                  ...(prev.report_json || {}),
+                  reachability: data.reachability,
+                },
+              }
+            : prev
+        );
+      }
+    } catch (err) {
+      if (
+        (err?.status === 402 || err?.code === 'UPGRADE_REQUIRED') &&
+        typeof onRequireUpgrade === 'function'
+      ) {
+        onRequireUpgrade(err.data || { error: err.message, code: 'UPGRADE_REQUIRED' });
+      }
+      setReachabilityError(err.message || 'Could not run AI reachability verification.');
+    } finally {
+      setVerifyingReachability(false);
+    }
   }
 
   async function handleToggleShare() {
@@ -4502,6 +4609,21 @@ export default function AuditWorkspace({
                             type="button"
                             onClick={() => {
                               setShowExportMenu(false);
+                              handleDownloadSbom();
+                            }}
+                            disabled={downloadingSbom}
+                            className="w-full flex items-center gap-2 px-3 py-2 text-left text-xs text-zinc-200 hover:bg-zinc-800 transition cursor-pointer disabled:opacity-60"
+                          >
+                            <Download className="w-3.5 h-3.5 text-purple-400 shrink-0" />
+                            <span className="flex-1">Download .cdx.json (SBOM 1.5)</span>
+                            <span className="text-[9px] font-mono uppercase px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                              Pro
+                            </span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setShowExportMenu(false);
                               handleDownloadJsonReport();
                             }}
                             className="w-full flex items-center gap-2 px-3 py-2 text-left text-xs text-zinc-200 hover:bg-zinc-800 transition cursor-pointer"
@@ -4512,7 +4634,70 @@ export default function AuditWorkspace({
                         </div>
                       )}
                     </div>
+
+                    <button
+                      type="button"
+                      onClick={() => setAskDrawerOpen(true)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-emerald-500/30 text-xs font-semibold text-emerald-400 transition cursor-pointer"
+                    >
+                      <MessageSquare className="w-3.5 h-3.5" />
+                      Ask ShipCheck
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={handleVerifyReachability}
+                      disabled={verifyingReachability}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 disabled:opacity-60 text-xs font-medium text-zinc-200 transition cursor-pointer"
+                    >
+                      {verifyingReachability ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-400" />
+                      ) : (
+                        <Sparkles className="w-3.5 h-3.5 text-emerald-400" />
+                      )}
+                      <span>
+                        {verifyingReachability
+                          ? 'Triaging...'
+                          : report?.reachability?.verifiedAt
+                            ? 'Re-run AI Reachability'
+                            : 'Verify Reachability'}
+                      </span>
+                      <span className="text-[9px] font-mono uppercase px-1.5 py-0.2 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                        Pro
+                      </span>
+                    </button>
                   </div>
+
+                  {report?.policy?.found && (
+                    <div className="flex flex-wrap items-center gap-1.5 mt-2 text-[11px]">
+                      <span
+                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded font-mono border ${
+                          report.policy.passed
+                            ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                            : 'bg-red-950/70 text-red-300 border-red-800'
+                        }`}
+                      >
+                        <FileCheck2 className="w-3 h-3" />
+                        .shipcheck.yml: {report.policy.passed ? 'Passed' : 'Failed'}
+                      </span>
+                      {report.policy.ignoredCount > 0 && (
+                        <span className="px-2 py-0.5 rounded font-mono bg-zinc-950 border border-zinc-800 text-zinc-300 tabular-nums">
+                          Ignored: {report.policy.ignoredCount}
+                        </span>
+                      )}
+                      {report.policy.expiredIgnoresCount > 0 && (
+                        <span className="px-2 py-0.5 rounded font-mono bg-amber-950/60 border border-amber-800 text-amber-300 tabular-nums">
+                          Expired ignores: {report.policy.expiredIgnoresCount}
+                        </span>
+                      )}
+                    </div>
+                  )}
+
+                  {reachabilityError && (
+                    <p role="alert" className="text-xs text-red-300 mt-1.5">
+                      {reachabilityError}
+                    </p>
+                  )}
                   <p className="text-xs text-zinc-500 mt-0.5">
                     {activeScan.target_repo && `Repo: ${activeScan.target_repo} `}
                     {activeScan.target_url && `• Live: ${activeScan.target_url}`}
@@ -5147,6 +5332,18 @@ export default function AuditWorkspace({
                   const isMarkedFixed = checkedKeySet.has(checklistKey);
                   if (hideCheckedFindings && isMarkedFixed) return null;
                   const matchedConfigKey = matchFindingToConfigKey(item);
+                  const aiFindingId =
+                    item?.id ||
+                    `${item?.module || 'audit'}|${item?.severity || 'info'}|${
+                      item?.title || 'untitled'
+                    }|${item?.target_location || item.checklistIndex}`;
+                  const aiTriage = report?.reachability?.results?.[aiFindingId] || null;
+                  const triageTone =
+                    aiTriage?.verdict === 'LIKELY_REACHABLE'
+                      ? 'bg-red-950/70 text-red-300 border-red-800'
+                      : aiTriage?.verdict === 'LIKELY_UNREACHABLE'
+                        ? 'bg-emerald-950/70 text-emerald-300 border-emerald-800'
+                        : 'bg-amber-950/70 text-amber-300 border-amber-800';
 
                   return (
                     <div
@@ -5185,6 +5382,22 @@ export default function AuditWorkspace({
                                 {item.owaspCategory}
                               </span>
                             )}
+                            {item.policyIgnored && (
+                              <span
+                                title={item.policyReason || 'Ignored via .shipcheck.yml'}
+                                className="text-[10px] font-mono px-2 py-0.5 rounded border bg-zinc-950 text-zinc-400 border-zinc-700"
+                              >
+                                Policy Ignored
+                              </span>
+                            )}
+                            {aiTriage && (
+                              <span
+                                title={`AI Triage (Advisory): ${aiTriage.reasoning} (${aiTriage.evidenceNote})`}
+                                className={`text-[10px] font-mono px-2 py-0.5 rounded border ${triageTone}`}
+                              >
+                                AI Triage: {aiTriage.verdict} ({aiTriage.confidence})
+                              </span>
+                            )}
                             <h4 className="text-sm font-semibold text-zinc-100">{item.title}</h4>
                           </div>
                           {item.target_location && (
@@ -5217,6 +5430,19 @@ export default function AuditWorkspace({
                       </div>
 
                       <p className="text-xs text-zinc-300 leading-relaxed">{item.description}</p>
+                      {aiTriage && (
+                        <div className="rounded-lg bg-zinc-950 border border-zinc-800 px-3 py-2 text-[11px] text-zinc-300 space-y-0.5">
+                          <p>
+                            <strong className="text-zinc-200">AI-Assisted Triage (Advisory):</strong>{' '}
+                            {aiTriage.reasoning}
+                          </p>
+                          {aiTriage.evidenceNote && (
+                            <p className="text-zinc-400">
+                              <strong>Verify:</strong> {aiTriage.evidenceNote}
+                            </p>
+                          )}
+                        </div>
+                      )}
                       <p className="text-xs text-emerald-400/90">
                         <strong>Fix:</strong> {item.remediation_hint}
                       </p>
@@ -5525,6 +5751,17 @@ export default function AuditWorkspace({
           }}
         />
       )}
+
+      <AskShipCheckDrawer
+        key={`${activeScan?.id || 'none'}-${askDrawerSessionKey}`}
+        open={askDrawerOpen}
+        scanId={activeScan?.id || ''}
+        projectName={activeReportProjectName}
+        billing={billing}
+        onClose={() => setAskDrawerOpen(false)}
+        onRequireUpgrade={onRequireUpgrade}
+        onRefreshBilling={onRefreshBilling}
+      />
     </div>
   );
 }

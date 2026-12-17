@@ -9,6 +9,10 @@ export const FEATURE_LABELS = {
   consolidated_fix_pr: 'Consolidated GitHub Fix PRs',
   fix_prs: 'Monthly GitHub Fix PRs',
   active_surface_probe: 'Active Attack-Surface Prober',
+  reachability_verify: 'AI Reachability Verifier',
+  ask_shipcheck: 'Ask ShipCheck AI Assistant',
+  sbom_export: 'CycloneDX 1.5 SBOM Export',
+  weekly_digest: 'Weekly Brevo Readiness Digest',
 };
 
 export function getFriendlyFeatureLabel(featureKey) {

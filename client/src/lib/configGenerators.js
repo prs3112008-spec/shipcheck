@@ -4,6 +4,7 @@ export const CONFIG_FILE_KEYS = [
   'robots.txt',
   'sitemap.xml',
   'security.txt',
+  '.shipcheck.yml',
 ];
 
 function resolveOriginAndHost(liveUrl) {
@@ -182,6 +183,24 @@ export function generateFixFiles({
     '',
   ].join('\n');
 
+  const shipcheckPolicyContent = [
+    `# ShipCheck Policy-as-Code (${String(projectName || hostname).trim()})`,
+    'version: 1',
+    'min_score: 80',
+    'fail_on: [critical, high]',
+    '',
+    '# Optional scoped suppressions (always require a reason + expires date):',
+    '# ignore_findings:',
+    '#   - title: "Public API schema exposed at /openapi.json"',
+    '#     reason: "Intentional public API documentation"',
+    '#     expires: "2027-06-30"',
+    '',
+    'checks:',
+    '  require_env_example: true',
+    '  require_seo_tags: true',
+    '',
+  ].join('\n');
+
   return {
     'vercel.json': {
       key: 'vercel.json',
@@ -217,6 +236,13 @@ export function generateFixFiles({
       targetHint: 'Save to public/.well-known/security.txt',
       mimeType: 'text/plain;charset=utf-8',
       content: securityTxtContent,
+    },
+    '.shipcheck.yml': {
+      key: '.shipcheck.yml',
+      filename: '.shipcheck.yml',
+      targetHint: 'Save to repository root (.shipcheck.yml)',
+      mimeType: 'text/yaml;charset=utf-8',
+      content: shipcheckPolicyContent,
     },
   };
 }
