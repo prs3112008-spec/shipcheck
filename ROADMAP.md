@@ -17,13 +17,14 @@
 
 ---
 
-## Phase 1: SaaS Billing, Quotas & Admin Panel *(Current)*
+## Phase 1: SaaS Billing, Quotas & Admin Panel *(Completed)*
 - Free & Pro entitlement tiers stored on `users` with monthly UTC quota tracking (`usage_counters`), webhook idempotency (`billing_events`), immutable audit trail (`admin_audit_logs`), and security telemetry (`abuse_events`).
-- Quota & feature enforcement (`planGuard.js`) returning structured HTTP `402 UPGRADE_REQUIRED` payloads for Pro features (`Load Testing`, `Drift Monitoring`, `Private GitHub Repos`, `SARIF Export`) and monthly ceilings.
+- Quota & feature enforcement (`planGuard.js`) returning structured HTTP `402 UPGRADE_REQUIRED` payloads for Pro features (`Load Testing`, `Drift Monitoring`, `Private GitHub Repos`, `SARIF Export`, `Consolidated Fix PRs`) and monthly ceilings.
 - Billing status & Razorpay webhook verification (`/api/billing/me`, `/api/billing/webhook`) plus an admin-only control plane (`/api/admin/*` and 3-tab `/admin` dashboard).
 
-## Phase 2: One-Click & Consolidated GitHub Fix PRs
-- Branch creation, file-tree patching, and automated pull requests via GitHub OAuth directly from finding cards and unified remediation bundles (`Create Fix PR` / `Fix Selected Issues PR`).
+## Phase 2: One-Click & Consolidated GitHub Fix PRs *(Completed)*
+- Pure allowlisted fix bundle builder (`githubFixPr/fixBuilder.js`) supporting safe `vercel.json` header merges, placeholder `.env.example`, `security.txt` (`public/.well-known/` or `.well-known/`), `robots.txt`, and `sitemap.xml` with pre-commit secret scanning and layout checks.
+- Atomic GitHub Git Data API workflow (`githubFixPr/githubPrClient.js`, `/api/github/fix-pr/*`, `fix_prs` audit history table) with preview-before-commit modal (`FixPrModal.jsx`), per-finding `Open Fix PR`, Pro-gated `Create Consolidated Fix PR`, and monthly Fix PR quotas (`3` Free / `50` Pro).
 
 ## Phase 3: Live Attack-Surface Probers
 - Safe read-only live exposure checks: `.env` / `.git` / `.map` leak and source-map fuzzer, CORS & `Set-Cookie` security audit, and in-memory JWT configuration/algorithm inspector.

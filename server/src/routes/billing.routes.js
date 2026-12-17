@@ -171,6 +171,7 @@ router.get('/me', authenticate, async (req, res, next) => {
         apk_scans_used: Number(usage.apk_scans_used ?? 0),
         blueprints_used: Number(usage.blueprints_used ?? 0),
         load_tests_used: Number(usage.load_tests_used ?? 0),
+        fix_prs_used: Number(usage.fix_prs_used ?? 0),
       },
       periodKey,
     });

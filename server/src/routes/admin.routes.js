@@ -47,7 +47,8 @@ router.get('/overview', async (_req, res, next) => {
            COALESCE(SUM(scans_used), 0)::int AS scans_used,
            COALESCE(SUM(apk_scans_used), 0)::int AS apk_scans_used,
            COALESCE(SUM(blueprints_used), 0)::int AS blueprints_used,
-           COALESCE(SUM(load_tests_used), 0)::int AS load_tests_used
+           COALESCE(SUM(load_tests_used), 0)::int AS load_tests_used,
+           COALESCE(SUM(fix_prs_used), 0)::int AS fix_prs_used
          FROM usage_counters
          WHERE period_key = $1`,
         [periodKey]
@@ -78,6 +79,7 @@ router.get('/overview', async (_req, res, next) => {
         apkScans: Number(usageRes.rows[0]?.apk_scans_used ?? 0),
         blueprints: Number(usageRes.rows[0]?.blueprints_used ?? 0),
         loadTests: Number(usageRes.rows[0]?.load_tests_used ?? 0),
+        fixPrs: Number(usageRes.rows[0]?.fix_prs_used ?? 0),
       },
       abuse: {
         total: Number(abuseRes.rows[0]?.total_abuse_events ?? 0),
@@ -117,6 +119,7 @@ router.get('/users', async (req, res, next) => {
          COALESCE(uc.apk_scans_used, 0)::int AS apk_scans_used,
          COALESCE(uc.blueprints_used, 0)::int AS blueprints_used,
          COALESCE(uc.load_tests_used, 0)::int AS load_tests_used,
+         COALESCE(uc.fix_prs_used, 0)::int AS fix_prs_used,
          (SELECT COUNT(*)::int FROM projects p WHERE p.user_id = u.id) AS project_count,
          (SELECT COUNT(*)::int FROM scan_runs sr WHERE sr.user_id = u.id) AS scan_count
        FROM users u
@@ -147,6 +150,7 @@ router.get('/users', async (req, res, next) => {
           apk_scans_used: Number(row.apk_scans_used ?? 0),
           blueprints_used: Number(row.blueprints_used ?? 0),
           load_tests_used: Number(row.load_tests_used ?? 0),
+          fix_prs_used: Number(row.fix_prs_used ?? 0),
         },
       })),
     });

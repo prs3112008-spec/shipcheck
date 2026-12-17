@@ -94,6 +94,10 @@ test('isPlanActive and getEffectivePlan handle active, expired, canceled, and 3-
 
   assert.equal(PLAN_LIMITS.free.scansPerMonth, 15);
   assert.equal(PLAN_LIMITS.pro.scansPerMonth, 200);
+  assert.equal(PLAN_LIMITS.free.fixPrsPerMonth, 3);
+  assert.equal(PLAN_LIMITS.pro.fixPrsPerMonth, 50);
+  assert.equal(PLAN_LIMITS.free.consolidatedFixPr, false);
+  assert.equal(PLAN_LIMITS.pro.consolidatedFixPr, true);
 });
 
 test('verifyRazorpayWebhookSignature validates HMAC-SHA256 safely and rejects tampered payloads', () => {
@@ -139,6 +143,8 @@ test('requirePlan enforces 402 UPGRADE_REQUIRED for Free users and permits Pro u
   assert.equal(formatFeatureLabel('drift_monitoring'), 'Scheduled Post-Launch Drift Monitoring');
   assert.equal(formatFeatureLabel('private_repos'), 'Private GitHub Repository Audits');
   assert.equal(formatFeatureLabel('sarif_export'), 'SARIF 2.1.0 Export');
+  assert.equal(formatFeatureLabel('consolidated_fix_pr'), 'Consolidated GitHub Fix PRs');
+  assert.equal(formatFeatureLabel('fix_prs'), 'Monthly GitHub Fix PRs');
 
   const proPool = createMockPoolForUser({
     id: 'user-2',
@@ -195,4 +201,42 @@ test('requireAdmin returns 403 for standard users and permits role === admin', a
 
   assert.equal(calledAdmin, true);
   assert.equal(reqAdmin.adminUser.role, 'admin');
+});
+
+test('requirePlan enforces consolidated_fix_pr 402 UPGRADE_REQUIRED for Free users and allows Pro users', async () => {
+  const freePool = createMockPoolForUser({
+    id: 'user-free',
+    email: 'free@example.com',
+    role: 'user',
+    plan: 'free',
+    plan_status: 'active',
+  });
+  const consolidatedGuard = requirePlan('pro', 'consolidated_fix_pr', { pool: freePool });
+  const resBlocked = createMockRes();
+  let blockedNext = false;
+  await consolidatedGuard({ user: { id: 'user-free' } }, resBlocked, () => {
+    blockedNext = true;
+  });
+
+  assert.equal(blockedNext, false);
+  assert.equal(resBlocked.statusCode, 402);
+  assert.equal(resBlocked.body.code, 'UPGRADE_REQUIRED');
+  assert.equal(resBlocked.body.feature, 'consolidated_fix_pr');
+  assert.match(resBlocked.body.error, /Consolidated GitHub Fix PRs/);
+
+  const proPool = createMockPoolForUser({
+    id: 'user-pro',
+    email: 'pro@example.com',
+    role: 'user',
+    plan: 'pro',
+    plan_status: 'active',
+  });
+  const proGuard = requirePlan('pro', 'consolidated_fix_pr', { pool: proPool });
+  const resAllowed = createMockRes();
+  let allowedNext = false;
+  await proGuard({ user: { id: 'user-pro' } }, resAllowed, () => {
+    allowedNext = true;
+  });
+
+  assert.equal(allowedNext, true);
 });

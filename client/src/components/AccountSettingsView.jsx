@@ -249,6 +249,8 @@ export default function AccountSettingsView({
             apkScansPerMonth: 2,
             blueprintsPerMonth: 3,
             loadTestsPerMonth: 0,
+            fixPrsPerMonth: 3,
+            consolidatedFixPr: false,
             privateRepos: false,
             loadTests: false,
             scheduledMonitoring: false,
@@ -259,18 +261,25 @@ export default function AccountSettingsView({
             apk_scans_used: 0,
             blueprints_used: 0,
             load_tests_used: 0,
+            fix_prs_used: 0,
           };
           const quotaRows = [
             { label: 'Scans', used: usage.scans_used, limit: limits.scansPerMonth },
             { label: 'APK Audits', used: usage.apk_scans_used, limit: limits.apkScansPerMonth },
             { label: 'Blueprints', used: usage.blueprints_used, limit: limits.blueprintsPerMonth },
             { label: 'Load Tests', used: usage.load_tests_used, limit: limits.loadTestsPerMonth },
+            {
+              label: 'GitHub Fix PRs',
+              used: usage.fix_prs_used ?? 0,
+              limit: limits.fixPrsPerMonth ?? (isPro ? 50 : 3),
+            },
           ];
           const featureItems = [
             { label: 'Private GitHub Repos', enabled: Boolean(limits.privateRepos) },
             { label: 'Load Testing', enabled: Boolean(limits.loadTests) },
             { label: 'Drift Monitoring', enabled: Boolean(limits.scheduledMonitoring) },
             { label: 'SARIF Export', enabled: Boolean(limits.sarifExport) },
+            { label: 'Consolidated Fix PRs', enabled: Boolean(limits.consolidatedFixPr) },
           ];
 
           return (

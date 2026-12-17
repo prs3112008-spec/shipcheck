@@ -39,6 +39,7 @@ import {
   ChevronDown,
   FileCode2,
   Layers,
+  GitPullRequest,
 } from 'lucide-react';
 import { apiRequest } from '../lib/api';
 import { buildMasterFixPlan } from '../lib/masterFixPlan';
@@ -49,6 +50,7 @@ import {
   generateFixFiles,
   matchFindingToConfigKey,
 } from '../lib/configGenerators';
+import { isFindingAutoFixable } from '../lib/fixTargets';
 import { deriveProjectName } from '../lib/projectNaming';
 import { generateFindingPatchDiff } from '../lib/patchDiffGenerator';
 import {
@@ -61,6 +63,7 @@ import {
   prepareUploadArchive,
 } from '../lib/apkSlimmer';
 import { LoadLatencyChart, HistoryScoreChart } from './AuditCharts';
+import FixPrModal from './FixPrModal';
 
 const LOAD_TEST_PRESETS = [
   { name: 'Light', connections: 10, duration: 5 },
@@ -736,6 +739,10 @@ export default function AuditWorkspace({
   const [monitorFeedback, setMonitorFeedback] = useState(null);
   const [expandedDiffKeys, setExpandedDiffKeys] = useState({});
   const [copiedDiffKey, setCopiedDiffKey] = useState('');
+  const [fixPrRequest, setFixPrRequest] = useState(null);
+  const [fixPrHistory, setFixPrHistory] = useState([]);
+  const [fixPrHistoryLoading, setFixPrHistoryLoading] = useState(false);
+  const [lastFixPrBanner, setLastFixPrBanner] = useState(null);
 
   const generatedWorkflowYaml = buildGitHubActionsWorkflow({
     projectName,
@@ -761,6 +768,19 @@ export default function AuditWorkspace({
     }
 
     loadApiKeys();
+
+    async function loadFixPrHistory() {
+      try {
+        const data = await apiRequest('/api/github/fix-pr/history?limit=15');
+        if (active && Array.isArray(data?.history)) {
+          setFixPrHistory(data.history);
+        }
+      } catch {
+        // Keep Fix PR history non-blocking on mount
+      }
+    }
+
+    loadFixPrHistory();
 
     if (typeof window !== 'undefined') {
       const currentUrl = new URL(window.location.href);
@@ -1999,6 +2019,61 @@ export default function AuditWorkspace({
     liveUrl: activeScan?.target_url || selectedProject?.live_url || liveUrl || '',
     findings,
   });
+  const fixableOpenFindings = openVisibleFindings.filter((item) => isFindingAutoFixable(item));
+
+  async function refreshFixPrHistory() {
+    setFixPrHistoryLoading(true);
+    try {
+      const data = await apiRequest('/api/github/fix-pr/history?limit=15');
+      if (Array.isArray(data?.history)) {
+        setFixPrHistory(data.history);
+      }
+    } catch {
+      // Non-blocking history reload
+    } finally {
+      setFixPrHistoryLoading(false);
+    }
+  }
+
+  function resolveFixTargetRepo() {
+    return activeScan?.target_repo || selectedProject?.repo_url || repoUrl || '';
+  }
+
+  function handleOpenConsolidatedFixPr() {
+    if (!activeScan?.id) return;
+    if (billing && billing.plan !== 'pro' && typeof onRequireUpgrade === 'function') {
+      onRequireUpgrade({
+        error: 'Upgrade to ShipCheck Pro to bundle multiple fixes into a Consolidated GitHub Fix PR.',
+        code: 'UPGRADE_REQUIRED',
+        requiredPlan: 'pro',
+        feature: 'consolidated_fix_pr',
+      });
+      return;
+    }
+
+    const targetRepo = resolveFixTargetRepo();
+    setFixPrRequest({
+      mode: 'consolidated',
+      scanId: activeScan.id,
+      repoFullName: targetRepo,
+      targetRepo,
+      findingIds: fixableOpenFindings.map((item) => item?.id || `finding-${item.checklistIndex}`),
+      configKeys: [...new Set(fixableOpenFindings.map((item) => matchFindingToConfigKey(item)).filter(Boolean))],
+    });
+  }
+
+  function handleOpenSingleFixPr(item, matchedConfigKey) {
+    if (!activeScan?.id) return;
+    const targetRepo = resolveFixTargetRepo();
+    setFixPrRequest({
+      mode: 'single',
+      scanId: activeScan.id,
+      repoFullName: targetRepo,
+      targetRepo,
+      findingId: item?.id || `finding-${item.checklistIndex}`,
+      configKeys: matchedConfigKey ? [matchedConfigKey] : [],
+    });
+  }
 
   function handleOpenGeneratedConfig(configKey, shouldScroll = false) {
     if (!configKey) return;
@@ -3924,6 +3999,73 @@ export default function AuditWorkspace({
               </p>
             </div>
           )}
+
+          {/* GitHub Fix PR History */}
+          <div className="rounded-2xl bg-zinc-900/80 border border-zinc-800 p-5 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <GitPullRequest className="w-4 h-4 text-emerald-400" />
+                <h2 className="text-sm font-semibold text-zinc-100">GitHub Fix PRs</h2>
+              </div>
+              <button
+                type="button"
+                onClick={refreshFixPrHistory}
+                disabled={fixPrHistoryLoading}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-zinc-950 hover:bg-zinc-800 border border-zinc-800 text-[11px] font-medium text-zinc-300 transition cursor-pointer disabled:opacity-50"
+              >
+                <RotateCcw className={`w-3 h-3 ${fixPrHistoryLoading ? 'animate-spin' : ''}`} />
+                Refresh
+              </button>
+            </div>
+
+            {fixPrHistory.length === 0 ? (
+              <p className="text-xs text-zinc-400">
+                No Fix PRs opened yet. Click <span className="text-zinc-200 font-medium">Open Fix PR</span> on an eligible finding card to patch your connected GitHub repository.
+              </p>
+            ) : (
+              <div className="space-y-2 max-h-64 overflow-y-auto pr-1">
+                {fixPrHistory.map((prItem) => (
+                  <div
+                    key={prItem.id}
+                    className="rounded-xl bg-zinc-950 border border-zinc-800 p-3 flex items-start justify-between gap-3"
+                  >
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-xs font-semibold text-zinc-100 truncate">
+                          {prItem.repo_full_name}
+                        </span>
+                        <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/30 text-[10px] font-mono text-emerald-300">
+                          #{prItem.pr_number || 'PR'}
+                        </span>
+                        <span className="px-1.5 py-0.5 rounded bg-zinc-900 border border-zinc-800 text-[10px] font-mono uppercase text-zinc-400">
+                          {prItem.mode === 'consolidated' ? 'Consolidated' : 'Single'}
+                        </span>
+                      </div>
+                      <p className="text-[11px] font-mono text-zinc-400 truncate">
+                        {prItem.branch_name}
+                      </p>
+                      <p className="text-[11px] text-zinc-500 tabular-nums">
+                        {Array.isArray(prItem.files_changed) ? prItem.files_changed.length : 0} file
+                        {Array.isArray(prItem.files_changed) && prItem.files_changed.length === 1 ? '' : 's'}
+                        {prItem.created_at ? ` · ${new Date(prItem.created_at).toLocaleDateString()}` : ''}
+                      </p>
+                    </div>
+                    {prItem.pr_url && (
+                      <a
+                        href={prItem.pr_url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-[11px] font-medium text-emerald-300 transition"
+                      >
+                        Open
+                        <ExternalLink className="w-3 h-3" />
+                      </a>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
         </>
       )}
       </div>
@@ -4316,34 +4458,52 @@ export default function AuditWorkspace({
                 ))}
               </div>
 
-              {masterFixPlan.issueCount > 0 && (
+              {(masterFixPlan.issueCount > 0 || fixableOpenFindings.length > 0) && (
                 <div className="flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={handleCopyMasterFixPrompt}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-emerald-500/30 text-xs font-semibold text-emerald-400 transition cursor-pointer"
-                  >
-                    {copiedMasterPrompt ? (
-                      <>
-                        <Check className="w-3.5 h-3.5 text-emerald-400" />
-                        Copied!
-                      </>
-                    ) : (
-                      <>
-                        <Copy className="w-3.5 h-3.5" />
-                        Copy Master Fix Prompt
-                      </>
-                    )}
-                  </button>
+                  {fixableOpenFindings.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={handleOpenConsolidatedFixPr}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-xs font-semibold text-emerald-300 transition cursor-pointer"
+                    >
+                      <GitPullRequest className="w-3.5 h-3.5" />
+                      Create Consolidated Fix PR
+                      <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 border border-emerald-500/30 text-[10px] font-mono uppercase text-emerald-200">
+                        PRO
+                      </span>
+                    </button>
+                  )}
 
-                  <button
-                    type="button"
-                    onClick={handleDownloadAgentFixPlan}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-xs font-medium text-zinc-200 transition cursor-pointer"
-                  >
-                    <Download className="w-3.5 h-3.5 text-emerald-400" />
-                    Download AGENT_FIX_PLAN.md
-                  </button>
+                  {masterFixPlan.issueCount > 0 && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={handleCopyMasterFixPrompt}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-emerald-500/30 text-xs font-semibold text-emerald-400 transition cursor-pointer"
+                      >
+                        {copiedMasterPrompt ? (
+                          <>
+                            <Check className="w-3.5 h-3.5 text-emerald-400" />
+                            Copied!
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="w-3.5 h-3.5" />
+                            Copy Master Fix Prompt
+                          </>
+                        )}
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={handleDownloadAgentFixPlan}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-xs font-medium text-zinc-200 transition cursor-pointer"
+                      >
+                        <Download className="w-3.5 h-3.5 text-emerald-400" />
+                        Download AGENT_FIX_PLAN.md
+                      </button>
+                    </>
+                  )}
                 </div>
               )}
             </div>
@@ -4441,6 +4601,40 @@ export default function AuditWorkspace({
             </div>
 
             {/* Findings List with One-Click AI Fix Prompts */}
+            {lastFixPrBanner && (
+              <div
+                role="status"
+                className="rounded-xl bg-emerald-500/10 border border-emerald-500/30 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-emerald-200"
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  <GitPullRequest className="w-4 h-4 text-emerald-400 shrink-0" />
+                  <span className="truncate">
+                    Opened Fix PR #{lastFixPrBanner.prNumber} on{' '}
+                    <span className="font-mono font-semibold">{lastFixPrBanner.repoFullName}</span>{' '}
+                    ({lastFixPrBanner.filesCount} file{lastFixPrBanner.filesCount === 1 ? '' : 's'})
+                  </span>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <a
+                    href={lastFixPrBanner.prUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-semibold text-[11px] transition"
+                  >
+                    Open PR
+                    <ExternalLink className="w-3 h-3" />
+                  </a>
+                  <button
+                    type="button"
+                    onClick={() => setLastFixPrBanner(null)}
+                    aria-label="Dismiss PR notice"
+                    className="p-1 rounded text-emerald-300/70 hover:text-emerald-200 cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+            )}
             {promptCopyError && (
               <div
                 role="alert"
@@ -4586,6 +4780,16 @@ export default function AuditWorkspace({
                                     AI Editor Fix Prompt
                                   </span>
                                   <div className="flex flex-wrap items-center gap-1.5">
+                                    {isFindingAutoFixable(item) && (
+                                      <button
+                                        type="button"
+                                        onClick={() => handleOpenSingleFixPr(item, matchedConfigKey)}
+                                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-[11px] font-semibold text-emerald-300 cursor-pointer"
+                                      >
+                                        <GitPullRequest className="w-3 h-3" />
+                                        Open Fix PR
+                                      </button>
+                                    )}
                                     {matchedConfigKey && (
                                       <button
                                         type="button"
@@ -4622,6 +4826,16 @@ export default function AuditWorkspace({
                               </div>
                             ) : (
                               <div className="flex flex-wrap items-center justify-end gap-1.5">
+                                {isFindingAutoFixable(item) && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleOpenSingleFixPr(item, matchedConfigKey)}
+                                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-[11px] font-semibold text-emerald-300 cursor-pointer"
+                                  >
+                                    <GitPullRequest className="w-3 h-3" />
+                                    Open Fix PR
+                                  </button>
+                                )}
                                 {matchedConfigKey && (
                                   <button
                                     type="button"
@@ -4674,6 +4888,32 @@ export default function AuditWorkspace({
           </div>
         )}
       </div>
+
+      {fixPrRequest && (
+        <FixPrModal
+          request={fixPrRequest}
+          githubStatus={githubStatus}
+          githubRepos={githubRepos}
+          onClose={() => setFixPrRequest(null)}
+          onConnectGithub={handleConnectGithub}
+          onRequireUpgrade={onRequireUpgrade}
+          onCreated={(result) => {
+            if (result?.prUrl) {
+              setLastFixPrBanner({
+                prNumber: result.prNumber,
+                prUrl: result.prUrl,
+                repoFullName: result.repoFullName,
+                branchName: result.branchName,
+                filesCount: Array.isArray(result.filesChanged) ? result.filesChanged.length : 0,
+              });
+            }
+            refreshFixPrHistory();
+            if (typeof onRefreshBilling === 'function') {
+              onRefreshBilling();
+            }
+          }}
+        />
+      )}
     </div>
   );
 }

@@ -14,6 +14,8 @@ export const FEATURE_DISPLAY_LABELS = {
   scans: 'Monthly Security Scans',
   apk_audits: 'Android .apk Audits',
   blueprints: '6-Doc Engineering Blueprints',
+  consolidated_fix_pr: 'Consolidated GitHub Fix PRs',
+  fix_prs: 'Monthly GitHub Fix PRs',
 };
 
 export function formatFeatureLabel(featureKey) {

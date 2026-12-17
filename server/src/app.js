@@ -9,6 +9,7 @@ import scanRoutes from './routes/scan.routes.js';
 import publicRoutes from './routes/public.routes.js';
 import apiKeysRoutes from './routes/apiKeys.routes.js';
 import githubRoutes from './routes/github.routes.js';
+import fixPrRoutes from './routes/fixPr.routes.js';
 import billingRoutes, { handleRazorpayWebhook } from './routes/billing.routes.js';
 import adminRoutes from './routes/admin.routes.js';
 import pool from './config/db.js';
@@ -18,6 +19,7 @@ import {
   ensureBillingAndAdminTables,
   setAbuseLoggerPool,
 } from './modules/billing/planService.js';
+import { ensureFixPrTables } from './modules/githubFixPr/githubPrClient.js';
 
 const app = express();
 
@@ -54,6 +56,9 @@ if (!process.argv.some((arg) => /\.test\.js$/i.test(arg)) && process.env.DISABLE
   ensureBillingAndAdminTables(pool).catch((err) => {
     console.error('Billing/admin table initialization failed:', err.message);
   });
+  ensureFixPrTables(pool).catch((err) => {
+    console.error('Fix PR table initialization failed:', err.message);
+  });
   startDriftMonitorScheduler(pool);
 }
 
@@ -70,6 +75,7 @@ app.use('/api/blueprints', blueprintRoutes);
 app.use('/api/scans', scanRoutes);
 app.use('/api/public', publicRoutes);
 app.use('/api/keys', apiKeysRoutes);
+app.use('/api/github/fix-pr', fixPrRoutes);
 app.use('/api/github', githubRoutes);
 app.use('/api/billing', billingRoutes);
 app.use('/api/admin', adminRoutes);
