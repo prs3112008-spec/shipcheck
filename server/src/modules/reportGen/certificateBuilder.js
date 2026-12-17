@@ -140,10 +140,33 @@ export function buildExecutedChecks(scanRow = {}) {
   return candidates.filter((item) => item.ran).map(({ key, label }) => ({ key, label, passed: true }));
 }
 
+export const DEFAULT_PUBLIC_SITE_URL = 'https://shipcheck-sigma.vercel.app';
+export const DEFAULT_PUBLIC_SITE_HOST = 'shipcheck-sigma.vercel.app';
+
 function normalizeBaseUrl(rawUrl, fallback) {
   const cleaned = String(rawUrl || '').trim().replace(/\/+$/, '');
   if (/^https?:\/\//i.test(cleaned)) return cleaned;
   return fallback;
+}
+
+export function resolvePublicSiteOrigin(rawUrl) {
+  const firstEntry = String(rawUrl || '').split(',')[0].trim();
+  const normalized = normalizeBaseUrl(firstEntry, DEFAULT_PUBLIC_SITE_URL);
+  try {
+    const parsed = new URL(normalized);
+    const host = parsed.hostname.toLowerCase();
+    if (
+      host === 'localhost' ||
+      host === '127.0.0.1' ||
+      host === '0.0.0.0' ||
+      host === '::1'
+    ) {
+      return DEFAULT_PUBLIC_SITE_URL;
+    }
+    return `${parsed.protocol}//${parsed.host}`;
+  } catch {
+    return DEFAULT_PUBLIC_SITE_URL;
+  }
 }
 
 /**
@@ -154,7 +177,7 @@ function normalizeBaseUrl(rawUrl, fallback) {
 export function buildPublicCertificate(
   scanRow,
   {
-    clientBaseUrl = process.env.CLIENT_URL || 'https://shipcheck-sigma.vercel.app',
+    clientBaseUrl = process.env.CLIENT_URL || DEFAULT_PUBLIC_SITE_URL,
     apiBaseUrl = process.env.RENDER_EXTERNAL_URL || process.env.API_PUBLIC_URL || 'https://shipcheck-api.onrender.com',
   } = {}
 ) {
@@ -180,7 +203,8 @@ export function buildPublicCertificate(
 
   const { status, colorHex } = resolveCertificateStatus(overallScore);
   const projectName = sanitizeProjectDisplayName(scanRow.project_name);
-  const { iso: scannedAtIso, formattedUtc } = formatUtcTimestamp(scanRow.created_at);
+  const rawTimestamp = scanRow.created_at ?? scanRow.scannedAt ?? scanRow.scanned_at;
+  const { iso: scannedAtIso, formattedUtc } = formatUtcTimestamp(rawTimestamp);
 
   const rawFixed =
     report?.diff?.summary?.fixed_count ??
@@ -194,16 +218,22 @@ export function buildPublicCertificate(
   const executedChecks = buildExecutedChecks(scanRow);
   const certificateId = buildCertificateId(token);
 
-  const safeClientBase = normalizeBaseUrl(
-    String(clientBaseUrl || '').split(',')[0],
-    'https://shipcheck-sigma.vercel.app'
-  );
+  const safeClientBase = resolvePublicSiteOrigin(clientBaseUrl);
+  const publicSiteHost = (() => {
+    try {
+      return new URL(safeClientBase).hostname || DEFAULT_PUBLIC_SITE_HOST;
+    } catch {
+      return DEFAULT_PUBLIC_SITE_HOST;
+    }
+  })();
   const safeApiBase = normalizeBaseUrl(apiBaseUrl, 'https://shipcheck-api.onrender.com');
 
   return {
     certificateId,
     token,
     issuer: 'ShipCheck',
+    publicSiteUrl: safeClientBase,
+    publicSiteHost,
     projectName,
     overallScore,
     codeScore,
@@ -211,6 +241,7 @@ export function buildPublicCertificate(
     status,
     statusColorHex: colorHex,
     scannedAt: scannedAtIso,
+    scannedAtIso,
     scannedAtUtc: formattedUtc,
     issuesFixedCount,
     scoreDelta,
@@ -315,7 +346,9 @@ export function buildCertificateOgSvg(cert) {
   <!-- Footer -->
   <line x1="72" y1="538" x2="1128" y2="538" stroke="#27272a" stroke-width="1" />
   <text x="72" y="570" fill="#71717a" font-family="ui-sans-serif, system-ui, -apple-system, Segoe UI, sans-serif" font-size="13">Automated point-in-time pre-launch snapshot verified by ShipCheck. Not a manual pentest, SOC 2, or ISO 27001 certification.</text>
-  <text x="1128" y="570" text-anchor="end" fill="#34d399" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="14" font-weight="700">shipcheck-sigma.vercel.app</text>
+  <text x="1128" y="570" text-anchor="end" fill="#34d399" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="14" font-weight="700">${escapeXml(
+    cert.publicSiteHost || DEFAULT_PUBLIC_SITE_HOST
+  )}</text>
 </svg>`;
 }
 

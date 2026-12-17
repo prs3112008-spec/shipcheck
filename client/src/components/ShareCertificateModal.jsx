@@ -63,9 +63,21 @@ function buildFallbackCertificate(scan, projectName, origin) {
     certificateId: `SC-${token.slice(0, 4).toUpperCase()}-${token.slice(4, 8).toUpperCase()}`,
     token,
     issuer: 'ShipCheck',
+    publicSiteUrl: cleanOrigin.includes('localhost') || cleanOrigin.includes('127.0.0.1') ? 'https://shipcheck-sigma.vercel.app' : cleanOrigin,
+    publicSiteHost:
+      cleanOrigin.includes('localhost') || cleanOrigin.includes('127.0.0.1')
+        ? 'shipcheck-sigma.vercel.app'
+        : (() => {
+            try {
+              return new URL(cleanOrigin).hostname;
+            } catch {
+              return 'shipcheck-sigma.vercel.app';
+            }
+          })(),
     projectName: projectName || scan.project_name || 'ShipCheck Project',
     overallScore: score,
     status,
+    scannedAtIso: safeDate.toISOString(),
     scannedAtUtc,
     issuesFixedCount: Number(report?.diff?.summary?.fixed_count || 0) || 0,
     executedChecks: checks,
@@ -144,7 +156,8 @@ export default function ShareCertificateModal({
 
   const shareUrl = certificate.previewShareUrl;
   const directCertUrl = certificate.verificationUrl;
-  const shareSummary = `${certificate.projectName} scored ${certificate.overallScore}/100 (${certificate.status}) on ShipCheck's automated pre-launch audit.`;
+  const publicSiteHost = certificate.publicSiteHost || 'shipcheck-sigma.vercel.app';
+  const shareSummary = `Verified ${certificate.projectName} on ShipCheck (${certificate.overallScore}/100 — ${certificate.status}). Inspect the automated pre-launch certificate & verify your own app free at ${publicSiteHost}`;
 
   const socialLinks = [
     {
@@ -154,7 +167,7 @@ export default function ShareCertificateModal({
     },
     {
       label: 'WhatsApp',
-      href: `https://wa.me/?text=${encodeURIComponent(`${shareSummary} Verify certificate: ${shareUrl}`)}`,
+      href: `https://wa.me/?text=${encodeURIComponent(`${shareSummary}: ${shareUrl}`)}`,
       classes: 'bg-emerald-500/15 hover:bg-emerald-500/25 border-emerald-500/40 text-emerald-300',
     },
     {
@@ -307,6 +320,11 @@ export default function ShareCertificateModal({
                 ))}
               </div>
             )}
+
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-zinc-800/80 text-[11px]">
+              <span className="text-zinc-500">Verified with ShipCheck</span>
+              <span className="font-mono text-emerald-400">{publicSiteHost}</span>
+            </div>
           </div>
 
           {/* Shareable Links */}
@@ -319,15 +337,17 @@ export default function ShareCertificateModal({
                 <button
                   type="button"
                   onClick={() => copyValue(shareUrl, setCopiedPreview)}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-zinc-800 hover:bg-zinc-700 text-[11px] font-medium text-zinc-200 cursor-pointer"
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-zinc-800 hover:bg-zinc-700 text-[11px] font-medium text-zinc-200 cursor-pointer shrink-0"
                 >
                   {copiedPreview ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
                   {copiedPreview ? 'Copied!' : 'Copy Share Link'}
                 </button>
               </div>
-              <code className="block w-full overflow-x-auto rounded-lg bg-zinc-950 border border-zinc-800 px-3 py-2 text-[11px] font-mono text-zinc-300">
-                {shareUrl}
-              </code>
+              <div className="w-full overflow-x-auto rounded-lg bg-zinc-950 border border-zinc-800 px-3 py-2">
+                <code className="whitespace-nowrap text-[11px] font-mono text-zinc-300">
+                  {shareUrl}
+                </code>
+              </div>
             </div>
 
             <div>
@@ -335,7 +355,7 @@ export default function ShareCertificateModal({
                 <span className="text-xs font-medium text-zinc-300">
                   Direct Certificate Verification Page
                 </span>
-                <div className="flex items-center gap-1.5">
+                <div className="flex items-center gap-1.5 shrink-0">
                   <button
                     type="button"
                     onClick={() => copyValue(directCertUrl, setCopiedDirect)}
@@ -355,9 +375,11 @@ export default function ShareCertificateModal({
                   </a>
                 </div>
               </div>
-              <code className="block w-full overflow-x-auto rounded-lg bg-zinc-950 border border-zinc-800 px-3 py-2 text-[11px] font-mono text-emerald-300">
-                {directCertUrl}
-              </code>
+              <div className="w-full overflow-x-auto rounded-lg bg-zinc-950 border border-zinc-800 px-3 py-2">
+                <code className="whitespace-nowrap text-[11px] font-mono text-emerald-300">
+                  {directCertUrl}
+                </code>
+              </div>
             </div>
           </div>
 

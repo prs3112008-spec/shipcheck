@@ -162,6 +162,36 @@ function drawCheckPill(ctx, x, y, width, height, label) {
   ctx.restore();
 }
 
+const DEFAULT_PUBLIC_SITE_HOST = 'shipcheck-sigma.vercel.app';
+
+function resolveCanvasPublicSiteHost(certificate) {
+  const rawHost = String(certificate?.publicSiteHost || '').trim();
+  if (rawHost && !/^(localhost|127\.0\.0\.1|0\.0\.0\.0)$/i.test(rawHost)) {
+    return rawHost;
+  }
+
+  for (const candidate of [certificate?.publicSiteUrl, certificate?.verificationUrl]) {
+    if (!candidate) continue;
+    try {
+      const host = new URL(candidate).hostname;
+      if (host && !/^(localhost|127\.0\.0\.1|0\.0\.0\.0)$/i.test(host)) {
+        return host;
+      }
+    } catch {
+      // Ignore malformed candidate
+    }
+  }
+
+  if (typeof window !== 'undefined' && window.location?.hostname) {
+    const winHost = window.location.hostname;
+    if (winHost && !/^(localhost|127\.0\.0\.1|0\.0\.0\.0)$/i.test(winHost)) {
+      return winHost;
+    }
+  }
+
+  return DEFAULT_PUBLIC_SITE_HOST;
+}
+
 export function renderCertificateToCanvas(certificate, presetKey = 'og') {
   const preset = CERTIFICATE_CANVAS_PRESETS[presetKey] || CERTIFICATE_CANVAS_PRESETS.og;
   const { width, height } = preset;
@@ -180,6 +210,7 @@ export function renderCertificateToCanvas(certificate, presetKey = 'og') {
   const scannedAtUtc = String(certificate?.scannedAtUtc || '');
   const checks = Array.isArray(certificate?.executedChecks) ? certificate.executedChecks : [];
   const fixedCount = Math.max(0, Number(certificate?.issuesFixedCount) || 0);
+  const publicSiteHost = resolveCanvasPublicSiteHost(certificate);
 
   // Base background + subtle radial glow
   const bg = ctx.createLinearGradient(0, 0, width, height);
@@ -289,7 +320,7 @@ export function renderCertificateToCanvas(certificate, presetKey = 'og') {
     ctx.textAlign = 'right';
     ctx.fillStyle = '#34d399';
     ctx.font = '700 14px monospace';
-    ctx.fillText('shipcheck-sigma.vercel.app', width - 72, 572);
+    ctx.fillText(`Verify free: ${publicSiteHost}`, width - 72, 572);
     return canvas;
   }
 
@@ -387,11 +418,11 @@ export function renderCertificateToCanvas(certificate, presetKey = 'og') {
 
   const maxChecks = isStory ? 6 : 4;
   checks.slice(0, maxChecks).forEach((chk, idx) => {
-    drawCheckPill(ctx, innerX, checksStartY + 22 + idx * 58, innerW, 46, chk.label);
+    drawCheckPill(ctx, innerX, checksStartY + 20 + idx * 52, innerW, 44, chk.label);
   });
 
   // Card footer inside safe area
-  const footerLineY = cardY + cardH - 110;
+  const footerLineY = cardY + cardH - 134;
   ctx.strokeStyle = '#27272a';
   ctx.lineWidth = 1;
   ctx.beginPath();
@@ -402,11 +433,15 @@ export function renderCertificateToCanvas(certificate, presetKey = 'og') {
   ctx.textAlign = 'center';
   ctx.fillStyle = '#e4e4e7';
   ctx.font = '600 17px system-ui, -apple-system, sans-serif';
-  ctx.fillText('Verified with ShipCheck — Automated Pre-Launch Snapshot', width / 2, footerLineY + 40);
+  ctx.fillText('Verified with ShipCheck — Automated Pre-Launch Snapshot', width / 2, footerLineY + 34);
+
+  ctx.fillStyle = '#34d399';
+  ctx.font = '700 16px monospace';
+  ctx.fillText(`Verify your app free at ${publicSiteHost}`, width / 2, footerLineY + 68);
 
   ctx.fillStyle = '#71717a';
   ctx.font = '500 14px system-ui, -apple-system, sans-serif';
-  ctx.fillText('Not a manual pentest, SOC 2, or ISO 27001 certification.', width / 2, footerLineY + 70);
+  ctx.fillText('Not a manual pentest, SOC 2, or ISO 27001 certification.', width / 2, footerLineY + 100);
 
   return canvas;
 }

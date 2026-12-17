@@ -106,6 +106,39 @@ test('buildCertificateOgSvg and buildCertificatePreviewHtml escape dynamic strin
   assert.equal(html.includes('<script>alert(1)</script>'), false);
 });
 
+test('buildPublicCertificate derives dynamic timestamps and safe public site URL without leaking localhost', () => {
+  const older = buildPublicCertificate(
+    {
+      ...SAMPLE_PRIVATE_SCAN,
+      is_public: true,
+      public_slug: 'oldscan00001',
+      created_at: '2026-11-05T08:15:00.000Z',
+    },
+    { clientBaseUrl: 'http://localhost:5173' }
+  );
+  const newer = buildPublicCertificate(
+    {
+      ...SAMPLE_PRIVATE_SCAN,
+      is_public: true,
+      public_slug: 'newscan00002',
+      created_at: '2026-12-17T05:43:00.000Z',
+    },
+    { clientBaseUrl: 'http://localhost:5173' }
+  );
+
+  assert.equal(older.scannedAtIso, '2026-11-05T08:15:00.000Z');
+  assert.equal(older.scannedAtUtc, '05 Nov 2026, 08:15 UTC');
+  assert.equal(newer.scannedAtIso, '2026-12-17T05:43:00.000Z');
+  assert.equal(newer.scannedAtUtc, '17 Dec 2026, 05:43 UTC');
+  assert.notEqual(older.certificateId, newer.certificateId);
+  assert.notEqual(older.scannedAtIso, newer.scannedAtIso);
+
+  assert.equal(newer.publicSiteUrl, 'https://shipcheck-sigma.vercel.app');
+  assert.equal(newer.publicSiteHost, 'shipcheck-sigma.vercel.app');
+  assert.equal(newer.verificationUrl, 'https://shipcheck-sigma.vercel.app/certificate/newscan00002');
+  assert.equal(newer.verificationUrl.includes('localhost'), false);
+});
+
 test('buildFixBundle appends free attribution footer only to PR markdown body when enabled', () => {
   const findings = [
     {
