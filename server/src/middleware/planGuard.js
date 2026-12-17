@@ -6,6 +6,21 @@ import {
   getUserUsage,
 } from '../modules/billing/planService.js';
 
+export const FEATURE_DISPLAY_LABELS = {
+  drift_monitoring: 'Scheduled Post-Launch Drift Monitoring',
+  load_testing: 'Bounded Load Testing',
+  private_repos: 'Private GitHub Repository Audits',
+  sarif_export: 'SARIF 2.1.0 Export',
+  scans: 'Monthly Security Scans',
+  apk_audits: 'Android .apk Audits',
+  blueprints: '6-Doc Engineering Blueprints',
+};
+
+export function formatFeatureLabel(featureKey) {
+  const key = String(featureKey || '').trim();
+  return FEATURE_DISPLAY_LABELS[key] || 'Pro Feature';
+}
+
 let cachedDefaultPool = null;
 async function resolvePool(poolOverride) {
   if (poolOverride) return poolOverride;
@@ -48,8 +63,9 @@ export function requirePlan(requiredPlan = 'pro', featureName = 'pro_feature', o
 
       const effectivePlan = getEffectivePlan(user);
       if (requiredPlan === 'pro' && effectivePlan !== 'pro') {
+        const displayLabel = formatFeatureLabel(featureName);
         return res.status(402).json({
-          error: `Upgrade to ShipCheck Pro to use ${featureName}.`,
+          error: `Upgrade to ShipCheck Pro to use ${displayLabel}.`,
           code: 'UPGRADE_REQUIRED',
           requiredPlan: 'pro',
           feature: featureName,
@@ -96,11 +112,12 @@ export async function verifyUserQuota({
   const used = Number(usage?.[counterField] ?? 0);
 
   if (used >= limit) {
+    const displayLabel = formatFeatureLabel(featureName);
     return {
       allowed: false,
       statusCode: 402,
       body: {
-        error: `Monthly ${featureName} quota reached (${used}/${limit} on ${effectivePlan} plan). Upgrade to Pro for higher limits.`,
+        error: `${displayLabel} quota reached (${used}/${limit} on ${effectivePlan} plan). Upgrade to Pro for higher limits.`,
         code: 'UPGRADE_REQUIRED',
         requiredPlan: 'pro',
         feature: featureName,

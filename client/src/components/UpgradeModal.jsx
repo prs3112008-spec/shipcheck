@@ -1,14 +1,18 @@
 import { Sparkles, X, CheckCircle2, ArrowRight, Settings } from 'lucide-react';
+import { FEATURE_LABELS, getFriendlyFeatureLabel } from '../lib/featureLabels';
 
-const FEATURE_LABELS = {
-  load_testing: 'Bounded HTTP Load Testing',
-  drift_monitoring: 'Scheduled Post-Launch Drift Monitoring',
-  private_repos: 'Private GitHub Repository Audits',
-  sarif_export: 'SARIF 2.1.0 Code Scanning Export',
-  scans: 'Monthly Security Scans Quota',
-  apk_audits: 'Monthly Android APK Audits Quota',
-  blueprints: 'Monthly 6-Doc Blueprints Quota',
-};
+function getFriendlyUpgradeMessage(detail, featureTitle) {
+  const rawMessage = String(detail?.error || '').trim();
+  if (!rawMessage) {
+    return `${featureTitle} is included in the ShipCheck Pro plan.`;
+  }
+
+  let normalized = rawMessage;
+  for (const [key, label] of Object.entries(FEATURE_LABELS)) {
+    normalized = normalized.split(key).join(label);
+  }
+  return normalized;
+}
 
 const PRO_HIGHLIGHTS = [
   '200 security scans & 25 Android .apk audits per month',
@@ -23,7 +27,8 @@ export default function UpgradeModal({ detail, onClose, onNavigate }) {
   if (!detail) return null;
 
   const featureKey = detail.feature || '';
-  const featureTitle = FEATURE_LABELS[featureKey] || 'ShipCheck Pro Feature';
+  const featureTitle = getFriendlyFeatureLabel(featureKey);
+  const friendlyMessage = getFriendlyUpgradeMessage(detail, featureTitle);
   const hasQuotaInfo =
     detail.used !== undefined && detail.limit !== undefined && detail.limit !== null;
 
@@ -61,9 +66,7 @@ export default function UpgradeModal({ detail, onClose, onNavigate }) {
 
         <div className="rounded-xl bg-zinc-950 border border-zinc-800 p-3.5 space-y-1.5">
           <p className="text-xs font-semibold text-zinc-100">{featureTitle}</p>
-          <p className="text-xs text-zinc-400 leading-relaxed">
-            {detail.error || 'This capability is included in the ShipCheck Pro plan.'}
-          </p>
+          <p className="text-xs text-zinc-400 leading-relaxed">{friendlyMessage}</p>
           {hasQuotaInfo && (
             <p className="text-[11px] font-mono text-amber-300 tabular-nums pt-1">
               Usage this month: {detail.used}/{detail.limit} ({detail.periodKey || 'UTC'})

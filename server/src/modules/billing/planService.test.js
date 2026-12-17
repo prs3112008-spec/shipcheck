@@ -8,7 +8,7 @@ import {
   isPlanActive,
   verifyRazorpayWebhookSignature,
 } from './planService.js';
-import { requireAdmin, requirePlan } from '../../middleware/planGuard.js';
+import { formatFeatureLabel, requireAdmin, requirePlan } from '../../middleware/planGuard.js';
 
 function createMockRes() {
   return {
@@ -134,6 +134,11 @@ test('requirePlan enforces 402 UPGRADE_REQUIRED for Free users and permits Pro u
   assert.equal(resFree.body.code, 'UPGRADE_REQUIRED');
   assert.equal(resFree.body.requiredPlan, 'pro');
   assert.equal(resFree.body.feature, 'load_testing');
+  assert.match(resFree.body.error, /Bounded Load Testing/);
+  assert.equal(/load_testing/.test(resFree.body.error), false);
+  assert.equal(formatFeatureLabel('drift_monitoring'), 'Scheduled Post-Launch Drift Monitoring');
+  assert.equal(formatFeatureLabel('private_repos'), 'Private GitHub Repository Audits');
+  assert.equal(formatFeatureLabel('sarif_export'), 'SARIF 2.1.0 Export');
 
   const proPool = createMockPoolForUser({
     id: 'user-2',

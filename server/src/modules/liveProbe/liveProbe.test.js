@@ -48,6 +48,7 @@ registerHooks({
 
 const { auditTrustAndLegal } = await import('./trustAndLegal.js');
 const { auditEdgeAndHeaders } = await import('./edgeAndHeaders.js');
+const { matchDomainVerificationResponse, verifyDomainOwnership } = await import('./domainVerify.js');
 
 const fixtureServer = http.createServer((request, response) => {
   const pathname = new URL(request.url, 'http://127.0.0.1').pathname;
@@ -146,4 +147,46 @@ test('auditEdgeAndHeaders suppresses Cloudflare warning on .vercel.app and .onre
   );
   assert.ok(cfFinding);
   assert.equal(/₹0/.test(cfFinding.description), false);
+});
+
+test('verifyDomainOwnership accepts meta tags, X-ShipCheck-Verify header, and .well-known file fallback', async () => {
+  const token = 'tok_api_verify_123456';
+
+  assert.equal(
+    matchDomainVerificationResponse({
+      expectedToken: token,
+      statusCode: 200,
+      body: `<head><meta content="${token}" name="shipcheck-verify" /></head>`,
+    }).verified,
+    true
+  );
+
+  const headerVerified = await verifyDomainOwnership('https://api.example.com/health', token, {
+    fetchFn: async () => ({
+      statusCode: 200,
+      headers: { 'x-shipcheck-verify': token },
+      body: '{"ok":true}',
+    }),
+  });
+  assert.equal(headerVerified.verified, true);
+  assert.equal(headerVerified.method, 'header');
+
+  const wellKnownCalls = [];
+  const wellKnownVerified = await verifyDomainOwnership('https://api.example.com/v1', token, {
+    fetchFn: async (targetUrl) => {
+      wellKnownCalls.push(targetUrl);
+      if (targetUrl.endsWith('/.well-known/shipcheck-verify.txt')) {
+        return { statusCode: 200, headers: {}, body: `${token}\n` };
+      }
+      return { statusCode: 404, headers: {}, body: '{"error":"Not found"}' };
+    },
+  });
+  assert.equal(wellKnownVerified.verified, true);
+  assert.equal(wellKnownVerified.method, 'well-known');
+  assert.equal(wellKnownCalls[1], 'https://api.example.com/.well-known/shipcheck-verify.txt');
+
+  const failed = await verifyDomainOwnership('https://api.example.com/', token, {
+    fetchFn: async () => ({ statusCode: 200, headers: {}, body: '{"ok":true}' }),
+  });
+  assert.equal(failed.verified, false);
 });

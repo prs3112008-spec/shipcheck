@@ -2387,6 +2387,14 @@ export default function AuditWorkspace({
                   <code className="block text-[11px] font-mono bg-zinc-900 text-emerald-300 p-2 rounded border border-zinc-800 overflow-x-auto">
                     {`<meta name="shipcheck-verify" content="${selectedProject.verification_token}" />`}
                   </code>
+                  <p className="text-[11px] text-zinc-500 leading-relaxed">
+                    JSON/plain-text APIs: return header{' '}
+                    <code className="text-zinc-300">
+                      X-ShipCheck-Verify: {selectedProject.verification_token}
+                    </code>{' '}
+                    or serve the token at{' '}
+                    <code className="text-zinc-300">/.well-known/shipcheck-verify.txt</code>.
+                  </p>
                 </div>
               )}
 
