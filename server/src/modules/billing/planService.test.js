@@ -1,0 +1,193 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import {
+  PLAN_LIMITS,
+  getCurrentPeriodKey,
+  getEffectivePlan,
+  isPlanActive,
+  verifyRazorpayWebhookSignature,
+} from './planService.js';
+import { requireAdmin, requirePlan } from '../../middleware/planGuard.js';
+
+function createMockRes() {
+  return {
+    statusCode: 200,
+    body: null,
+    status(code) {
+      this.statusCode = code;
+      return this;
+    },
+    json(payload) {
+      this.body = payload;
+      return this;
+    },
+  };
+}
+
+function createMockPoolForUser(userRow) {
+  return {
+    async query(sql) {
+      const normalized = String(sql).toLowerCase();
+      if (normalized.includes('from users')) {
+        return { rows: userRow ? [userRow] : [] };
+      }
+      return { rows: [], rowCount: 0 };
+    },
+  };
+}
+
+test('getCurrentPeriodKey formats UTC YYYY-MM regardless of local timezone offset', () => {
+  assert.equal(getCurrentPeriodKey(new Date('2026-12-01T00:05:00.000Z')), '2026-12');
+  assert.equal(getCurrentPeriodKey(new Date('2026-01-31T23:59:59.000Z')), '2026-01');
+});
+
+test('isPlanActive and getEffectivePlan handle active, expired, canceled, and 3-day past_due grace', () => {
+  const now = new Date('2026-12-17T10:00:00.000Z');
+
+  assert.equal(isPlanActive({ plan: 'free', plan_status: 'active' }, now), false);
+  assert.equal(getEffectivePlan({ plan: 'free', plan_status: 'active' }, now), 'free');
+
+  assert.equal(
+    isPlanActive({ plan: 'pro', plan_status: 'active', plan_expires_at: null }, now),
+    true
+  );
+  assert.equal(
+    isPlanActive(
+      { plan: 'pro', plan_status: 'trialing', plan_expires_at: '2026-12-20T00:00:00.000Z' },
+      now
+    ),
+    true
+  );
+  assert.equal(
+    getEffectivePlan(
+      { plan: 'pro', plan_status: 'active', plan_expires_at: '2026-12-10T00:00:00.000Z' },
+      now
+    ),
+    'free'
+  );
+  assert.equal(
+    getEffectivePlan(
+      { plan: 'pro', plan_status: 'canceled', plan_expires_at: '2026-12-30T00:00:00.000Z' },
+      now
+    ),
+    'free'
+  );
+
+  // Within 3-day grace window after expiry (2 days elapsed -> still active)
+  assert.equal(
+    getEffectivePlan(
+      { plan: 'pro', plan_status: 'past_due', plan_expires_at: '2026-12-15T12:00:00.000Z' },
+      now
+    ),
+    'pro'
+  );
+
+  // Beyond 3-day grace window (4 days elapsed -> downgraded to free)
+  assert.equal(
+    getEffectivePlan(
+      { plan: 'pro', plan_status: 'past_due', plan_expires_at: '2026-12-13T09:00:00.000Z' },
+      now
+    ),
+    'free'
+  );
+
+  assert.equal(PLAN_LIMITS.free.scansPerMonth, 15);
+  assert.equal(PLAN_LIMITS.pro.scansPerMonth, 200);
+});
+
+test('verifyRazorpayWebhookSignature validates HMAC-SHA256 safely and rejects tampered payloads', () => {
+  const secret = 'rzp_webhook_secret_test';
+  const rawBody = Buffer.from(JSON.stringify({ event: 'subscription.activated' }), 'utf8');
+  const validSignature = crypto.createHmac('sha256', secret).update(rawBody).digest('hex');
+
+  assert.equal(verifyRazorpayWebhookSignature(rawBody, validSignature, secret), true);
+  assert.equal(
+    verifyRazorpayWebhookSignature(Buffer.from('{"event":"tampered"}'), validSignature, secret),
+    false
+  );
+  assert.equal(verifyRazorpayWebhookSignature(rawBody, validSignature, 'wrong-secret'), false);
+  assert.equal(verifyRazorpayWebhookSignature(rawBody, '', secret), false);
+  assert.equal(verifyRazorpayWebhookSignature(rawBody, 'not-hex', secret), false);
+});
+
+test('requirePlan enforces 402 UPGRADE_REQUIRED for Free users and permits Pro users', async () => {
+  const freePool = createMockPoolForUser({
+    id: 'user-1',
+    email: 'free@example.com',
+    role: 'user',
+    plan: 'free',
+    plan_status: 'active',
+    plan_expires_at: null,
+  });
+
+  const guard = requirePlan('pro', 'load_testing', { pool: freePool });
+  const reqFree = { user: { id: 'user-1' } };
+  const resFree = createMockRes();
+  let nextCalledFree = false;
+  await guard(reqFree, resFree, () => {
+    nextCalledFree = true;
+  });
+
+  assert.equal(nextCalledFree, false);
+  assert.equal(resFree.statusCode, 402);
+  assert.equal(resFree.body.code, 'UPGRADE_REQUIRED');
+  assert.equal(resFree.body.requiredPlan, 'pro');
+  assert.equal(resFree.body.feature, 'load_testing');
+
+  const proPool = createMockPoolForUser({
+    id: 'user-2',
+    email: 'pro@example.com',
+    role: 'user',
+    plan: 'pro',
+    plan_status: 'active',
+    plan_expires_at: null,
+  });
+  const proGuard = requirePlan('pro', 'load_testing', { pool: proPool });
+  const reqPro = { user: { id: 'user-2' } };
+  const resPro = createMockRes();
+  let nextCalledPro = false;
+  await proGuard(reqPro, resPro, () => {
+    nextCalledPro = true;
+  });
+
+  assert.equal(nextCalledPro, true);
+  assert.equal(reqPro.userPlan.effectivePlan, 'pro');
+});
+
+test('requireAdmin returns 403 for standard users and permits role === admin', async () => {
+  const userPool = createMockPoolForUser({
+    id: 'user-1',
+    email: 'builder@example.com',
+    role: 'user',
+    plan: 'pro',
+    plan_status: 'active',
+  });
+  const adminMiddlewareUser = requireAdmin({ pool: userPool });
+  const resForbidden = createMockRes();
+  let calledUser = false;
+  await adminMiddlewareUser({ user: { id: 'user-1' } }, resForbidden, () => {
+    calledUser = true;
+  });
+
+  assert.equal(calledUser, false);
+  assert.equal(resForbidden.statusCode, 403);
+
+  const adminPool = createMockPoolForUser({
+    id: 'admin-1',
+    email: 'admin@example.com',
+    role: 'admin',
+    plan: 'free',
+    plan_status: 'active',
+  });
+  const adminMiddlewareOk = requireAdmin({ pool: adminPool });
+  const reqAdmin = { user: { id: 'admin-1' } };
+  const resOk = createMockRes();
+  let calledAdmin = false;
+  await adminMiddlewareOk(reqAdmin, resOk, () => {
+    calledAdmin = true;
+  });
+
+  assert.equal(calledAdmin, true);
+  assert.equal(reqAdmin.adminUser.role, 'admin');
+});

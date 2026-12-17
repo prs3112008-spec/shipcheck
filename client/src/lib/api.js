@@ -55,9 +55,22 @@ export async function apiRequest(path, { method = 'GET', body, isFormData = fals
         );
       }
     }
+    if (response.status === 402 && data?.code === 'UPGRADE_REQUIRED' && typeof window !== 'undefined') {
+      window.dispatchEvent(
+        new CustomEvent('shipcheck:upgrade-required', {
+          detail: data,
+        })
+      );
+    }
     const detailMessage =
       Array.isArray(data.details) && data.details[0]?.message ? `: ${data.details[0].message}` : '';
-    throw new Error((data.error || `Request failed with status ${response.status}`) + detailMessage);
+    const err = new Error(
+      (data.error || `Request failed with status ${response.status}`) + detailMessage
+    );
+    err.status = response.status;
+    err.code = data.code || null;
+    err.data = data;
+    throw err;
   }
 
   return data;

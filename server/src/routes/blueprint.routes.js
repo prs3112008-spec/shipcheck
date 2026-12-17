@@ -3,6 +3,8 @@ import { z } from 'zod';
 import pool from '../config/db.js';
 import { authenticate } from '../middleware/auth.js';
 import { scanLimiter } from '../middleware/rateLimiter.js';
+import { checkQuota } from '../middleware/planGuard.js';
+import { incrementUsage } from '../modules/billing/planService.js';
 import { generateBlueprintDocs, buildBlueprintZip } from '../modules/blueprintGen/docGenerator.js';
 
 const router = Router();
@@ -26,7 +28,11 @@ const generateBlueprintSchema = z
 router.use(authenticate);
 
 // POST /api/blueprints/generate
-router.post('/generate', scanLimiter, async (req, res, next) => {
+router.post(
+  '/generate',
+  scanLimiter,
+  checkQuota('blueprints_used', 'blueprintsPerMonth', 'blueprints'),
+  async (req, res, next) => {
   const parsed = generateBlueprintSchema.safeParse(req.body);
   if (!parsed.success) {
     return res.status(400).json({
@@ -53,6 +59,8 @@ router.post('/generate', scanLimiter, async (req, res, next) => {
        RETURNING id, user_id, app_name, prompt_summary, docs_json, created_at`,
       [req.user.id, app_name, promptSummary, JSON.stringify(docs)]
     );
+
+    await incrementUsage(pool, req.user.id, 'blueprints_used', 1);
 
     return res.status(201).json({
       blueprint: rows[0],

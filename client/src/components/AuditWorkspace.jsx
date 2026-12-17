@@ -497,6 +497,9 @@ export default function AuditWorkspace({
   initialSubTab = 'audit',
   controlledSubTab = null,
   onSubTabChange = null,
+  billing = null,
+  onRefreshBilling = null,
+  onRequireUpgrade = null,
 }) {
   const [projects, setProjects] = useState([]);
   const [selectedProjectId, setSelectedProjectId] = useState('');
@@ -1355,7 +1358,18 @@ export default function AuditWorkspace({
           ? data.findings.filter((finding) => finding?.module === 'loadTester')
           : []
       );
+      if (typeof onRefreshBilling === 'function') {
+        onRefreshBilling();
+      }
     } catch (err) {
+      if (
+        (err?.status === 402 || err?.code === 'UPGRADE_REQUIRED') &&
+        typeof onRequireUpgrade === 'function'
+      ) {
+        onRequireUpgrade(
+          err.data || { error: err.message, code: 'UPGRADE_REQUIRED', feature: 'load_testing' }
+        );
+      }
       setLoadTestError(err.message || 'Load test failed.');
     } finally {
       setLoadTestRunning(false);
@@ -1513,7 +1527,16 @@ export default function AuditWorkspace({
 
       const scanListData = await apiRequest('/api/scans');
       setScans(scanListData.scans || []);
+      if (typeof onRefreshBilling === 'function') {
+        onRefreshBilling();
+      }
     } catch (err) {
+      if (
+        (err?.status === 402 || err?.code === 'UPGRADE_REQUIRED') &&
+        typeof onRequireUpgrade === 'function'
+      ) {
+        onRequireUpgrade(err.data || { error: err.message, code: 'UPGRADE_REQUIRED' });
+      }
       setError(err.message);
     } finally {
       scanLockRef.current = false;
@@ -1714,6 +1737,17 @@ export default function AuditWorkspace({
 
   function handleDownloadSarif() {
     if (!activeScan) return;
+    if (billing && billing.plan !== 'pro') {
+      if (typeof onRequireUpgrade === 'function') {
+        onRequireUpgrade({
+          error: 'SARIF 2.1.0 Code Scanning exports require ShipCheck Pro.',
+          code: 'UPGRADE_REQUIRED',
+          requiredPlan: 'pro',
+          feature: 'sarif_export',
+        });
+      }
+      return;
+    }
     const sarif = buildSarifReport(activeScan);
     triggerBlobDownload(
       JSON.stringify(sarif, null, 2),
@@ -2396,7 +2430,7 @@ export default function AuditWorkspace({
         >
           {[
             { key: 'audit', label: 'Audit' },
-            { key: 'load', label: 'Load Test' },
+            { key: 'load', label: 'Load Test', isPro: true },
             { key: 'polish', label: 'Copy & SEO' },
             { key: 'cicd', label: 'CI/CD' },
             { key: 'history', label: 'History', badge: scans.length },
@@ -2416,6 +2450,11 @@ export default function AuditWorkspace({
                 }`}
               >
                 <span>{tab.label}</span>
+                {tab.isPro && (
+                  <span className="text-[9px] font-mono uppercase px-1 py-0.2 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                    Pro
+                  </span>
+                )}
                 {tab.badge !== undefined && (
                   <span
                     className={`text-[10px] font-mono tabular-nums px-1.5 rounded-full border ${
@@ -2465,6 +2504,9 @@ export default function AuditWorkspace({
                 <GitBranch className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
                 <span className="text-xs font-medium text-zinc-200">
                   GitHub Repository Access
+                </span>
+                <span className="text-[9px] font-mono uppercase px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                  Pro Private
                 </span>
               </div>
 
@@ -2854,6 +2896,9 @@ export default function AuditWorkspace({
               <>
                 <Play className="w-4 h-4" />
                 Run Load Test
+                <span className="text-[9px] font-mono uppercase px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                  Pro
+                </span>
               </>
             )}
           </button>
@@ -3716,6 +3761,9 @@ export default function AuditWorkspace({
                       <h2 className="text-sm font-semibold text-zinc-100">
                         Scheduled Post-Launch Drift Monitor
                       </h2>
+                      <span className="text-[9px] font-mono uppercase px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                        Pro
+                      </span>
                     </div>
                     <span
                       className={`text-[11px] font-mono px-2 py-0.5 rounded border ${statusBadge.classes}`}
@@ -3932,7 +3980,10 @@ export default function AuditWorkspace({
                             className="w-full flex items-center gap-2 px-3 py-2 text-left text-xs text-zinc-200 hover:bg-zinc-800 transition cursor-pointer"
                           >
                             <Download className="w-3.5 h-3.5 text-sky-400 shrink-0" />
-                            Download .sarif (GitHub Code Scanning)
+                            <span className="flex-1">Download .sarif (GitHub Code Scanning)</span>
+                            <span className="text-[9px] font-mono uppercase px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                              Pro
+                            </span>
                           </button>
                           <button
                             type="button"

@@ -5,6 +5,8 @@ import { z } from 'zod';
 import pool from '../config/db.js';
 import { authenticate } from '../middleware/auth.js';
 import { scanLimiter } from '../middleware/rateLimiter.js';
+import { verifyUserQuota } from '../middleware/planGuard.js';
+import { incrementUsage, logAbuseEvent } from '../modules/billing/planService.js';
 import { handleProjectZipUpload } from '../middleware/upload.js';
 import { createTempWorkspace, cleanupTempWorkspace } from '../utils/tempCleaner.js';
 import { validatePublicUrl } from '../middleware/ssrfGuard.js';
@@ -275,8 +277,76 @@ router.post('/run', scanLimiter, handleProjectZipUpload, async (req, res, next) 
       try {
         await validatePublicUrl(liveUrl);
       } catch (ssrfErr) {
+        void logAbuseEvent(pool, {
+          userId: req.user?.id || null,
+          ip: req.ip || null,
+          category: 'ssrf_block',
+          target: liveUrl,
+          detail: ssrfErr.message,
+        });
         return res.status(400).json({ error: ssrfErr.message });
       }
+    }
+
+    const scanQuotaCheck = await verifyUserQuota({
+      pool,
+      userId: req.user.id,
+      counterField: 'scans_used',
+      limitKey: 'scansPerMonth',
+      featureName: 'scans',
+    });
+    if (!scanQuotaCheck.allowed) {
+      return res.status(scanQuotaCheck.statusCode).json(scanQuotaCheck.body);
+    }
+
+    if (isApk) {
+      const apkQuotaCheck = await verifyUserQuota({
+        pool,
+        userId: req.user.id,
+        counterField: 'apk_scans_used',
+        limitKey: 'apkScansPerMonth',
+        featureName: 'apk_audits',
+      });
+      if (!apkQuotaCheck.allowed) {
+        return res.status(apkQuotaCheck.statusCode).json(apkQuotaCheck.body);
+      }
+    }
+
+    const isProPlan = scanQuotaCheck.effectivePlan === 'pro';
+    let resolvedGithubToken = null;
+    if (!hasZip && !isApk && repoUrl) {
+      const candidateToken = await getUserGithubAccessToken(pool, req.user.id);
+      const parsedOwnerRepo = parseGithubOwnerRepo(repoUrl);
+      if (parsedOwnerRepo && candidateToken) {
+        try {
+          const metaRes = await fetch(
+            `https://api.github.com/repos/${parsedOwnerRepo.owner}/${parsedOwnerRepo.repo}`,
+            {
+              method: 'GET',
+              headers: {
+                Authorization: `Bearer ${candidateToken}`,
+                Accept: 'application/vnd.github+json',
+                'User-Agent': 'ShipCheck-Scanner/5.1',
+              },
+              signal: AbortSignal.timeout(5000),
+            }
+          );
+          if (metaRes.ok) {
+            const repoMeta = await metaRes.json().catch(() => null);
+            if (repoMeta?.private === true && !isProPlan) {
+              return res.status(402).json({
+                error: 'Private GitHub repository audits require ShipCheck Pro.',
+                code: 'UPGRADE_REQUIRED',
+                requiredPlan: 'pro',
+                feature: 'private_repos',
+              });
+            }
+          }
+        } catch {
+          // Proceed safely without leaking token on metadata probe failure
+        }
+      }
+      resolvedGithubToken = isProPlan ? candidateToken : null;
     }
 
     // 1. Run Code Audit (APK/ZIP upload takes priority over repo_url if both supplied)
@@ -296,12 +366,9 @@ router.post('/run', scanLimiter, handleProjectZipUpload, async (req, res, next) 
       try {
         let fetched;
         try {
-          const githubToken = !hasZip
-            ? await getUserGithubAccessToken(pool, req.user.id)
-            : null;
           fetched = hasZip
             ? await extractZipSafely(req.file.buffer, workspaceDir)
-            : await clonePublicRepo(repoUrl, workspaceDir, { githubToken });
+            : await clonePublicRepo(repoUrl, workspaceDir, { githubToken: resolvedGithubToken });
         } catch (fetchErr) {
           if (fetchErr?.statusCode === 400 || hasZip) {
             return res.status(400).json({ error: fetchErr.message });
@@ -480,6 +547,10 @@ router.post('/run', scanLimiter, handleProjectZipUpload, async (req, res, next) 
     );
 
     const savedScan = rows[0];
+    await incrementUsage(pool, req.user.id, 'scans_used', 1);
+    if (isApk) {
+      await incrementUsage(pool, req.user.id, 'apk_scans_used', 1);
+    }
     const overallScore = scored.overallScore;
     const verdict = scored.verdict;
     const gateEnabled = minScore !== null;

@@ -9,9 +9,15 @@ import scanRoutes from './routes/scan.routes.js';
 import publicRoutes from './routes/public.routes.js';
 import apiKeysRoutes from './routes/apiKeys.routes.js';
 import githubRoutes from './routes/github.routes.js';
+import billingRoutes, { handleRazorpayWebhook } from './routes/billing.routes.js';
+import adminRoutes from './routes/admin.routes.js';
 import pool from './config/db.js';
 import { registerTrustEndpoints, SECURITY_TXT_CONTENT } from './modules/public/trustEndpoints.js';
 import { startDriftMonitorScheduler } from './modules/monitoring/driftMonitor.js';
+import {
+  ensureBillingAndAdminTables,
+  setAbuseLoggerPool,
+} from './modules/billing/planService.js';
 
 const app = express();
 
@@ -42,10 +48,17 @@ app.use(
 export { SECURITY_TXT_CONTENT };
 
 registerTrustEndpoints(app);
+setAbuseLoggerPool(pool);
 
 if (!process.argv.some((arg) => /\.test\.js$/i.test(arg)) && process.env.DISABLE_DRIFT_SCHEDULER !== 'true') {
+  ensureBillingAndAdminTables(pool).catch((err) => {
+    console.error('Billing/admin table initialization failed:', err.message);
+  });
   startDriftMonitorScheduler(pool);
 }
+
+// Mount Razorpay raw-body webhook BEFORE express.json() so HMAC signature verification stays exact
+app.post('/api/billing/webhook', express.raw({ type: 'application/json' }), handleRazorpayWebhook);
 
 app.use(express.json({ limit: '1mb' }));
 app.use('/api', apiLimiter);
@@ -58,6 +71,8 @@ app.use('/api/scans', scanRoutes);
 app.use('/api/public', publicRoutes);
 app.use('/api/keys', apiKeysRoutes);
 app.use('/api/github', githubRoutes);
+app.use('/api/billing', billingRoutes);
+app.use('/api/admin', adminRoutes);
 app.post('/api/ci/audit', (req, res, next) => {
   req.url = '/run';
   return scanRoutes(req, res, next);

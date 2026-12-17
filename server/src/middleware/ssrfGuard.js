@@ -1,5 +1,6 @@
 import dns from 'node:dns/promises';
 import net from 'node:net';
+import { logAbuseEvent } from '../modules/billing/planService.js';
 
 const BLOCKED_HOSTNAMES = new Set([
   'localhost',
@@ -175,6 +176,13 @@ export async function ssrfGuard(req, res, next) {
     req.validatedTarget = { url: target.url, resolvedIps: target.resolvedIps };
     return next();
   } catch (err) {
+    void logAbuseEvent(null, {
+      userId: req.user?.id || null,
+      ip: req.ip || null,
+      category: 'ssrf_block',
+      target: String(rawUrl).slice(0, 300),
+      detail: err.message,
+    });
     return res.status(400).json({ error: err.message });
   }
 }

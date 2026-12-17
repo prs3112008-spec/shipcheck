@@ -3,6 +3,8 @@ import { z } from 'zod';
 import pool from '../config/db.js';
 import { authenticate } from '../middleware/auth.js';
 import { createSlidingWindowLimiter, loadTestLimiter } from '../middleware/rateLimiter.js';
+import { checkQuota, requirePlan } from '../middleware/planGuard.js';
+import { incrementUsage } from '../modules/billing/planService.js';
 import { ssrfGuard, validatePublicUrl } from '../middleware/ssrfGuard.js';
 import {
   acquireLoadLock,
@@ -269,7 +271,12 @@ router.get('/:id', async (req, res, next) => {
 });
 
 // POST /api/projects/:id/load-test
-router.post('/:id/load-test', loadTestLimiter, async (req, res, next) => {
+router.post(
+  '/:id/load-test',
+  requirePlan('pro', 'load_testing'),
+  checkQuota('load_tests_used', 'loadTestsPerMonth', 'load_testing'),
+  loadTestLimiter,
+  async (req, res, next) => {
   const idCheck = uuidParamSchema.safeParse(req.params.id);
   if (!idCheck.success) {
     return res.status(400).json({ error: 'Invalid project ID' });
@@ -350,6 +357,8 @@ router.post('/:id/load-test', loadTestLimiter, async (req, res, next) => {
         );
       }
     }
+
+    await incrementUsage(pool, req.user.id, 'load_tests_used', 1);
 
     return res.status(200).json({ ok: true, loadTest, findings });
   } catch (err) {
@@ -713,9 +722,25 @@ router.patch('/:id/monitor', async (req, res, next) => {
       return res.status(404).json({ error: 'Project not found' });
     }
 
+    const requestedFrequency = String(
+      req.body?.frequency ?? project.monitor_frequency ?? 'off'
+    )
+      .trim()
+      .toLowerCase();
+
+    // Allow disabling monitoring ('off') on downgraded Free plans; require Pro to enable schedules
+    if (requestedFrequency !== 'off') {
+      let planAllowed = false;
+      await requirePlan('pro', 'drift_monitoring')(req, res, (err) => {
+        if (err) throw err;
+        planAllowed = true;
+      });
+      if (!planAllowed) return undefined;
+    }
+
     const validation = validateMonitorConfigInput({
       project,
-      frequency: req.body?.frequency ?? project.monitor_frequency ?? 'off',
+      frequency: requestedFrequency,
       alertEmail: req.body?.alertEmail ?? project.monitor_alert_email ?? true,
     });
     if (!validation.valid) {
@@ -750,7 +775,11 @@ router.patch('/:id/monitor', async (req, res, next) => {
 });
 
 // POST /api/projects/:id/monitor/run
-router.post('/:id/monitor/run', driftMonitorRunLimiter, async (req, res, next) => {
+router.post(
+  '/:id/monitor/run',
+  requirePlan('pro', 'drift_monitoring'),
+  driftMonitorRunLimiter,
+  async (req, res, next) => {
   const idCheck = uuidParamSchema.safeParse(req.params.id);
   if (!idCheck.success) {
     return res.status(400).json({ error: 'Invalid project ID' });

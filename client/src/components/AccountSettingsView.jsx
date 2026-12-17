@@ -15,6 +15,8 @@ import {
   AlertTriangle,
   ArrowRight,
   Clock,
+  Sparkles,
+  CheckCircle2,
 } from 'lucide-react';
 import { apiRequest } from '../lib/api';
 
@@ -31,10 +33,12 @@ function formatKeyDate(iso) {
 
 export default function AccountSettingsView({
   user,
+  billing = null,
   onBackWorkspace,
   onUserUpdated,
   onManageApiKeys,
   onAccountDeleted,
+  onNavigate,
   footer = null,
 }) {
   // Profile state
@@ -231,10 +235,140 @@ export default function AccountSettingsView({
         <div>
           <h1 className="text-xl font-bold text-zinc-100">Account Settings</h1>
           <p className="text-xs text-zinc-400 mt-1">
-            Manage your ShipCheck profile, password, CI/CD API key overview, data export, and
+            Manage your ShipCheck profile, plan quotas, password, CI/CD API keys, data export, and
             account lifecycle.
           </p>
         </div>
+
+        {/* Plan & Monthly Usage */}
+        {(() => {
+          const effectivePlan = billing?.plan || 'free';
+          const isPro = effectivePlan === 'pro';
+          const limits = billing?.limits || {
+            scansPerMonth: 15,
+            apkScansPerMonth: 2,
+            blueprintsPerMonth: 3,
+            loadTestsPerMonth: 0,
+            privateRepos: false,
+            loadTests: false,
+            scheduledMonitoring: false,
+            sarifExport: false,
+          };
+          const usage = billing?.usage || {
+            scans_used: 0,
+            apk_scans_used: 0,
+            blueprints_used: 0,
+            load_tests_used: 0,
+          };
+          const quotaRows = [
+            { label: 'Scans', used: usage.scans_used, limit: limits.scansPerMonth },
+            { label: 'APK Audits', used: usage.apk_scans_used, limit: limits.apkScansPerMonth },
+            { label: 'Blueprints', used: usage.blueprints_used, limit: limits.blueprintsPerMonth },
+            { label: 'Load Tests', used: usage.load_tests_used, limit: limits.loadTestsPerMonth },
+          ];
+          const featureItems = [
+            { label: 'Private GitHub Repos', enabled: Boolean(limits.privateRepos) },
+            { label: 'Load Testing', enabled: Boolean(limits.loadTests) },
+            { label: 'Drift Monitoring', enabled: Boolean(limits.scheduledMonitoring) },
+            { label: 'SARIF Export', enabled: Boolean(limits.sarifExport) },
+          ];
+
+          return (
+            <section className="bg-zinc-900 border border-zinc-800 rounded-2xl p-6 space-y-5">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5">
+                  <Sparkles className="w-4 h-4 text-emerald-400" />
+                  <div>
+                    <h2 className="text-sm font-semibold text-zinc-100">
+                      Plan &amp; Monthly Usage
+                    </h2>
+                    <p className="text-[11px] text-zinc-400">
+                      Billing period: {billing?.periodKey || 'Current UTC Month'} · Status:{' '}
+                      <span className="font-mono text-zinc-200">
+                        {billing?.planStatus || 'active'}
+                      </span>
+                      {billing?.planExpiresAt
+                        ? ` · Expires ${formatKeyDate(billing.planExpiresAt)}`
+                        : ''}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <span
+                    className={`text-[11px] font-mono uppercase px-2.5 py-0.5 rounded-full border font-semibold ${
+                      isPro
+                        ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                        : 'bg-zinc-800 text-zinc-300 border-zinc-700'
+                    }`}
+                  >
+                    {effectivePlan} plan
+                  </span>
+                  {!isPro && typeof onNavigate === 'function' && (
+                    <button
+                      type="button"
+                      onClick={() => onNavigate('/contact')}
+                      className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-zinc-950 text-xs font-semibold transition cursor-pointer"
+                    >
+                      Upgrade to Pro
+                      <ArrowRight className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                {quotaRows.map((row) => {
+                  const pct =
+                    row.limit > 0
+                      ? Math.min(100, Math.round((Number(row.used || 0) / row.limit) * 100))
+                      : 0;
+                  return (
+                    <div
+                      key={row.label}
+                      className="rounded-xl bg-zinc-950 border border-zinc-800 p-3 space-y-2"
+                    >
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="text-zinc-300 font-medium">{row.label}</span>
+                        <span className="font-mono tabular-nums text-zinc-200">
+                          {row.limit > 0 ? `${row.used}/${row.limit}` : 'Pro Only'}
+                        </span>
+                      </div>
+                      <div className="h-1.5 rounded-full bg-zinc-800 overflow-hidden">
+                        <div
+                          className={`h-full rounded-full ${
+                            pct >= 90 ? 'bg-amber-400' : 'bg-emerald-500'
+                          }`}
+                          style={{ width: `${row.limit > 0 ? pct : 0}%` }}
+                        />
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 pt-1">
+                {featureItems.map((feat) => (
+                  <div
+                    key={feat.label}
+                    className={`flex items-center gap-2 rounded-lg border px-3 py-2 text-xs ${
+                      feat.enabled
+                        ? 'bg-emerald-950/30 border-emerald-500/30 text-emerald-200'
+                        : 'bg-zinc-950 border-zinc-800 text-zinc-500'
+                    }`}
+                  >
+                    {feat.enabled ? (
+                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                    ) : (
+                      <Lock className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
+                    )}
+                    <span className="truncate">{feat.label}</span>
+                  </div>
+                ))}
+              </div>
+            </section>
+          );
+        })()}
 
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
           {/* 1. Profile */}

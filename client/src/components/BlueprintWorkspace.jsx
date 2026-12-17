@@ -147,7 +147,11 @@ function buildBlueprintBundleMarkdown(blueprint) {
   return lines.join('\n');
 }
 
-export default function BlueprintWorkspace({ onLaunchAudit }) {
+export default function BlueprintWorkspace({
+  onLaunchAudit,
+  onRefreshBilling = null,
+  onRequireUpgrade = null,
+}) {
   const [appName, setAppName] = useState('');
   const [description, setDescription] = useState('');
   const [stack, setStack] = useState(DEFAULT_STACK);
@@ -267,7 +271,13 @@ export default function BlueprintWorkspace({ onLaunchAudit }) {
       setActiveDocKey('prd');
       setLoadingList(true);
       await loadBlueprints();
+      if (typeof onRefreshBilling === 'function') {
+        onRefreshBilling();
+      }
     } catch (err) {
+      if ((err?.status === 402 || err?.code === 'UPGRADE_REQUIRED') && typeof onRequireUpgrade === 'function') {
+        onRequireUpgrade(err.data || { error: err.message, code: 'UPGRADE_REQUIRED', feature: 'blueprints' });
+      }
       setError(err.message);
     } finally {
       setGenerating(false);

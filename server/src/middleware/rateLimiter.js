@@ -1,4 +1,18 @@
 import rateLimit from 'express-rate-limit';
+import { logAbuseEvent } from '../modules/billing/planService.js';
+
+function createRateLimitHandler(category, messageBody) {
+  return (req, res) => {
+    void logAbuseEvent(null, {
+      userId: req.user?.id || null,
+      ip: req.ip || null,
+      category,
+      target: req.originalUrl || req.path || null,
+      detail: messageBody?.error || 'Rate limit exceeded',
+    });
+    return res.status(429).json(messageBody);
+  };
+}
 
 // 1. Strict brute-force protection for login & registration
 export const authLimiter = rateLimit({
@@ -6,9 +20,9 @@ export const authLimiter = rateLimit({
   max: 15,
   standardHeaders: 'draft-7',
   legacyHeaders: false,
-  message: {
+  handler: createRateLimitHandler('auth_rate_limit_429', {
     error: 'Too many authentication attempts. Please try again in 15 minutes.',
-  },
+  }),
 });
 
 // 2. Per-user scan & blueprint quota limiter (protects Gemini free tier & Render CPU)
@@ -19,9 +33,9 @@ export const scanLimiter = rateLimit({
   legacyHeaders: false,
   keyGenerator: (req) => (req.user?.id ? `user:${req.user.id}` : `ip:${req.ip}`),
   validate: { keyGeneratorIpFallback: false },
-  message: {
+  handler: createRateLimitHandler('scan_rate_limit_429', {
     error: 'Hourly scan/generation limit reached (12/hour). Please try again later.',
-  },
+  }),
 });
 
 // 3. General baseline API protection
@@ -30,9 +44,9 @@ export const apiLimiter = rateLimit({
   max: 120,
   standardHeaders: 'draft-7',
   legacyHeaders: false,
-  message: {
+  handler: createRateLimitHandler('api_rate_limit_429', {
     error: 'Too many requests. Please slow down.',
-  },
+  }),
 });
 
 /**
@@ -59,6 +73,13 @@ export function createSlidingWindowLimiter({
       const retryAfterSeconds = Math.max(1, Math.ceil((oldestTs + windowMs - now) / 1000));
       hitsByKey.set(key, recent);
       res.setHeader('Retry-After', String(retryAfterSeconds));
+      void logAbuseEvent(null, {
+        userId: req.user?.id || null,
+        ip: req.ip || null,
+        category: 'rate_limit_429',
+        target: req.originalUrl || req.path || null,
+        detail: message,
+      });
       return res.status(429).json({ error: message });
     }
 

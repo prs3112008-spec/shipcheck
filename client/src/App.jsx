@@ -29,6 +29,8 @@ import AccountSettingsView from './components/AccountSettingsView';
 import ContactPage from './components/ContactPage';
 import ChangelogPage from './components/ChangelogPage';
 import NotFoundPage from './components/NotFoundPage';
+import AdminDashboard from './components/AdminDashboard';
+import UpgradeModal from './components/UpgradeModal';
 
 const STATIC_ROUTES = new Set(['/terms', '/privacy', '/privacy-policy', '/about', '/docs']);
 const WORKSPACE_ROUTES = new Set(['/', '/audit', '/history', '/blueprint']);
@@ -138,10 +140,15 @@ export default function App() {
   const isContactRoute = normalizedPath === '/contact';
   const isChangelogRoute = normalizedPath === '/changelog';
   const isSettingsRoute = normalizedPath === '/settings';
+  const isAdminRoute = normalizedPath === '/admin';
   const isWorkspaceRoute = WORKSPACE_ROUTES.has(normalizedPath);
   const isPublicInfoRoute = Boolean(staticRoute || isContactRoute || isChangelogRoute);
-  const isKnownRoute = Boolean(publicSlug || isPublicInfoRoute || isSettingsRoute || isWorkspaceRoute);
+  const isKnownRoute = Boolean(
+    publicSlug || isPublicInfoRoute || isSettingsRoute || isAdminRoute || isWorkspaceRoute
+  );
   const [user, setUser] = useState(null);
+  const [billing, setBilling] = useState(null);
+  const [upgradeDetail, setUpgradeDetail] = useState(null);
   const [checkingSession, setCheckingSession] = useState(
     !publicSlug && !isPublicInfoRoute && isKnownRoute
   );
@@ -166,6 +173,7 @@ export default function App() {
   const [unauthView, setUnauthView] = useState(
     initialResetToken ||
       isSettingsRoute ||
+      isAdminRoute ||
       normalizedPath === '/audit' ||
       normalizedPath === '/history' ||
       normalizedPath === '/blueprint'
@@ -321,17 +329,57 @@ export default function App() {
     function handleAuthExpired(event) {
       setStoredToken('');
       setUser(null);
+      setBilling(null);
       setPassword('');
       setUnauthView('auth');
       setAuthView('auth');
       setAuthError(event?.detail?.message || 'Session expired. Please sign in again.');
     }
 
+    function handleUpgradeRequired(event) {
+      if (event?.detail) {
+        setUpgradeDetail(event.detail);
+      }
+    }
+
     window.addEventListener('shipcheck:auth-expired', handleAuthExpired);
+    window.addEventListener('shipcheck:upgrade-required', handleUpgradeRequired);
     return () => {
       window.removeEventListener('shipcheck:auth-expired', handleAuthExpired);
+      window.removeEventListener('shipcheck:upgrade-required', handleUpgradeRequired);
     };
   }, [publicSlug]);
+
+  const refreshBilling = useCallback(async () => {
+    if (!getStoredToken()) {
+      setBilling(null);
+      return null;
+    }
+    try {
+      const data = await apiRequest('/api/billing/me');
+      setBilling(data);
+      return data;
+    } catch {
+      return null;
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!user?.id) return undefined;
+    let active = true;
+
+    apiRequest('/api/billing/me')
+      .then((data) => {
+        if (active) setBilling(data);
+      })
+      .catch(() => {
+        // Ignore non-fatal billing status fetch failures cleanly
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [user?.id]);
 
   useEffect(() => {
     if (publicSlug || isPublicInfoRoute || !isKnownRoute) return;
@@ -366,6 +414,7 @@ export default function App() {
     if (
       !user &&
       (normalized === '/settings' ||
+        normalized === '/admin' ||
         normalized === '/audit' ||
         normalized === '/history' ||
         normalized === '/blueprint')
@@ -480,6 +529,8 @@ export default function App() {
   function handleLogout() {
     setStoredToken('');
     setUser(null);
+    setBilling(null);
+    setUpgradeDetail(null);
     setEmail('');
     setPassword('');
     setFullName('');
@@ -1139,34 +1190,63 @@ export default function App() {
     );
   }
 
+  if (isAdminRoute) {
+    return (
+      <>
+        <AdminDashboard
+          billing={billing}
+          onBackWorkspace={() => navigateTo('/audit')}
+          onBillingChanged={refreshBilling}
+          footer={<GlobalFooter onNavigate={navigateTo} />}
+        />
+        <UpgradeModal
+          detail={upgradeDetail}
+          onClose={() => setUpgradeDetail(null)}
+          onNavigate={navigateTo}
+        />
+      </>
+    );
+  }
+
   if (isSettingsRoute) {
     return (
-      <AccountSettingsView
-        user={user}
-        onBackWorkspace={() => {
-          setAuditInitialSubTab('audit');
-          navigateTo('/audit');
-        }}
-        onUserUpdated={(updatedUser) => setUser(updatedUser)}
-        onManageApiKeys={() => {
-          setActiveTab('audit');
-          setAuditInitialSubTab('cicd');
-          setAuditPrefill({ nonce: `cicd-${Date.now()}` });
-          navigateTo('/audit');
-        }}
-        onAccountDeleted={() => {
-          setStoredToken('');
-          setUser(null);
-          setEmail('');
-          setPassword('');
-          setFullName('');
-          setAuthError('');
-          setUnauthView('landing');
-          setAuthView('auth');
-          navigateTo('/');
-        }}
-        footer={<GlobalFooter onNavigate={navigateTo} />}
-      />
+      <>
+        <AccountSettingsView
+          user={user}
+          billing={billing}
+          onBackWorkspace={() => {
+            setAuditInitialSubTab('audit');
+            navigateTo('/audit');
+          }}
+          onUserUpdated={(updatedUser) => setUser(updatedUser)}
+          onManageApiKeys={() => {
+            setActiveTab('audit');
+            setAuditInitialSubTab('cicd');
+            setAuditPrefill({ nonce: `cicd-${Date.now()}` });
+            navigateTo('/audit');
+          }}
+          onAccountDeleted={() => {
+            setStoredToken('');
+            setUser(null);
+            setBilling(null);
+            setUpgradeDetail(null);
+            setEmail('');
+            setPassword('');
+            setFullName('');
+            setAuthError('');
+            setUnauthView('landing');
+            setAuthView('auth');
+            navigateTo('/');
+          }}
+          onNavigate={navigateTo}
+          footer={<GlobalFooter onNavigate={navigateTo} />}
+        />
+        <UpgradeModal
+          detail={upgradeDetail}
+          onClose={() => setUpgradeDetail(null)}
+          onNavigate={navigateTo}
+        />
+      </>
     );
   }
 
@@ -1270,7 +1350,30 @@ export default function App() {
             </nav>
           </div>
 
-          <div className="flex items-center gap-3 ml-auto">
+          <div className="flex items-center gap-2.5 sm:gap-3 ml-auto">
+            {billing && (
+              <button
+                type="button"
+                onClick={() => navigateTo('/settings')}
+                title="View plan limits & monthly usage"
+                className={`text-[10px] font-mono uppercase px-2 py-0.5 rounded border font-semibold transition cursor-pointer ${
+                  billing.plan === 'pro'
+                    ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30 hover:bg-emerald-500/25'
+                    : 'bg-zinc-800 text-zinc-300 border-zinc-700 hover:bg-zinc-700'
+                }`}
+              >
+                {billing.plan === 'pro' ? 'PRO' : 'FREE'}
+              </button>
+            )}
+            {billing?.role === 'admin' && (
+              <button
+                type="button"
+                onClick={() => navigateTo('/admin')}
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/30 text-[11px] font-semibold text-amber-300 transition cursor-pointer"
+              >
+                Admin
+              </button>
+            )}
             <button
               type="button"
               onClick={() => navigateTo('/settings')}
@@ -1301,14 +1404,26 @@ export default function App() {
               initialSubTab={auditInitialSubTab}
               controlledSubTab={effectiveAuditSubTab}
               onSubTabChange={handleAuditSubTabChange}
+              billing={billing}
+              onRefreshBilling={refreshBilling}
+              onRequireUpgrade={setUpgradeDetail}
             />
           </AuditWorkspaceErrorBoundary>
         ) : (
-          <BlueprintWorkspace onLaunchAudit={handleLaunchAuditFromBlueprint} />
+          <BlueprintWorkspace
+            onLaunchAudit={handleLaunchAuditFromBlueprint}
+            onRefreshBilling={refreshBilling}
+            onRequireUpgrade={setUpgradeDetail}
+          />
         )}
       </main>
 
       <GlobalFooter onNavigate={navigateTo} />
+      <UpgradeModal
+        detail={upgradeDetail}
+        onClose={() => setUpgradeDetail(null)}
+        onNavigate={navigateTo}
+      />
     </div>
   );
 }
