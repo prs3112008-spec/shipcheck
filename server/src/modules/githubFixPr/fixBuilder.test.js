@@ -4,6 +4,7 @@ import {
   buildFixBundle,
   detectRepoLayout,
   isFindingAutoFixable,
+  mapFindingToFixTarget,
   normalizeAndValidateFixPath,
   scanContentForSecrets,
 } from './fixBuilder.js';
@@ -203,7 +204,52 @@ test('buildFixBranchName generates clean unique shipcheck branch names', () => {
     now,
   });
 
-  assert.match(singleBranchA, /^shipcheck\/fix-[a-z0-9-]+-202612170648-[0-9a-f]{4}$/);
+  assert.match(singleBranchA, /^shipcheck\/fix-public-well-known-security-t-202612170648-[0-9a-f]{4}$/);
   assert.notEqual(singleBranchA, singleBranchB);
   assert.match(consolidatedBranch, /^shipcheck\/security-fixes-202612170648-[0-9a-f]{4}$/);
 });
+
+test('does not match or check off Unknown routes return HTTP 200 instead of 404 in vercel.json header Fix PRs', () => {
+  const soft404Finding = {
+    id: 'finding-404-rewrite',
+    module: 'liveProbe',
+    severity: 'low',
+    title: 'Unknown routes return HTTP 200 instead of 404',
+    description:
+      'On static/SPA hosts (e.g., Vite + Vercel catch-all rewrites), unknown paths serve index.html with 200 OK.',
+    target_location: 'https://example.com/shipcheck-nonexistent-route-404-probe',
+    remediation_hint:
+      'Configure server/edge-level 404 responses instead of catch-all rewrites in vercel.json.',
+  };
+  const headerFinding = {
+    id: 'finding-hsts',
+    module: 'liveProbe',
+    severity: 'medium',
+    title: 'Missing Strict-Transport-Security (HSTS) header',
+    description: 'Strict-Transport-Security header was missing.',
+  };
+
+  assert.equal(mapFindingToFixTarget(soft404Finding), null);
+  assert.equal(isFindingAutoFixable(soft404Finding), false);
+  assert.equal(mapFindingToFixTarget(headerFinding), 'vercel.json');
+  assert.equal(isFindingAutoFixable(headerFinding), true);
+
+  const consolidated = buildFixBundle({
+    findings: [soft404Finding, headerFinding],
+    mode: 'consolidated',
+    existingFiles: {
+      'vercel.json': JSON.stringify({ rewrites: [{ source: '/(.*)', destination: '/index.html' }] }),
+    },
+    repoPaths: ['vercel.json', 'index.html'],
+  });
+
+  assert.equal(consolidated.changes.length, 1);
+  assert.equal(consolidated.changes[0].path, 'vercel.json');
+  assert.deepEqual(consolidated.coveredFindingIds, ['finding-hsts']);
+  assert.equal(consolidated.coveredFindingIds.includes('finding-404-rewrite'), false);
+  assert.equal(consolidated.skipped.length, 1);
+  assert.match(consolidated.skipped[0].reason, /SPA routing vs\. server\/edge routes/i);
+  assert.doesNotMatch(consolidated.prBodyMarkdown, /- \[x\][^\n]*Unknown routes return HTTP 200 instead of 404/);
+  assert.match(consolidated.prBodyMarkdown, /### Skipped Items[\s\S]*Unknown routes return HTTP 200 instead of 404/);
+});
+

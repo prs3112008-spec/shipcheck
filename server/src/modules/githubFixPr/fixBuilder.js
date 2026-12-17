@@ -112,10 +112,51 @@ export function detectRepoLayout(repoPaths = []) {
   };
 }
 
+const ROUTING_404_REWRITE_NOTE =
+  'Changing HTTP 404 status behavior requires verifying SPA routing vs. server/edge routes and cannot be resolved safely by merging security headers into vercel.json.';
+
+/**
+ * Returns true when a finding reports soft-404 / SPA catch-all rewrite HTTP status behavior
+ * rather than missing response headers.
+ */
+export function isRouting404StatusFinding(finding) {
+  if (!finding || typeof finding !== 'object') return false;
+  const text = [
+    finding.title,
+    finding.description,
+    finding.target_location,
+    finding.remediation_hint,
+    finding.ai_fix_prompt,
+  ]
+    .filter(Boolean)
+    .join(' ')
+    .toLowerCase();
+
+  if (
+    /unknown routes return http \d+ instead of 404/i.test(text) ||
+    text.includes('unknown routes return http 200') ||
+    text.includes('shipcheck-nonexistent-route-404-probe')
+  ) {
+    return true;
+  }
+
+  const mentionsCatchAllRouting =
+    /\b(?:catch-?all\b.*\brewrite|spa\b.*\b404|404\b.*\bstatus)\b/i.test(text);
+  const mentionsSecurityHeader =
+    /\b(?:strict-transport-security|hsts|content-security-policy|\bcsp\b|x-frame-options|clickjacking|x-content-type-options|nosniff|referrer-policy|permissions-policy)\b/i.test(
+      text
+    );
+
+  return mentionsCatchAllRouting && !mentionsSecurityHeader;
+}
+
 /**
  * Maps a finding to one of ShipCheck's deterministic auto-fixable configuration keys, or null.
  */
 export function mapFindingToFixTarget(finding) {
+  if (isRouting404StatusFinding(finding)) {
+    return null;
+  }
   return matchFindingToConfigKey(finding);
 }
 
@@ -407,6 +448,14 @@ export function buildFixBundle({
   const findingsByConfigKey = new Map();
 
   for (const entry of targetEntries) {
+    if (isRouting404StatusFinding(entry.finding)) {
+      skipped.push({
+        target: entry.finding?.title || entry.id,
+        reason: ROUTING_404_REWRITE_NOTE,
+      });
+      continue;
+    }
+
     const key = mapFindingToFixTarget(entry.finding);
     if (!key) {
       if (normalizedMode === 'single') {
