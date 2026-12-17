@@ -273,3 +273,63 @@ export function buildImprovementSuggestions({
     suggestions,
   };
 }
+
+const GROUP_SECTIONS = [
+  { key: 'high', label: 'HIGH Priority' },
+  { key: 'medium', label: 'MEDIUM Priority' },
+  { key: 'low', label: 'LOW Priority' },
+];
+
+/**
+ * Formats improvement suggestions into a clean Markdown prompt grouped by priority (HIGH -> MEDIUM -> LOW).
+ */
+export function formatSuggestionsPrompt({
+  projectName = 'your app',
+  stackLabel = 'Web App',
+  suggestions = [],
+  filterPriority = 'all',
+} = {}) {
+  const normalizedFilter = ['high', 'medium', 'low'].includes(String(filterPriority || '').toLowerCase())
+    ? String(filterPriority).toLowerCase()
+    : 'all';
+
+  const list = Array.isArray(suggestions) ? suggestions : [];
+  const filtered =
+    normalizedFilter === 'all'
+      ? list
+      : list.filter((item) => String(item?.priority || '').toLowerCase() === normalizedFilter);
+
+  if (filtered.length === 0) {
+    return '';
+  }
+
+  const lines = [
+    `# Launch Improvement Plan for ${String(projectName || 'your app').trim() || 'your app'} (${stackLabel})`,
+    `Priority Scope: ${normalizedFilter === 'all' ? 'ALL (HIGH -> MEDIUM -> LOW)' : normalizedFilter.toUpperCase()}`,
+    '',
+    'Implement each improvement below while preserving existing features, strict input validation, and clean error/secret hygiene:',
+    '',
+  ];
+
+  let counter = 1;
+  for (const section of GROUP_SECTIONS) {
+    const items = filtered.filter(
+      (item) => String(item?.priority || '').toLowerCase() === section.key
+    );
+    if (items.length === 0) continue;
+
+    lines.push(`## ${section.label}`);
+    lines.push('');
+
+    for (const item of items) {
+      lines.push(`### ${counter}. ${item.title} [${item.category}]`);
+      lines.push(`- **Why it matters:** ${item.whyItMatters}`);
+      lines.push(`- **What to add:** ${item.whatToAdd}`);
+      lines.push(`- **Implementation prompt:** ${item.actionPrompt}`);
+      lines.push('');
+      counter += 1;
+    }
+  }
+
+  return lines.join('\n').trim();
+}

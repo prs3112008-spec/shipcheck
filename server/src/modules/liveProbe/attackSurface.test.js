@@ -18,7 +18,10 @@ import {
   parseSetCookieHeader,
 } from './corsCookieAnalyzer.js';
 import { inspectJwtInMemory } from './jwtInspector.js';
-import { buildImprovementSuggestions } from '../../../../client/src/lib/improvementSuggestions.js';
+import {
+  buildImprovementSuggestions,
+  formatSuggestionsPrompt,
+} from '../../../../client/src/lib/improvementSuggestions.js';
 
 let cspTestMode = 'report-only';
 
@@ -426,4 +429,30 @@ test('buildImprovementSuggestions tailors suggestions cleanly to SPA vs APK vs A
   assert.equal(apkPlan.stackProfile, 'apk');
   assert.ok(apkPlan.suggestions.some((s) => s.id === 'apk-r8-signing'));
   assert.equal(apkPlan.suggestions.some((s) => s.id === 'seo-web-basics'), false);
+
+  const allPrompt = formatSuggestionsPrompt({
+    projectName: 'Storefront UI',
+    stackLabel: spaPlan.stackLabel,
+    suggestions: spaPlan.suggestions,
+    filterPriority: 'all',
+  });
+  assert.match(allPrompt, /# Launch Improvement Plan for Storefront UI \(Web SPA\)/);
+  assert.match(allPrompt, /## HIGH Priority/);
+  assert.match(allPrompt, /## MEDIUM Priority/);
+  assert.match(allPrompt, /## LOW Priority/);
+  assert.ok(
+    allPrompt.indexOf('## HIGH Priority') < allPrompt.indexOf('## MEDIUM Priority') &&
+      allPrompt.indexOf('## MEDIUM Priority') < allPrompt.indexOf('## LOW Priority')
+  );
+
+  const highOnlyPrompt = formatSuggestionsPrompt({
+    projectName: 'Storefront UI',
+    stackLabel: spaPlan.stackLabel,
+    suggestions: spaPlan.suggestions,
+    filterPriority: 'high',
+  });
+  assert.match(highOnlyPrompt, /Priority Scope: HIGH/);
+  assert.match(highOnlyPrompt, /## HIGH Priority/);
+  assert.equal(highOnlyPrompt.includes('## MEDIUM Priority'), false);
+  assert.equal(highOnlyPrompt.includes('## LOW Priority'), false);
 });

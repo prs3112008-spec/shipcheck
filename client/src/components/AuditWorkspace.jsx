@@ -55,7 +55,10 @@ import {
 } from '../lib/configGenerators';
 import { isFindingAutoFixable } from '../lib/fixTargets';
 import { inspectJwtInMemory } from '../lib/jwtInspector';
-import { buildImprovementSuggestions } from '../lib/improvementSuggestions';
+import {
+  buildImprovementSuggestions,
+  formatSuggestionsPrompt,
+} from '../lib/improvementSuggestions';
 import { deriveProjectName } from '../lib/projectNaming';
 import { generateFindingPatchDiff } from '../lib/patchDiffGenerator';
 import {
@@ -754,7 +757,9 @@ export default function AuditWorkspace({
   const [reportViewMode, setReportViewMode] = useState('findings');
   const [suggestionPriorityFilter, setSuggestionPriorityFilter] = useState('all');
   const [copiedSuggestionId, setCopiedSuggestionId] = useState('');
+  const [copiedAllSuggestions, setCopiedAllSuggestions] = useState(false);
   const [jwtInspectorOpen, setJwtInspectorOpen] = useState(false);
+  const [reportJwtInspectorOpen, setReportJwtInspectorOpen] = useState(false);
   const [jwtInspectorInput, setJwtInspectorInput] = useState('');
   const [showJwtInspectorInput, setShowJwtInspectorInput] = useState(false);
   const [jwtInspectorResult, setJwtInspectorResult] = useState(null);
@@ -2141,6 +2146,23 @@ export default function AuditWorkspace({
       ? improvementPlan.suggestions
       : improvementPlan.suggestions.filter((item) => item.priority === suggestionPriorityFilter);
   const attackSurface = report?.attackSurface || report?.meta?.attack_surface || null;
+  const hasLiveTargetForScan = Boolean(activeScan?.target_url || selectedProject?.live_url);
+  const isApkOnlyScan = Boolean(
+    !hasLiveTargetForScan && String(activeScan?.target_repo || '').startsWith('apk:')
+  );
+  const isVerifiedLiveForScan = Boolean(
+    report?.is_domain_verified ||
+      (selectedProject?.is_verified &&
+        selectedProject?.live_url &&
+        (!activeScan?.target_url || activeScan.target_url === selectedProject.live_url))
+  );
+  const isFreeBillingUser = Boolean(billing && billing.plan !== 'pro');
+  const showDeepFuzzerUpgrade = Boolean(
+    hasLiveTargetForScan &&
+      !isApkOnlyScan &&
+      (attackSurface?.leakFuzzer?.deepModeAvailableForUpgrade ||
+        (isVerifiedLiveForScan && isFreeBillingUser))
+  );
 
   function handleInspectJwtLocally() {
     setJwtInspectorError('');
@@ -2159,6 +2181,134 @@ export default function AuditWorkspace({
     setJwtInspectorResult(inspected);
   }
 
+  function renderJwtInspectorBody() {
+    return (
+      <div className="rounded-xl bg-zinc-950 border border-zinc-800 p-3.5 space-y-3">
+        <p className="text-[11px] text-zinc-400">
+          Runs in your browser — never sent to a server or saved. Inspects{' '}
+          <code className="text-zinc-200">alg</code>, expiry/TTL, risky headers, and sensitive claim
+          keys (values are never shown or stored).
+        </p>
+
+        <div className="relative">
+          <input
+            type={showJwtInspectorInput ? 'text' : 'password'}
+            name="jwt_inspector_input"
+            autoComplete="off"
+            placeholder="Paste eyJhbGciOi... JWT to inspect locally"
+            value={jwtInspectorInput}
+            onChange={(e) => setJwtInspectorInput(e.target.value)}
+            className="w-full rounded-lg bg-zinc-900 border border-zinc-800 pl-3 pr-9 py-1.5 text-xs font-mono text-zinc-100 placeholder-zinc-600 focus:outline-none focus:border-emerald-500"
+          />
+          <button
+            type="button"
+            onClick={() => setShowJwtInspectorInput((prev) => !prev)}
+            aria-label={showJwtInspectorInput ? 'Hide JWT input' : 'Show JWT input'}
+            className="absolute right-2.5 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-zinc-200 cursor-pointer"
+          >
+            {showJwtInspectorInput ? (
+              <EyeOff className="w-3.5 h-3.5" />
+            ) : (
+              <Eye className="w-3.5 h-3.5" />
+            )}
+          </button>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={handleInspectJwtLocally}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-emerald-500/30 text-xs font-semibold text-emerald-400 transition cursor-pointer"
+          >
+            <Shield className="w-3.5 h-3.5" />
+            Inspect Locally
+          </button>
+          {(jwtInspectorInput || jwtInspectorResult) && (
+            <button
+              type="button"
+              onClick={() => {
+                setJwtInspectorInput('');
+                setJwtInspectorResult(null);
+                setJwtInspectorError('');
+              }}
+              className="px-2.5 py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-xs text-zinc-400 hover:text-zinc-200 transition cursor-pointer"
+            >
+              Clear
+            </button>
+          )}
+        </div>
+
+        {jwtInspectorError && (
+          <p role="alert" className="text-xs text-amber-300">
+            {jwtInspectorError}
+          </p>
+        )}
+
+        {jwtInspectorResult?.validFormat && (
+          <div className="space-y-2.5 pt-2 border-t border-zinc-800">
+            <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-mono">
+              <span className="px-2 py-0.5 rounded bg-zinc-900 border border-zinc-800 text-zinc-200">
+                alg: {jwtInspectorResult.header?.alg || 'missing'}
+              </span>
+              {jwtInspectorResult.header?.typ && (
+                <span className="px-2 py-0.5 rounded bg-zinc-900 border border-zinc-800 text-zinc-300">
+                  typ: {jwtInspectorResult.header.typ}
+                </span>
+              )}
+              <span className="px-2 py-0.5 rounded bg-zinc-900 border border-zinc-800 text-zinc-300 tabular-nums">
+                exp:{' '}
+                {jwtInspectorResult.claims?.exp
+                  ? jwtInspectorResult.claims.isExpired
+                    ? 'expired'
+                    : 'present'
+                  : 'missing'}
+              </span>
+              {jwtInspectorResult.claims?.lifetimeSeconds !== null && (
+                <span className="px-2 py-0.5 rounded bg-zinc-900 border border-zinc-800 text-zinc-300 tabular-nums">
+                  TTL: ~{Math.round(jwtInspectorResult.claims.lifetimeSeconds / 3600)}h
+                </span>
+              )}
+            </div>
+
+            {jwtInspectorResult.claims?.presentKeys?.length > 0 && (
+              <p className="text-[11px] text-zinc-400">
+                Claim keys (values hidden):{' '}
+                <code className="text-zinc-300">
+                  {jwtInspectorResult.claims.presentKeys.join(', ')}
+                </code>
+              </p>
+            )}
+
+            {jwtInspectorResult.findings.length === 0 ? (
+              <p className="text-xs text-emerald-300">No structural JWT issues detected.</p>
+            ) : (
+              <div className="space-y-1.5">
+                {jwtInspectorResult.findings.map((jf, jfIdx) => (
+                  <div
+                    key={jfIdx}
+                    className="rounded-lg bg-zinc-900 border border-zinc-800 p-2.5 space-y-1"
+                  >
+                    <div className="flex items-center gap-2">
+                      <span
+                        className={`text-[10px] font-mono uppercase px-1.5 py-0.5 rounded border font-semibold ${
+                          SEVERITY_STYLES[jf.severity] || SEVERITY_STYLES.info
+                        }`}
+                      >
+                        {jf.severity}
+                      </span>
+                      <span className="text-xs font-medium text-zinc-100">{jf.title}</span>
+                    </div>
+                    <p className="text-[11px] text-zinc-400">{jf.description}</p>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+    );
+  }
+
   async function handleCopySuggestionPrompt(suggestion) {
     if (!suggestion?.actionPrompt) return;
     setPromptCopyError('');
@@ -2168,6 +2318,25 @@ export default function AuditWorkspace({
       setTimeout(() => setCopiedSuggestionId(''), 2000);
     } catch (err) {
       setPromptCopyError(err.message || 'Failed to copy suggestion prompt.');
+    }
+  }
+
+  async function handleCopyAllSuggestions() {
+    if (filteredSuggestions.length === 0) return;
+    setPromptCopyError('');
+    const promptText = formatSuggestionsPrompt({
+      projectName: activeReportProjectName,
+      stackLabel: improvementPlan.stackLabel,
+      suggestions: improvementPlan.suggestions,
+      filterPriority: suggestionPriorityFilter,
+    });
+    if (!promptText) return;
+    try {
+      await navigator.clipboard.writeText(promptText);
+      setCopiedAllSuggestions(true);
+      setTimeout(() => setCopiedAllSuggestions(false), 2000);
+    } catch (err) {
+      setPromptCopyError(err.message || 'Failed to copy suggestions prompt.');
     }
   }
 
@@ -3067,133 +3236,7 @@ export default function AuditWorkspace({
               </span>
             </button>
 
-            {jwtInspectorOpen && (
-              <div className="rounded-xl bg-zinc-950 border border-zinc-800 p-3.5 space-y-3">
-                <p className="text-[11px] text-zinc-400">
-                  Runs in your browser — never sent to a server or saved. Inspects{' '}
-                  <code className="text-zinc-200">alg</code>, expiry/TTL, risky headers, and
-                  sensitive claim keys (values are never shown or stored).
-                </p>
-
-                <div className="relative">
-                  <input
-                    type={showJwtInspectorInput ? 'text' : 'password'}
-                    name="jwt_inspector_input"
-                    autoComplete="off"
-                    placeholder="Paste eyJhbGciOi... JWT to inspect locally"
-                    value={jwtInspectorInput}
-                    onChange={(e) => setJwtInspectorInput(e.target.value)}
-                    className="w-full rounded-lg bg-zinc-900 border border-zinc-800 pl-3 pr-9 py-1.5 text-xs font-mono text-zinc-100 placeholder-zinc-600 focus:outline-none focus:border-emerald-500"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowJwtInspectorInput((prev) => !prev)}
-                    aria-label={showJwtInspectorInput ? 'Hide JWT input' : 'Show JWT input'}
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-zinc-200 cursor-pointer"
-                  >
-                    {showJwtInspectorInput ? (
-                      <EyeOff className="w-3.5 h-3.5" />
-                    ) : (
-                      <Eye className="w-3.5 h-3.5" />
-                    )}
-                  </button>
-                </div>
-
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={handleInspectJwtLocally}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-emerald-500/30 text-xs font-semibold text-emerald-400 transition cursor-pointer"
-                  >
-                    <Shield className="w-3.5 h-3.5" />
-                    Inspect Locally
-                  </button>
-                  {(jwtInspectorInput || jwtInspectorResult) && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setJwtInspectorInput('');
-                        setJwtInspectorResult(null);
-                        setJwtInspectorError('');
-                      }}
-                      className="px-2.5 py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-xs text-zinc-400 hover:text-zinc-200 transition cursor-pointer"
-                    >
-                      Clear
-                    </button>
-                  )}
-                </div>
-
-                {jwtInspectorError && (
-                  <p role="alert" className="text-xs text-amber-300">
-                    {jwtInspectorError}
-                  </p>
-                )}
-
-                {jwtInspectorResult?.validFormat && (
-                  <div className="space-y-2.5 pt-2 border-t border-zinc-800">
-                    <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-mono">
-                      <span className="px-2 py-0.5 rounded bg-zinc-900 border border-zinc-800 text-zinc-200">
-                        alg: {jwtInspectorResult.header?.alg || 'missing'}
-                      </span>
-                      {jwtInspectorResult.header?.typ && (
-                        <span className="px-2 py-0.5 rounded bg-zinc-900 border border-zinc-800 text-zinc-300">
-                          typ: {jwtInspectorResult.header.typ}
-                        </span>
-                      )}
-                      <span className="px-2 py-0.5 rounded bg-zinc-900 border border-zinc-800 text-zinc-300 tabular-nums">
-                        exp:{' '}
-                        {jwtInspectorResult.claims?.exp
-                          ? jwtInspectorResult.claims.isExpired
-                            ? 'expired'
-                            : 'present'
-                          : 'missing'}
-                      </span>
-                      {jwtInspectorResult.claims?.lifetimeSeconds !== null && (
-                        <span className="px-2 py-0.5 rounded bg-zinc-900 border border-zinc-800 text-zinc-300 tabular-nums">
-                          TTL: ~{Math.round(jwtInspectorResult.claims.lifetimeSeconds / 3600)}h
-                        </span>
-                      )}
-                    </div>
-
-                    {jwtInspectorResult.claims?.presentKeys?.length > 0 && (
-                      <p className="text-[11px] text-zinc-400">
-                        Claim keys (values hidden):{' '}
-                        <code className="text-zinc-300">
-                          {jwtInspectorResult.claims.presentKeys.join(', ')}
-                        </code>
-                      </p>
-                    )}
-
-                    {jwtInspectorResult.findings.length === 0 ? (
-                      <p className="text-xs text-emerald-300">
-                        No structural JWT issues detected.
-                      </p>
-                    ) : (
-                      <div className="space-y-1.5">
-                        {jwtInspectorResult.findings.map((jf, jfIdx) => (
-                          <div
-                            key={jfIdx}
-                            className="rounded-lg bg-zinc-900 border border-zinc-800 p-2.5 space-y-1"
-                          >
-                            <div className="flex items-center gap-2">
-                              <span
-                                className={`text-[10px] font-mono uppercase px-1.5 py-0.5 rounded border font-semibold ${
-                                  SEVERITY_STYLES[jf.severity] || SEVERITY_STYLES.info
-                                }`}
-                              >
-                                {jf.severity}
-                              </span>
-                              <span className="text-xs font-medium text-zinc-100">{jf.title}</span>
-                            </div>
-                            <p className="text-[11px] text-zinc-400">{jf.description}</p>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                )}
-              </div>
-            )}
+            {jwtInspectorOpen && renderJwtInspectorBody()}
           </div>
           </>
         )}
@@ -4539,58 +4582,87 @@ export default function AuditWorkspace({
                 </div>
               </div>
 
-              {attackSurface && (
-                <div className="mt-3 rounded-xl bg-zinc-950 border border-zinc-800/80 p-3 flex flex-wrap items-center justify-between gap-2 text-[11px]">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="inline-flex items-center gap-1 font-semibold text-zinc-200">
-                      <Shield className="w-3.5 h-3.5 text-emerald-400" />
-                      Attack Surface:
-                    </span>
-                    <span
-                      className={`px-2 py-0.5 rounded font-mono border ${
-                        attackSurface.leakFuzzer?.mode === 'deep'
-                          ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
-                          : 'bg-zinc-900 text-zinc-300 border-zinc-800'
-                      }`}
-                    >
-                      {attackSurface.leakFuzzer?.mode === 'deep'
-                        ? 'Verified Deep (PRO)'
-                        : 'Passive'}
-                    </span>
-                    <span className="text-zinc-400 font-mono tabular-nums">
-                      Leaks/Maps: {attackSurface.leakFuzzer?.checkedPaths ?? 0} paths ·{' '}
-                      {attackSurface.leakFuzzer?.sourceMapsChecked ?? 0} maps
-                    </span>
-                    <span className="text-zinc-400 font-mono tabular-nums">
-                      · CORS: {attackSurface.cors?.issuesCount ?? 0} issues
-                    </span>
-                    <span className="text-zinc-400 font-mono tabular-nums">
-                      · Cookies: {attackSurface.cookies?.inspectedCount ?? 0} inspected (
-                      {attackSurface.cookies?.issuesCount ?? 0} issues)
-                    </span>
-                    <span className="text-zinc-400 font-mono tabular-nums">
-                      · JWT: {attackSurface.jwt?.inspected ? 'Inspected' : 'Not tested'}
-                    </span>
-                  </div>
+              {hasLiveTargetForScan && !isApkOnlyScan && (
+                <div className="mt-3 space-y-2.5">
+                  <div className="rounded-xl bg-zinc-950 border border-zinc-800/80 p-3 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                    {attackSurface ? (
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="inline-flex items-center gap-1 font-semibold text-zinc-200">
+                          <Shield className="w-3.5 h-3.5 text-emerald-400" />
+                          Attack Surface:
+                        </span>
+                        <span
+                          className={`px-2 py-0.5 rounded font-mono border ${
+                            attackSurface.leakFuzzer?.mode === 'deep'
+                              ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                              : 'bg-zinc-900 text-zinc-300 border-zinc-800'
+                          }`}
+                        >
+                          {attackSurface.leakFuzzer?.mode === 'deep'
+                            ? 'Verified Deep (PRO)'
+                            : 'Passive'}
+                        </span>
+                        <span className="text-zinc-400 font-mono tabular-nums">
+                          Leaks/Maps: {attackSurface.leakFuzzer?.checkedPaths ?? 0} paths ·{' '}
+                          {attackSurface.leakFuzzer?.sourceMapsChecked ?? 0} maps
+                        </span>
+                        <span className="text-zinc-400 font-mono tabular-nums">
+                          · CORS: {attackSurface.cors?.issuesCount ?? 0} issues
+                        </span>
+                        <span className="text-zinc-400 font-mono tabular-nums">
+                          · Cookies: {attackSurface.cookies?.inspectedCount ?? 0} inspected (
+                          {attackSurface.cookies?.issuesCount ?? 0} issues)
+                        </span>
+                        <span className="text-zinc-400 font-mono tabular-nums">
+                          · JWT: {attackSurface.jwt?.inspected ? 'Inspected' : 'Not tested'}
+                        </span>
+                      </div>
+                    ) : (
+                      <div className="flex items-center gap-2 text-zinc-400">
+                        <Shield className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
+                        <span>
+                          Attack Surface: Not captured in this older scan — re-run audit to probe
+                          leaks, source maps, CORS &amp; cookies.
+                        </span>
+                      </div>
+                    )}
 
-                  {attackSurface.leakFuzzer?.deepModeAvailableForUpgrade &&
-                    typeof onRequireUpgrade === 'function' && (
+                    <div className="flex flex-wrap items-center gap-1.5 shrink-0">
                       <button
                         type="button"
-                        onClick={() =>
-                          onRequireUpgrade({
-                            error:
-                              'Upgrade to ShipCheck Pro to run extended active leak & .js.map source-map probing on verified domains.',
-                            code: 'UPGRADE_REQUIRED',
-                            requiredPlan: 'pro',
-                            feature: 'active_surface_probe',
-                          })
-                        }
-                        className="px-2.5 py-0.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-[11px] font-semibold text-emerald-300 cursor-pointer transition"
+                        onClick={() => setReportJwtInspectorOpen((prev) => !prev)}
+                        aria-expanded={reportJwtInspectorOpen}
+                        className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg border text-[11px] font-medium cursor-pointer transition ${
+                          reportJwtInspectorOpen
+                            ? 'bg-zinc-800 border-emerald-500/40 text-emerald-300'
+                            : 'bg-zinc-900 hover:bg-zinc-800 border-zinc-700 text-zinc-300'
+                        }`}
                       >
-                        Unlock Deep Fuzzer (Pro)
+                        <KeyRound className="w-3 h-3 text-emerald-400" />
+                        JWT Inspector
                       </button>
-                    )}
+
+                      {showDeepFuzzerUpgrade && typeof onRequireUpgrade === 'function' && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onRequireUpgrade({
+                              error:
+                                'Upgrade to ShipCheck Pro to run extended active leak & .js.map source-map probing on verified domains.',
+                              code: 'UPGRADE_REQUIRED',
+                              requiredPlan: 'pro',
+                              feature: 'active_surface_probe',
+                            })
+                          }
+                          className="px-2.5 py-0.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-[11px] font-semibold text-emerald-300 cursor-pointer transition"
+                        >
+                          Unlock Deep Fuzzer (Pro)
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {reportJwtInspectorOpen && renderJwtInspectorBody()}
                 </div>
               )}
 
@@ -5310,26 +5382,53 @@ export default function AuditWorkspace({
                   </div>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-2">
-                  {[
-                    { key: 'all', label: 'All', count: improvementPlan.suggestions.length },
-                    { key: 'high', label: 'High', count: suggestionPriorityCounts.high },
-                    { key: 'medium', label: 'Medium', count: suggestionPriorityCounts.medium },
-                    { key: 'low', label: 'Low', count: suggestionPriorityCounts.low },
-                  ].map((prio) => (
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    {[
+                      { key: 'all', label: 'All', count: improvementPlan.suggestions.length },
+                      { key: 'high', label: 'High', count: suggestionPriorityCounts.high },
+                      { key: 'medium', label: 'Medium', count: suggestionPriorityCounts.medium },
+                      { key: 'low', label: 'Low', count: suggestionPriorityCounts.low },
+                    ].map((prio) => (
+                      <button
+                        key={prio.key}
+                        type="button"
+                        onClick={() => setSuggestionPriorityFilter(prio.key)}
+                        className={`px-3 py-1 rounded-full text-xs font-mono uppercase border transition cursor-pointer tabular-nums ${
+                          suggestionPriorityFilter === prio.key
+                            ? 'bg-emerald-500 text-zinc-950 border-emerald-400 font-semibold'
+                            : 'bg-zinc-900 text-zinc-400 border-zinc-800 hover:text-zinc-200'
+                        }`}
+                      >
+                        {prio.label} ({prio.count})
+                      </button>
+                    ))}
+                  </div>
+
+                  {filteredSuggestions.length > 0 && (
                     <button
-                      key={prio.key}
                       type="button"
-                      onClick={() => setSuggestionPriorityFilter(prio.key)}
-                      className={`px-3 py-1 rounded-full text-xs font-mono uppercase border transition cursor-pointer tabular-nums ${
-                        suggestionPriorityFilter === prio.key
-                          ? 'bg-emerald-500 text-zinc-950 border-emerald-400 font-semibold'
-                          : 'bg-zinc-900 text-zinc-400 border-zinc-800 hover:text-zinc-200'
-                      }`}
+                      onClick={handleCopyAllSuggestions}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-emerald-500/30 text-xs font-semibold text-emerald-400 transition cursor-pointer tabular-nums"
                     >
-                      {prio.label} ({prio.count})
+                      {copiedAllSuggestions ? (
+                        <>
+                          <Check className="w-3.5 h-3.5 text-emerald-400" />
+                          Copied!
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="w-3.5 h-3.5" />
+                          {suggestionPriorityFilter === 'all'
+                            ? `Copy All Suggestions (${filteredSuggestions.length})`
+                            : `Copy ${
+                                suggestionPriorityFilter.charAt(0).toUpperCase() +
+                                suggestionPriorityFilter.slice(1)
+                              } Suggestions (${filteredSuggestions.length})`}
+                        </>
+                      )}
                     </button>
-                  ))}
+                  )}
                 </div>
 
                 {filteredSuggestions.length === 0 ? (
