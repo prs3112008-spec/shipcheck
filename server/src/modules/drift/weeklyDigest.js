@@ -97,23 +97,32 @@ export function isEligibleForWeeklyDigest(user, now = new Date()) {
  * Aggregates sanitized weekly posture metrics across a user's projects and recent scans.
  */
 export async function buildWeeklyDigestSummary(pool, userId) {
+  const handleOptionalTableErr = (err) => {
+    if (err?.code === '42P01') return { rows: [] };
+    throw err;
+  };
+
   const [projectsRes, scansRes, fixPrsRes] = await Promise.all([
-    pool.query(
-      `SELECT id, name, live_url, repo_url
-       FROM projects
-       WHERE user_id = $1
-       ORDER BY updated_at DESC NULLS LAST, created_at DESC
-       LIMIT 20`,
-      [userId]
-    ),
-    pool.query(
-      `SELECT id, project_id, project_name, overall_score, verdict, report_json, created_at
-       FROM scan_runs
-       WHERE user_id = $1
-       ORDER BY created_at DESC
-       LIMIT 40`,
-      [userId]
-    ),
+    pool
+      .query(
+        `SELECT id, name, live_url, repo_url, created_at
+         FROM projects
+         WHERE user_id = $1
+         ORDER BY created_at DESC
+         LIMIT 20`,
+        [userId]
+      )
+      .catch(handleOptionalTableErr),
+    pool
+      .query(
+        `SELECT id, project_id, project_name, overall_score, verdict, report_json, created_at
+         FROM scan_runs
+         WHERE user_id = $1
+         ORDER BY created_at DESC
+         LIMIT 40`,
+        [userId]
+      )
+      .catch(handleOptionalTableErr),
     pool
       .query(
         `SELECT COUNT(*)::int AS prs_this_week

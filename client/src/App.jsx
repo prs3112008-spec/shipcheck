@@ -1376,19 +1376,26 @@ export default function App() {
                 Admin
               </button>
             )}
+            <span
+              title={user.email}
+              className="hidden sm:inline-flex items-center px-2.5 py-1 rounded-lg bg-zinc-900 border border-zinc-800 text-xs text-zinc-400 max-w-[200px] truncate"
+            >
+              {user.email}
+            </span>
             <button
               type="button"
               onClick={() => navigateTo('/settings')}
               title="Account Settings"
-              className="inline-flex items-center gap-1.5 text-xs text-zinc-400 hover:text-emerald-400 transition cursor-pointer max-w-[220px]"
+              aria-label="Account Settings"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 text-xs text-zinc-200 transition cursor-pointer whitespace-nowrap"
             >
-              <Settings className="w-3.5 h-3.5 shrink-0" />
-              <span className="hidden sm:inline truncate">{user.email}</span>
+              <Settings className="w-3.5 h-3.5 text-zinc-300 shrink-0" />
+              <span className="hidden sm:inline">Settings</span>
             </button>
             <button
               type="button"
               onClick={handleLogout}
-              className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-xs text-zinc-300 transition cursor-pointer whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 text-xs text-zinc-300 transition cursor-pointer whitespace-nowrap"
             >
               <LogOut className="w-3.5 h-3.5" />
               Sign Out

@@ -814,7 +814,7 @@ export default function AccountSettingsView({
                   : 'bg-zinc-950 text-zinc-400 border-zinc-800'
               }`}
             >
-              {billing?.weeklyDigestEnabled ? 'Subscribed' : 'Opted Out'}
+              {billing?.weeklyDigestEnabled ? 'Enabled' : 'Opted Out'}
             </span>
           </div>
 
@@ -837,58 +837,83 @@ export default function AccountSettingsView({
             </div>
           )}
 
-          <div className="flex flex-wrap items-center gap-2.5">
-            <button
-              type="button"
-              disabled={savingDigest}
-              onClick={async () => {
-                if (savingDigest) return;
-                const nextVal = !billing?.weeklyDigestEnabled;
-                if (nextVal && billing?.plan !== 'pro' && typeof onRequireUpgrade === 'function') {
-                  onRequireUpgrade({
-                    error: 'Upgrade to ShipCheck Pro to enable Weekly Brevo Readiness Digests.',
-                    code: 'UPGRADE_REQUIRED',
-                    requiredPlan: 'pro',
-                    feature: 'weekly_digest',
-                  });
-                  return;
-                }
-                setSavingDigest(true);
-                setDigestFeedback(null);
-                try {
-                  const res = await apiRequest('/api/account/preferences', {
-                    method: 'PATCH',
-                    body: { weeklyDigestEnabled: nextVal },
-                  });
-                  setDigestFeedback({
-                    type: 'success',
-                    text: res?.weeklyDigestEnabled
-                      ? 'Subscribed to Weekly Brevo Readiness Digests.'
-                      : 'Unsubscribed from Weekly Brevo Readiness Digests.',
-                  });
-                  if (typeof onBillingUpdated === 'function') {
-                    await onBillingUpdated();
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <button
+                type="button"
+                role="switch"
+                aria-checked={Boolean(billing?.weeklyDigestEnabled)}
+                aria-label="Toggle Weekly Brevo Readiness Digest"
+                disabled={savingDigest}
+                onClick={async () => {
+                  if (savingDigest) return;
+                  const nextVal = !billing?.weeklyDigestEnabled;
+                  if (nextVal && billing?.plan !== 'pro' && typeof onRequireUpgrade === 'function') {
+                    onRequireUpgrade({
+                      error: 'Upgrade to ShipCheck Pro to enable Weekly Brevo Readiness Digests.',
+                      code: 'UPGRADE_REQUIRED',
+                      requiredPlan: 'pro',
+                      feature: 'weekly_digest',
+                    });
+                    return;
                   }
-                } catch (err) {
-                  if (
-                    (err?.status === 402 || err?.code === 'UPGRADE_REQUIRED') &&
-                    typeof onRequireUpgrade === 'function'
-                  ) {
-                    onRequireUpgrade(err.data || { error: err.message, code: 'UPGRADE_REQUIRED' });
+                  setSavingDigest(true);
+                  setDigestFeedback(null);
+                  try {
+                    const res = await apiRequest('/api/account/preferences', {
+                      method: 'PATCH',
+                      body: { weeklyDigestEnabled: nextVal },
+                    });
+                    setDigestFeedback({
+                      type: 'success',
+                      text: res?.weeklyDigestEnabled
+                        ? 'Weekly Brevo Readiness Digest turned ON.'
+                        : 'Weekly Brevo Readiness Digest turned OFF.',
+                    });
+                    if (typeof onBillingUpdated === 'function') {
+                      await onBillingUpdated();
+                    }
+                  } catch (err) {
+                    if (
+                      (err?.status === 402 || err?.code === 'UPGRADE_REQUIRED') &&
+                      typeof onRequireUpgrade === 'function'
+                    ) {
+                      onRequireUpgrade(err.data || { error: err.message, code: 'UPGRADE_REQUIRED' });
+                    }
+                    setDigestFeedback({
+                      type: 'error',
+                      text: err.message || 'Could not update weekly digest preference.',
+                    });
+                  } finally {
+                    setSavingDigest(false);
                   }
-                  setDigestFeedback({
-                    type: 'error',
-                    text: err.message || 'Could not update weekly digest preference.',
-                  });
-                } finally {
-                  setSavingDigest(false);
-                }
-              }}
-              className="inline-flex items-center gap-2 rounded-lg bg-zinc-950 hover:bg-zinc-800 border border-emerald-500/30 disabled:opacity-60 text-emerald-400 font-semibold text-xs py-2 px-4 transition cursor-pointer"
-            >
-              {savingDigest && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-              {billing?.weeklyDigestEnabled ? 'Disable Weekly Digest' : 'Enable Weekly Digest'}
-            </button>
+                }}
+                className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border transition cursor-pointer disabled:opacity-60 ${
+                  billing?.weeklyDigestEnabled
+                    ? 'bg-emerald-500 border-emerald-400'
+                    : 'bg-zinc-800 border-zinc-700'
+                }`}
+              >
+                <span
+                  className={`inline-block h-4 w-4 transform rounded-full bg-zinc-950 transition ${
+                    billing?.weeklyDigestEnabled ? 'translate-x-6' : 'translate-x-1'
+                  }`}
+                />
+              </button>
+              <div className="flex items-center gap-2 text-xs">
+                <span className="font-mono uppercase font-semibold text-zinc-200">
+                  {billing?.weeklyDigestEnabled ? 'ON' : 'OFF'}
+                </span>
+                <span className="text-zinc-400">
+                  {savingDigest
+                    ? 'Updating...'
+                    : billing?.weeklyDigestEnabled
+                      ? 'Weekly digest emails active'
+                      : 'Weekly digest emails paused'}
+                </span>
+                {savingDigest && <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-400" />}
+              </div>
+            </div>
 
             <button
               type="button"

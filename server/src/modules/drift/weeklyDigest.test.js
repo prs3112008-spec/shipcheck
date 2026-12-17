@@ -1,11 +1,14 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  buildWeeklyDigestSummary,
   createDigestUnsubscribeToken,
   isEligibleForWeeklyDigest,
   renderWeeklyDigestEmail,
+  sendWeeklyDigestForUser,
   verifyDigestUnsubscribeToken,
 } from './weeklyDigest.js';
+import { sendBrevoEmail } from '../notifications/emailNotifier.js';
 
 test('isEligibleForWeeklyDigest enforces Pro tier, opt-in, and 7-day deduplication window', () => {
   const now = new Date('2026-12-17T12:00:00.000Z');
@@ -72,4 +75,72 @@ test('renderWeeklyDigestEmail escapes HTML in project names and includes unsubsc
   assert.match(rendered.htmlContent, /&lt;img src=x/);
   assert.match(rendered.htmlContent, /Unsubscribe with one click/);
   assert.match(rendered.textContent, /https:\/\/api\.example\.com\/api\/billing\/digest\/unsubscribe\?token=abc/);
+});
+
+test('buildWeeklyDigestSummary queries only valid projects.created_at column and degrades cleanly when Brevo key is missing', async () => {
+  const seenSql = [];
+  const mockPool = {
+    async query(sql) {
+      const sqlStr = String(sql);
+      seenSql.push(sqlStr);
+      if (/from projects/i.test(sqlStr)) {
+        if (/updated_at/i.test(sqlStr)) {
+          const err = new Error('column "updated_at" does not exist');
+          err.code = '42703';
+          throw err;
+        }
+        return {
+          rows: [
+            {
+              id: 'proj-1',
+              name: 'CloudPulse API',
+              live_url: 'https://cloudpulse-api.vercel.app',
+              repo_url: 'https://github.com/acme/cloudpulse-api',
+              created_at: '2026-12-10T00:00:00.000Z',
+            },
+          ],
+        };
+      }
+      if (/from scan_runs/i.test(sqlStr)) {
+        return {
+          rows: [
+            {
+              id: 'scan-1',
+              project_id: 'proj-1',
+              project_name: 'CloudPulse API',
+              overall_score: 91,
+              verdict: 'ready_to_ship',
+              report_json: { counts: { critical: 0, high: 0 }, findings: [] },
+              created_at: '2026-12-16T00:00:00.000Z',
+            },
+          ],
+        };
+      }
+      return { rows: [{ prs_this_week: 2 }] };
+    },
+  };
+
+  const summary = await buildWeeklyDigestSummary(mockPool, 'user-1');
+  assert.equal(summary.projectCount, 1);
+  assert.equal(summary.prsOpenedThisWeek, 2);
+  assert.equal(
+    seenSql.some((q) => /updated_at/i.test(q)),
+    false
+  );
+
+  const prevBrevo = process.env.BREVO_API_KEY;
+  delete process.env.BREVO_API_KEY;
+  try {
+    await assert.rejects(
+      () =>
+        sendWeeklyDigestForUser(
+          mockPool,
+          { id: 'user-1', email: 'builder@example.com' },
+          { sendEmailFn: sendBrevoEmail, isTest: true }
+        ),
+      (err) => err?.statusCode === 503 && err?.code === 'EMAIL_NOT_CONFIGURED'
+    );
+  } finally {
+    if (prevBrevo !== undefined) process.env.BREVO_API_KEY = prevBrevo;
+  }
 });

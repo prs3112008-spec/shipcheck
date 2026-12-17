@@ -105,6 +105,12 @@ router.post(
           ...(err.code ? { code: err.code } : {}),
         });
       }
+      if (err?.code === '42703' || err?.code === '42P01') {
+        return res.status(503).json({
+          error: 'Digest summary database schema is out of sync; please retry after migration.',
+          code: 'SCHEMA_MISMATCH',
+        });
+      }
       return next(err);
     }
   }

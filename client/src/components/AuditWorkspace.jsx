@@ -4693,6 +4693,46 @@ export default function AuditWorkspace({
                     </div>
                   )}
 
+                  {report?.reachability && (() => {
+                    const reachabilityData = report.reachability;
+                    const analyzedCount = Number(reachabilityData.totalAnalyzed || 0);
+                    const verdictCounts = Object.values(reachabilityData.results || {}).reduce(
+                      (acc, entry) => {
+                        const v = String(entry?.verdict || 'NEEDS_MANUAL_REVIEW');
+                        acc[v] = (acc[v] || 0) + 1;
+                        return acc;
+                      },
+                      {}
+                    );
+                    const breakdownParts = [
+                      verdictCounts.LIKELY_REACHABLE
+                        ? `${verdictCounts.LIKELY_REACHABLE} likely reachable`
+                        : null,
+                      verdictCounts.POSSIBLY_REACHABLE
+                        ? `${verdictCounts.POSSIBLY_REACHABLE} possibly reachable`
+                        : null,
+                      verdictCounts.LIKELY_UNREACHABLE
+                        ? `${verdictCounts.LIKELY_UNREACHABLE} likely unreachable`
+                        : null,
+                      verdictCounts.NEEDS_MANUAL_REVIEW
+                        ? `${verdictCounts.NEEDS_MANUAL_REVIEW} manual review`
+                        : null,
+                    ].filter(Boolean);
+
+                    return (
+                      <p className="text-[11px] font-mono text-zinc-300 mt-1.5">
+                        <span className="text-emerald-400 font-semibold">
+                          AI Reachability (cached):
+                        </span>{' '}
+                        {analyzedCount === 0
+                          ? '0 eligible static/dependency findings — score unchanged'
+                          : `${analyzedCount} triaged${
+                              breakdownParts.length > 0 ? ` — ${breakdownParts.join(', ')}` : ''
+                            } — score unchanged`}
+                      </p>
+                    );
+                  })()}
+
                   {reachabilityError && (
                     <p role="alert" className="text-xs text-red-300 mt-1.5">
                       {reachabilityError}
