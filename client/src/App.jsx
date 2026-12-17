@@ -22,6 +22,7 @@ import { API_BASE, apiRequest, getStoredToken, setStoredToken } from './lib/api'
 import BlueprintWorkspace from './components/BlueprintWorkspace';
 import AuditWorkspace from './components/AuditWorkspace';
 import PublicReportView from './components/PublicReportView';
+import CertificateView from './components/CertificateView';
 import SampleReportView from './components/SampleReportView';
 import StaticPagesView from './components/StaticPagesView';
 import LandingPageView from './components/LandingPageView';
@@ -87,6 +88,14 @@ function getPublicReportSlug(pathname) {
   return match ? match[1].toLowerCase() : null;
 }
 
+function getPublicCertificateToken(pathname) {
+  const target =
+    pathname ?? (typeof window !== 'undefined' ? window.location.pathname : '');
+  if (!target) return null;
+  const match = target.match(/^\/certificate\/([a-z0-9]{10,32})\/?$/i);
+  return match ? match[1].toLowerCase() : null;
+}
+
 function getInitialResetToken() {
   if (typeof window === 'undefined') return '';
   return new URLSearchParams(window.location.search).get('reset_token') || '';
@@ -136,6 +145,7 @@ export default function App() {
   );
   const normalizedPath = normalizePathname(currentPath);
   const publicSlug = getPublicReportSlug(normalizedPath);
+  const certificateToken = getPublicCertificateToken(normalizedPath);
   const staticRoute = getNormalizedStaticRoute(normalizedPath);
   const isContactRoute = normalizedPath === '/contact';
   const isChangelogRoute = normalizedPath === '/changelog';
@@ -144,7 +154,12 @@ export default function App() {
   const isWorkspaceRoute = WORKSPACE_ROUTES.has(normalizedPath);
   const isPublicInfoRoute = Boolean(staticRoute || isContactRoute || isChangelogRoute);
   const isKnownRoute = Boolean(
-    publicSlug || isPublicInfoRoute || isSettingsRoute || isAdminRoute || isWorkspaceRoute
+    publicSlug ||
+      certificateToken ||
+      isPublicInfoRoute ||
+      isSettingsRoute ||
+      isAdminRoute ||
+      isWorkspaceRoute
   );
   const [user, setUser] = useState(null);
   const [billing, setBilling] = useState(null);
@@ -454,6 +469,16 @@ export default function App() {
 
   if (publicSlug) {
     return <PublicReportView slug={publicSlug} />;
+  }
+
+  if (certificateToken) {
+    return (
+      <CertificateView
+        token={certificateToken}
+        onNavigate={navigateTo}
+        footer={<GlobalFooter onNavigate={navigateTo} />}
+      />
+    );
   }
 
   const backHomeTarget = user ? '/audit' : '/';

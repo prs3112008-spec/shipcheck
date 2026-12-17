@@ -13,6 +13,7 @@ export const FEATURE_LABELS = {
   ask_shipcheck: 'Ask ShipCheck AI Assistant',
   sbom_export: 'CycloneDX 1.5 SBOM Export',
   weekly_digest: 'Weekly Brevo Readiness Digest',
+  custom_branding: 'White-Label Reports & PRs',
 };
 
 export function getFriendlyFeatureLabel(featureKey) {

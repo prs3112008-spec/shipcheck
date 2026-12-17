@@ -9,9 +9,19 @@ import { sendWeeklyDigestForUser } from '../modules/drift/weeklyDigest.js';
 
 const router = Router();
 
-const preferencesSchema = z.object({
-  weeklyDigestEnabled: z.boolean(),
-});
+const preferencesSchema = z
+  .object({
+    weeklyDigestEnabled: z.boolean().optional(),
+    hidePromoAttribution: z.boolean().optional(),
+  })
+  .refine(
+    (data) =>
+      typeof data.weeklyDigestEnabled === 'boolean' ||
+      typeof data.hidePromoAttribution === 'boolean',
+    {
+      message: 'Provide weeklyDigestEnabled or hidePromoAttribution boolean.',
+    }
+  );
 
 const testDigestLimiter = createSlidingWindowLimiter({
   maxRequests: 1,
@@ -23,13 +33,16 @@ const testDigestLimiter = createSlidingWindowLimiter({
 router.patch('/preferences', authenticate, async (req, res, next) => {
   const parsed = preferencesSchema.safeParse(req.body || {});
   if (!parsed.success) {
-    return res.status(400).json({ error: 'weeklyDigestEnabled boolean is required.' });
+    return res.status(400).json({
+      error: 'Provide weeklyDigestEnabled or hidePromoAttribution boolean.',
+    });
   }
 
   try {
     await ensureBillingAndAdminTables(pool);
     const { rows } = await pool.query(
-      `SELECT id, email, role, plan, plan_status, plan_expires_at, weekly_digest_enabled
+      `SELECT id, email, role, plan, plan_status, plan_expires_at,
+              weekly_digest_enabled, hide_promo_attribution
        FROM users
        WHERE id = $1
        LIMIT 1`,
@@ -41,8 +54,17 @@ router.patch('/preferences', authenticate, async (req, res, next) => {
       return res.status(404).json({ error: 'User account not found.' });
     }
 
-    const nextEnabled = parsed.data.weeklyDigestEnabled;
-    if (nextEnabled && getEffectivePlan(user) !== 'pro') {
+    const effectivePlan = getEffectivePlan(user);
+    const nextDigest =
+      typeof parsed.data.weeklyDigestEnabled === 'boolean'
+        ? parsed.data.weeklyDigestEnabled
+        : Boolean(user.weekly_digest_enabled);
+    const nextHidePromo =
+      typeof parsed.data.hidePromoAttribution === 'boolean'
+        ? parsed.data.hidePromoAttribution
+        : Boolean(user.hide_promo_attribution);
+
+    if (parsed.data.weeklyDigestEnabled === true && effectivePlan !== 'pro') {
       return res.status(402).json({
         error: `Upgrade to ShipCheck Pro to use ${formatFeatureLabel('weekly_digest')}.`,
         code: 'UPGRADE_REQUIRED',
@@ -51,18 +73,29 @@ router.patch('/preferences', authenticate, async (req, res, next) => {
       });
     }
 
+    if (parsed.data.hidePromoAttribution === true && effectivePlan !== 'pro') {
+      return res.status(402).json({
+        error: `Upgrade to ShipCheck Pro to use ${formatFeatureLabel('custom_branding')}.`,
+        code: 'UPGRADE_REQUIRED',
+        requiredPlan: 'pro',
+        feature: 'custom_branding',
+      });
+    }
+
     const updateRes = await pool.query(
       `UPDATE users
-       SET weekly_digest_enabled = $1
-       WHERE id = $2
-       RETURNING weekly_digest_enabled, last_weekly_digest_at`,
-      [nextEnabled, req.user.id]
+       SET weekly_digest_enabled = $1,
+           hide_promo_attribution = $2
+       WHERE id = $3
+       RETURNING weekly_digest_enabled, last_weekly_digest_at, hide_promo_attribution`,
+      [nextDigest, nextHidePromo, req.user.id]
     );
 
     return res.status(200).json({
       ok: true,
       weeklyDigestEnabled: Boolean(updateRes.rows[0]?.weekly_digest_enabled),
       lastWeeklyDigestAt: updateRes.rows[0]?.last_weekly_digest_at || null,
+      hidePromoAttribution: Boolean(updateRes.rows[0]?.hide_promo_attribution),
     });
   } catch (err) {
     return next(err);

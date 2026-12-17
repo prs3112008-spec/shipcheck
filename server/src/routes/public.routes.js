@@ -1,4 +1,10 @@
 import { Router } from 'express';
+import { createSlidingWindowLimiter as createCertificateRateLimiter } from '../middleware/rateLimiter.js';
+import {
+  buildPublicCertificate,
+  buildCertificateOgSvg,
+  buildCertificatePreviewHtml,
+} from '../modules/reportGen/certificateBuilder.js';
 import { z } from 'zod';
 import pool from '../config/db.js';
 import {
@@ -213,5 +219,108 @@ router.get('/badge/:slug', async (req, res, next) => {
 
 // POST /api/public/contact (unauthenticated, IP rate-limited 5 / 15 min)
 router.post('/contact', contactLimiter, createContactHandler());
+
+const publicCertLimiter = createCertificateRateLimiter({
+  maxRequests: 120,
+  windowMs: 15 * 60 * 1000,
+  message: 'Too many certificate verification requests. Please wait briefly.',
+});
+
+async function loadPublicCertificateByToken(req) {
+  const token = String(req.params?.token || '')
+    .trim()
+    .toLowerCase();
+  if (!slugSchema.safeParse(token).success) {
+    return { errorStatus: 400, error: 'Invalid certificate verification token' };
+  }
+
+  await ensurePublicScanColumns();
+  const { rows } = await pool.query(
+    `SELECT id, project_name, target_repo, target_url, overall_score, code_score, live_score,
+            report_json, created_at, is_public, public_slug
+     FROM scan_runs
+     WHERE public_slug = $1
+       AND is_public = TRUE
+     LIMIT 1`,
+    [token]
+  );
+
+  const scanRow = rows[0];
+  if (!scanRow) {
+    return { errorStatus: 404, error: 'Public readiness certificate not found' };
+  }
+
+  const proto = String(req.get('x-forwarded-proto') || req.protocol || 'https')
+    .split(',')[0]
+    .trim();
+  const host = String(req.get('x-forwarded-host') || req.get('host') || '')
+    .split(',')[0]
+    .trim();
+  const inferredApiBase =
+    host && /^(localhost|127\.0\.0\.1|[a-z0-9.-]+)$/i.test(host.split(':')[0])
+      ? `${proto === 'http' ? 'http' : 'https'}://${host}`
+      : undefined;
+
+  const certificate = buildPublicCertificate(scanRow, {
+    apiBaseUrl: process.env.RENDER_EXTERNAL_URL || process.env.API_PUBLIC_URL || inferredApiBase,
+    clientBaseUrl: process.env.CLIENT_URL || 'https://shipcheck-sigma.vercel.app',
+  });
+
+  if (!certificate) {
+    return { errorStatus: 404, error: 'Public readiness certificate not found' };
+  }
+
+  return { certificate };
+}
+
+// GET /api/public/certificate/:token
+router.get('/certificate/:token', publicCertLimiter, async (req, res, next) => {
+  try {
+    const result = await loadPublicCertificateByToken(req);
+    if (result.errorStatus) {
+      return res.status(result.errorStatus).json({ error: result.error });
+    }
+    res.setHeader('Cache-Control', 'public, max-age=120');
+    return res.status(200).json({ certificate: result.certificate });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// GET /api/public/certificate/:token/og.svg
+router.get('/certificate/:token/og.svg', publicCertLimiter, async (req, res, next) => {
+  try {
+    const result = await loadPublicCertificateByToken(req);
+    if (result.errorStatus) {
+      return res.status(result.errorStatus).json({ error: result.error });
+    }
+    const svg = buildCertificateOgSvg(result.certificate);
+    res.setHeader('Content-Type', 'image/svg+xml; charset=utf-8');
+    res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+    res.setHeader('Cache-Control', 'public, max-age=300, stale-while-revalidate=3600');
+    return res.status(200).send(svg);
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// GET /api/public/certificate/:token/preview
+router.get('/certificate/:token/preview', publicCertLimiter, async (req, res, next) => {
+  try {
+    const result = await loadPublicCertificateByToken(req);
+    if (result.errorStatus) {
+      return res
+        .status(result.errorStatus)
+        .type('text/html; charset=utf-8')
+        .send('<!DOCTYPE html><html lang="en"><body><p>Certificate not found.</p></body></html>');
+    }
+    const html = buildCertificatePreviewHtml(result.certificate);
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.setHeader('Cache-Control', 'public, max-age=120');
+    return res.status(200).send(html);
+  } catch (err) {
+    return next(err);
+  }
+});
 
 export default router;

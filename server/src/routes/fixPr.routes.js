@@ -77,7 +77,7 @@ async function prepareFixPrContext({ req, parsedData, enforceQuota = false }) {
   const ownerRepo = `${parsedRepo.owner}/${parsedRepo.repo}`;
 
   const userRes = await pool.query(
-    `SELECT id, email, role, plan, plan_status, plan_expires_at
+    `SELECT id, email, role, plan, plan_status, plan_expires_at, hide_promo_attribution
      FROM users
      WHERE id = $1
      LIMIT 1`,
@@ -165,6 +165,7 @@ async function prepareFixPrContext({ req, parsedData, enforceQuota = false }) {
     liveUrl: scan.target_url || '',
     projectName: scan.project_name || 'ShipCheck Project',
     contactEmail: user?.email || '',
+    includeFreeAttribution: effectivePlan !== 'pro' || !user?.hide_promo_attribution,
   });
 
   const branchName = buildFixBranchName({

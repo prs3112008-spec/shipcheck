@@ -1,0 +1,315 @@
+import { useEffect, useState } from 'react';
+import {
+  CheckCircle2,
+  Download,
+  Loader2,
+  Printer,
+  ShieldAlert,
+  ShieldCheck,
+  Terminal,
+  AlertTriangle,
+  ArrowRight,
+  Copy,
+  Check,
+} from 'lucide-react';
+import { API_BASE } from '../lib/api';
+import { downloadCertificatePng } from '../lib/certificateCanvas';
+
+function getStatusBadgeClasses(status) {
+  if (status === 'READY TO SHIP') {
+    return 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40';
+  }
+  if (status === 'NEEDS FIXES') {
+    return 'bg-amber-500/15 text-amber-300 border-amber-500/40';
+  }
+  return 'bg-rose-500/15 text-rose-300 border-rose-500/40';
+}
+
+function getScoreTextClass(score) {
+  if (score >= 80) return 'text-emerald-400';
+  if (score >= 50) return 'text-amber-400';
+  return 'text-rose-400';
+}
+
+export default function CertificateView({ token, onNavigate, footer }) {
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [certificate, setCertificate] = useState(null);
+  const [copiedUrl, setCopiedUrl] = useState(false);
+  const [downloadingPng, setDownloadingPng] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    async function load() {
+      setLoading(true);
+      setError('');
+      try {
+        const res = await fetch(`${API_BASE}/api/public/certificate/${encodeURIComponent(token)}`);
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          throw new Error(data.error || 'Certificate not found or no longer public.');
+        }
+        if (active) setCertificate(data.certificate || null);
+      } catch (err) {
+        if (active) setError(err.message || 'Unable to load readiness certificate.');
+      } finally {
+        if (active) setLoading(false);
+      }
+    }
+    load();
+    return () => {
+      active = false;
+    };
+  }, [token]);
+
+  async function handleCopyLink() {
+    if (!certificate) return;
+    try {
+      await navigator.clipboard.writeText(certificate.previewShareUrl || window.location.href);
+      setCopiedUrl(true);
+      setTimeout(() => setCopiedUrl(false), 2000);
+    } catch {
+      // Ignore clipboard permission denial
+    }
+  }
+
+  async function handleDownloadSocialCard() {
+    if (!certificate || downloadingPng) return;
+    setDownloadingPng(true);
+    try {
+      await downloadCertificatePng(certificate, 'og');
+    } finally {
+      setDownloadingPng(false);
+    }
+  }
+
+  return (
+    <div className="min-h-screen bg-zinc-950 text-zinc-100 flex flex-col">
+      <header className="border-b border-zinc-800 bg-zinc-950/90 backdrop-blur sticky top-0 z-20 print:hidden">
+        <div className="max-w-4xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-3">
+          <a
+            href="/"
+            onClick={(e) => {
+              if (onNavigate) {
+                e.preventDefault();
+                onNavigate('/');
+              }
+            }}
+            className="flex items-center gap-2.5 text-zinc-100 hover:text-white"
+          >
+            <div className="p-2 rounded-lg bg-emerald-500/10 border border-emerald-500/20">
+              <Terminal className="w-4 h-4 text-emerald-400" />
+            </div>
+            <span className="font-bold tracking-tight">ShipCheck</span>
+            <span className="hidden sm:inline text-xs text-zinc-500">Verification</span>
+          </a>
+
+          <div className="flex items-center gap-2">
+            {certificate && (
+              <button
+                type="button"
+                onClick={() => window.print()}
+                className="inline-flex items-center gap-1.5 text-xs font-medium px-3 py-2 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-zinc-200 transition-colors cursor-pointer"
+              >
+                <Printer className="w-3.5 h-3.5" />
+                Print / Save PDF
+              </button>
+            )}
+            <a
+              href="/"
+              onClick={(e) => {
+                if (onNavigate) {
+                  e.preventDefault();
+                  onNavigate('/');
+                }
+              }}
+              className="inline-flex items-center gap-1.5 text-xs font-semibold px-3.5 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-zinc-950 transition-colors"
+            >
+              Audit your app free
+              <ArrowRight className="w-3.5 h-3.5" />
+            </a>
+          </div>
+        </div>
+      </header>
+
+      <main className="flex-1 max-w-4xl w-full mx-auto px-4 sm:px-6 py-8 sm:py-12">
+        {loading ? (
+          <div className="rounded-2xl bg-zinc-900 border border-zinc-800 p-12 flex items-center justify-center gap-2.5 text-sm text-zinc-400">
+            <Loader2 className="w-5 h-5 animate-spin text-emerald-400" />
+            Verifying ShipCheck Readiness Certificate...
+          </div>
+        ) : error || !certificate ? (
+          <div className="rounded-2xl bg-zinc-900 border border-zinc-800 p-8 text-center space-y-4">
+            <div className="mx-auto w-12 h-12 rounded-xl bg-rose-500/10 border border-rose-500/30 flex items-center justify-center">
+              <ShieldAlert className="w-6 h-6 text-rose-400" />
+            </div>
+            <h1 className="text-xl font-bold text-zinc-100">Certificate Unavailable</h1>
+            <p className="text-sm text-zinc-400 max-w-md mx-auto">
+              {error || 'This Readiness Certificate link is invalid or sharing has been turned off.'}
+            </p>
+            <a
+              href="/"
+              onClick={(e) => {
+                if (onNavigate) {
+                  e.preventDefault();
+                  onNavigate('/');
+                }
+              }}
+              className="inline-flex items-center gap-1.5 text-xs font-semibold px-4 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-zinc-950 transition-colors"
+            >
+              Go to ShipCheck
+              <ArrowRight className="w-3.5 h-3.5" />
+            </a>
+          </div>
+        ) : (
+          <div className="cert-print-surface rounded-2xl bg-zinc-900 border border-zinc-800 p-6 sm:p-8 shadow-2xl space-y-6">
+            {/* Certificate Header */}
+            <div className="flex flex-wrap items-start justify-between gap-4 border-b border-zinc-800 pb-6">
+              <div className="space-y-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider px-2.5 py-1 rounded-full bg-emerald-500/10 text-emerald-300 border border-emerald-500/30">
+                    <ShieldCheck className="w-3.5 h-3.5" />
+                    Automated Readiness Certificate
+                  </span>
+                  <span className="text-xs font-mono px-2.5 py-1 rounded-full bg-zinc-950 border border-zinc-800 text-zinc-300">
+                    ID: {certificate.certificateId}
+                  </span>
+                </div>
+                <h1 className="text-2xl sm:text-3xl font-bold text-white tracking-tight">
+                  {certificate.projectName}
+                </h1>
+                <p className="text-xs text-zinc-400">
+                  Verified automated snapshot captured on{' '}
+                  <span className="text-zinc-200 font-medium">{certificate.scannedAtUtc}</span>
+                </p>
+              </div>
+
+              <div className="flex items-center gap-4 bg-zinc-950 border border-zinc-800 rounded-2xl px-5 py-4">
+                <div>
+                  <div className="text-[11px] uppercase tracking-wider text-zinc-500">Readiness Score</div>
+                  <div className={`text-4xl font-extrabold tabular-nums ${getScoreTextClass(certificate.overallScore)}`}>
+                    {certificate.overallScore}
+                    <span className="text-base font-medium text-zinc-500">/100</span>
+                  </div>
+                </div>
+                <span
+                  className={`text-xs font-bold px-3 py-1.5 rounded-full border ${getStatusBadgeClasses(
+                    certificate.status
+                  )}`}
+                >
+                  {certificate.status}
+                </span>
+              </div>
+            </div>
+
+            {/* Sub-scores & Progress Delta */}
+            {(certificate.codeScore !== null ||
+              certificate.liveScore !== null ||
+              certificate.issuesFixedCount > 0 ||
+              (typeof certificate.scoreDelta === 'number' && certificate.scoreDelta !== 0)) && (
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                {certificate.codeScore !== null && (
+                  <div className="rounded-xl bg-zinc-950 border border-zinc-800 p-3.5">
+                    <div className="text-xs text-zinc-400">Static / Package Hygiene</div>
+                    <div className="text-lg font-bold text-zinc-100 tabular-nums mt-0.5">
+                      {certificate.codeScore}/100
+                    </div>
+                  </div>
+                )}
+                {certificate.liveScore !== null && (
+                  <div className="rounded-xl bg-zinc-950 border border-zinc-800 p-3.5">
+                    <div className="text-xs text-zinc-400">Live Edge &amp; Trust Score</div>
+                    <div className="text-lg font-bold text-zinc-100 tabular-nums mt-0.5">
+                      {certificate.liveScore}/100
+                    </div>
+                  </div>
+                )}
+                {(certificate.issuesFixedCount > 0 ||
+                  (typeof certificate.scoreDelta === 'number' && certificate.scoreDelta !== 0)) && (
+                  <div className="rounded-xl bg-zinc-950 border border-emerald-500/25 p-3.5">
+                    <div className="text-xs text-zinc-400">Remediation Progress</div>
+                    <div className="text-sm font-semibold text-emerald-300 mt-1 tabular-nums">
+                      {certificate.issuesFixedCount > 0
+                        ? `${certificate.issuesFixedCount} issue${
+                            certificate.issuesFixedCount === 1 ? '' : 's'
+                          } fixed since prior scan`
+                        : `Score ${certificate.scoreDelta > 0 ? `+${certificate.scoreDelta}` : certificate.scoreDelta} pts vs prior scan`}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Truthful Executed Checks Checklist */}
+            <div className="space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="text-sm font-semibold text-zinc-200 uppercase tracking-wider">
+                  Executed Automated Checks ({certificate.executedChecks?.length || 0})
+                </h2>
+                <span className="text-[11px] text-zinc-500">
+                  Only modules that actually ran during this scan are listed
+                </span>
+              </div>
+
+              {Array.isArray(certificate.executedChecks) && certificate.executedChecks.length > 0 ? (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  {certificate.executedChecks.map((check) => (
+                    <div
+                      key={check.key}
+                      className="flex items-center gap-2.5 rounded-xl bg-zinc-950 border border-zinc-800 px-3.5 py-2.5"
+                    >
+                      <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                      <span className="text-xs font-medium text-zinc-200">{check.label}</span>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <div className="rounded-xl bg-zinc-950 border border-zinc-800 px-4 py-3 text-xs text-zinc-400">
+                  Core automated scan metadata verified.
+                </div>
+              )}
+            </div>
+
+            {/* Public Actions (Hidden in Print) */}
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-zinc-800 print:hidden">
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleCopyLink}
+                  className="inline-flex items-center gap-1.5 text-xs font-medium px-3 py-2 rounded-lg bg-zinc-950 hover:bg-zinc-800 border border-zinc-700 text-zinc-200 transition-colors cursor-pointer"
+                >
+                  {copiedUrl ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                  {copiedUrl ? 'Share Link Copied!' : 'Copy Share Link'}
+                </button>
+                <button
+                  type="button"
+                  onClick={handleDownloadSocialCard}
+                  disabled={downloadingPng}
+                  className="inline-flex items-center gap-1.5 text-xs font-medium px-3 py-2 rounded-lg bg-zinc-950 hover:bg-zinc-800 border border-emerald-500/30 text-emerald-300 transition-colors cursor-pointer disabled:opacity-60"
+                >
+                  {downloadingPng ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Download className="w-3.5 h-3.5" />
+                  )}
+                  Download 1200×630 PNG Card
+                </button>
+              </div>
+              <span className="text-[11px] font-mono text-zinc-500">
+                Verified Issuer: ShipCheck
+              </span>
+            </div>
+
+            {/* Honest Scope Disclaimer */}
+            <div className="rounded-xl bg-zinc-950/80 border border-zinc-800/80 p-3.5 flex items-start gap-2.5">
+              <AlertTriangle className="w-4 h-4 text-zinc-500 shrink-0 mt-0.5" />
+              <p className="text-xs text-zinc-400 leading-relaxed">{certificate.disclaimer}</p>
+            </div>
+          </div>
+        )}
+      </main>
+
+      <div className="print:hidden">{footer}</div>
+    </div>
+  );
+}

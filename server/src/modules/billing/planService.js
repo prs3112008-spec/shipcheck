@@ -127,7 +127,8 @@ export async function ensureBillingAndAdminTables(pool) {
         ADD COLUMN IF NOT EXISTS provider_customer_id TEXT,
         ADD COLUMN IF NOT EXISTS provider_subscription_id TEXT,
         ADD COLUMN IF NOT EXISTS weekly_digest_enabled BOOLEAN NOT NULL DEFAULT false,
-        ADD COLUMN IF NOT EXISTS last_weekly_digest_at TIMESTAMPTZ;
+        ADD COLUMN IF NOT EXISTS last_weekly_digest_at TIMESTAMPTZ,
+        ADD COLUMN IF NOT EXISTS hide_promo_attribution BOOLEAN NOT NULL DEFAULT false;
     `);
 
     const adminEmail = String(process.env.ADMIN_EMAIL || 'prs3112008@gmail.com')

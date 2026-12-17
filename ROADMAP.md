@@ -40,5 +40,6 @@
 - **Policy-as-Code (`.shipcheck.yml`, `policyEngine.js`):** Safe 16 KB strict YAML subset parser with `min_score`, `fail_on`, reason- & expiration-validated `ignore_findings`, transparent `policyIgnored` badges, CI/CD gate enforcement, and `.shipcheck.yml` template generator.
 - **Weekly Brevo Readiness Digests (`weeklyDigest.js`, `/api/account/*`, `/api/billing/digest/unsubscribe`):** Pro opt-in weekly email digests with 7-day deduplication, HTML escaping, one-click HMAC unsubscribe, and `Send Test Digest`.
 
-## Phase 4.5: Shareable Readiness Certificate & Multi-Platform Share Kit *(Next)*
-- Public certificate badge cards, dynamic Open Graph social preview cards (`/api/badge` & `/report/:slug`), and one-click founder launch announcement snippets.
+## Phase 4.5: Shareable Readiness Certificate & Multi-Platform Share Kit *(Completed)*
+- **Sanitized Public Certificates & OG Link Previews (`certificateBuilder.js`, `/api/public/certificate/:token*`):** Strictly sanitized point-in-time snapshot (`SC-XXXX-XXXX`), truthful executed-checks checklist, zero leakage of unfixed findings/env keys/private URLs, dynamic `1200x630` SVG OG preview card (`/og.svg`), and crawler-ready HTML OG meta tags (`/preview`).
+- **Certificate Page & Multi-Platform Share Kit (`CertificateView.jsx`, `certificateCanvas.js`, `ShareCertificateModal.jsx`):** Public `/certificate/:token` page with Print/Save PDF, browser `<canvas>` PNG exports (`1200x630`, `1080x1350`, `1080x1920`), direct LinkedIn/WhatsApp/X/Facebook links, conditional `navigator.share` file sharing, README badge linking to `/certificate/:token`, and Pro branding controls (`/api/account/preferences`).

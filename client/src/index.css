@@ -33,3 +33,27 @@ body {
 *::-webkit-scrollbar-thumb:hover {
   background-color: #3f3f46;
 }
+
+@media print {
+  @page {
+    margin: 14mm;
+  }
+
+  html,
+  body {
+    background: #ffffff !important;
+    color: #09090b !important;
+  }
+
+  .cert-print-surface {
+    background: #ffffff !important;
+    color: #09090b !important;
+    border-color: #d4d4d8 !important;
+    box-shadow: none !important;
+  }
+
+  .cert-print-surface * {
+    color: #18181b !important;
+    border-color: #d4d4d8 !important;
+  }
+}

@@ -143,7 +143,7 @@ router.get('/me', authenticate, async (req, res, next) => {
 
     const { rows } = await pool.query(
       `SELECT id, email, role, plan, plan_status, plan_expires_at,
-              weekly_digest_enabled, last_weekly_digest_at
+              weekly_digest_enabled, last_weekly_digest_at, hide_promo_attribution
        FROM users
        WHERE id = $1
        LIMIT 1`,
@@ -169,6 +169,7 @@ router.get('/me', authenticate, async (req, res, next) => {
       planExpiresAt: user.plan_expires_at || null,
       weeklyDigestEnabled: Boolean(user.weekly_digest_enabled),
       lastWeeklyDigestAt: user.last_weekly_digest_at || null,
+      hidePromoAttribution: Boolean(user.hide_promo_attribution),
       limits: PLAN_LIMITS[effectivePlan],
       usage: {
         scans_used: Number(usage.scans_used ?? 0),

@@ -14,6 +14,9 @@ const KNOWN_ALGS = new Set([
   'EdDSA',
 ]);
 
+export const JWT_FORMAT_ERROR_MESSAGE =
+  "Could not decode a valid 3-segment JWT (header.payload.signature). Signed tokens already include 2 dots; for unsigned 'alg: none' test tokens, keep the trailing dot (header.payload.).";
+
 const SENSITIVE_KEY_REGEX =
   /(password|passwd|secret|ssn|cvv|card|private_key|api_key|otp|pin|token)/i;
 

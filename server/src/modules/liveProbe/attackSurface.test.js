@@ -19,6 +19,10 @@ import {
 } from './corsCookieAnalyzer.js';
 import { inspectJwtInMemory } from './jwtInspector.js';
 import {
+  inspectJwtInMemory as inspectClientJwtInMemory,
+  JWT_FORMAT_ERROR_MESSAGE,
+} from '../../../../client/src/lib/jwtInspector.js';
+import {
   buildImprovementSuggestions,
   formatSuggestionsPrompt,
 } from '../../../../client/src/lib/improvementSuggestions.js';
@@ -455,4 +459,19 @@ test('buildImprovementSuggestions tailors suggestions cleanly to SPA vs APK vs A
   assert.match(highOnlyPrompt, /## HIGH Priority/);
   assert.equal(highOnlyPrompt.includes('## MEDIUM Priority'), false);
   assert.equal(highOnlyPrompt.includes('## LOW Priority'), false);
+});
+
+test('client JWT inspector enforces strict 3-segment validation and exposes trailing-dot guidance', () => {
+  const hdr = Buffer.from(JSON.stringify({ alg: 'none', typ: 'JWT' })).toString('base64url');
+  const pay = Buffer.from(JSON.stringify({ sub: 'u1', exp: 1893456000 })).toString('base64url');
+
+  const missingTrailingDot = inspectClientJwtInMemory(`${hdr}.${pay}`);
+  assert.equal(missingTrailingDot.validFormat, false);
+
+  const validUnsigned = inspectClientJwtInMemory(`${hdr}.${pay}.`);
+  assert.equal(validUnsigned.validFormat, true);
+  assert.ok(validUnsigned.findings.some((f) => f.severity === 'critical' && /alg: none/i.test(f.title)));
+
+  assert.match(JWT_FORMAT_ERROR_MESSAGE, /3-segment JWT/);
+  assert.match(JWT_FORMAT_ERROR_MESSAGE, /header\.payload\./);
 });
