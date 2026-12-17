@@ -8,6 +8,7 @@ export const FEATURE_LABELS = {
   blueprints: '6-Doc Engineering Blueprints',
   consolidated_fix_pr: 'Consolidated GitHub Fix PRs',
   fix_prs: 'Monthly GitHub Fix PRs',
+  active_surface_probe: 'Active Attack-Surface Prober',
 };
 
 export function getFriendlyFeatureLabel(featureKey) {

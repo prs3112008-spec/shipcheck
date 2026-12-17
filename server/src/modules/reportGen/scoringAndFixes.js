@@ -37,7 +37,22 @@ export function calculateReadinessScore({ codeAudit, liveProbe }) {
     const e = liveProbe.edgeRes?.score ?? 100;
     const t = liveProbe.trustRes?.score ?? 100;
     const err = liveProbe.errorRes?.score ?? 100;
-    liveScore = Math.round(e * 0.45 + t * 0.3 + err * 0.25);
+    const baseLiveScore = Math.round(e * 0.45 + t * 0.3 + err * 0.25);
+
+    const leakPenalty = Math.max(0, 100 - (liveProbe.leakRes?.score ?? 100));
+    const corsCookiePenalty = Math.max(0, 100 - (liveProbe.corsCookieRes?.score ?? 100));
+    let jwtPenalty = 0;
+    for (const jf of liveProbe.jwtRes?.findings || []) {
+      if (jf.severity === 'critical') jwtPenalty += 30;
+      else if (jf.severity === 'high') jwtPenalty += 15;
+      else if (jf.severity === 'medium') jwtPenalty += 8;
+      else if (jf.severity === 'low') jwtPenalty += 4;
+    }
+
+    liveScore = Math.max(
+      0,
+      baseLiveScore - Math.round(leakPenalty * 0.5 + corsCookiePenalty * 0.4 + jwtPenalty)
+    );
   }
 
   let rawScore = 100;
@@ -58,6 +73,9 @@ export function calculateReadinessScore({ codeAudit, liveProbe }) {
     ...(liveProbe?.edgeRes?.findings || []),
     ...(liveProbe?.trustRes?.findings || []),
     ...(liveProbe?.errorRes?.findings || []),
+    ...(liveProbe?.leakRes?.findings || []),
+    ...(liveProbe?.corsCookieRes?.findings || []),
+    ...(liveProbe?.jwtRes?.findings || []),
   ];
 
   // Sort highest severity first

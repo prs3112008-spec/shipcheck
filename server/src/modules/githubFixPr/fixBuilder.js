@@ -114,6 +114,68 @@ export function detectRepoLayout(repoPaths = []) {
 
 const ROUTING_404_REWRITE_NOTE =
   'Changing HTTP 404 status behavior requires verifying SPA routing vs. server/edge routes and cannot be resolved safely by merging security headers into vercel.json.';
+const REPORT_ONLY_CSP_NOTE =
+  'Content-Security-Policy-Report-Only is already active live; review browser console reports and promote it to enforcing Content-Security-Policy manually rather than adding a duplicate Report-Only header.';
+
+function buildFindingMatchText(finding) {
+  return [
+    finding?.title,
+    finding?.description,
+    finding?.target_location,
+    finding?.remediation_hint,
+    finding?.ai_fix_prompt,
+  ]
+    .filter(Boolean)
+    .join(' ')
+    .toLowerCase();
+}
+
+export function isAlreadyReportOnlyCspFinding(finding) {
+  if (!finding || typeof finding !== 'object') return false;
+  const text = buildFindingMatchText(finding);
+  return (
+    text.includes('in report-only mode') ||
+    (text.includes('content-security-policy-report-only') && text.includes('not enforcing'))
+  );
+}
+
+export function isNonConfigAttackSurfaceFinding(finding) {
+  if (!finding || typeof finding !== 'object') return false;
+  const text = buildFindingMatchText(finding);
+  return (
+    text.includes('exposed environment file at /.env') ||
+    text.includes('/.env.production') ||
+    text.includes('/.env.local') ||
+    text.includes('/.git/') ||
+    text.includes('source map') ||
+    text.includes('.js.map') ||
+    text.includes('/actuator/env') ||
+    text.includes('/backup.sql') ||
+    text.includes('/dump.sql') ||
+    text.includes('/wp-config.php.bak') ||
+    text.includes('/config.json') ||
+    text.includes('/server-status') ||
+    text.includes('/phpinfo.php') ||
+    text.includes('/.ds_store') ||
+    text.includes('/openapi.json') ||
+    text.includes('/swagger.json') ||
+    text.includes('access-control-allow-origin') ||
+    text.includes('wildcard cors') ||
+    text.includes('origin "null"') ||
+    text.includes('arbitrary origin reflected') ||
+    text.includes('missing httponly flag') ||
+    text.includes('missing secure flag over https') ||
+    text.includes('missing samesite attribute') ||
+    text.includes('samesite=none without secure') ||
+    text.startsWith('jwt ') ||
+    text.includes('jwt payload contains') ||
+    text.includes('jwt missing') ||
+    text.includes('jwt uses') ||
+    text.includes('jwt header contains') ||
+    text.includes('jwt lifetime exceeds') ||
+    text.includes('inspected jwt')
+  );
+}
 
 /**
  * Returns true when a finding reports soft-404 / SPA catch-all rewrite HTTP status behavior
@@ -154,7 +216,11 @@ export function isRouting404StatusFinding(finding) {
  * Maps a finding to one of ShipCheck's deterministic auto-fixable configuration keys, or null.
  */
 export function mapFindingToFixTarget(finding) {
-  if (isRouting404StatusFinding(finding)) {
+  if (
+    isRouting404StatusFinding(finding) ||
+    isAlreadyReportOnlyCspFinding(finding) ||
+    isNonConfigAttackSurfaceFinding(finding)
+  ) {
     return null;
   }
   return matchFindingToConfigKey(finding);
@@ -630,6 +696,14 @@ export function buildFixBundle({
       skipped.push({
         target: entry.finding?.title || entry.id,
         reason: ROUTING_404_REWRITE_NOTE,
+      });
+      continue;
+    }
+
+    if (isAlreadyReportOnlyCspFinding(entry.finding)) {
+      skipped.push({
+        target: entry.finding?.title || entry.id,
+        reason: REPORT_ONLY_CSP_NOTE,
       });
       continue;
     }

@@ -40,6 +40,9 @@ import {
   FileCode2,
   Layers,
   GitPullRequest,
+  Lightbulb,
+  Shield,
+  ChevronRight,
 } from 'lucide-react';
 import { apiRequest } from '../lib/api';
 import { buildMasterFixPlan } from '../lib/masterFixPlan';
@@ -51,6 +54,8 @@ import {
   matchFindingToConfigKey,
 } from '../lib/configGenerators';
 import { isFindingAutoFixable } from '../lib/fixTargets';
+import { inspectJwtInMemory } from '../lib/jwtInspector';
+import { buildImprovementSuggestions } from '../lib/improvementSuggestions';
 import { deriveProjectName } from '../lib/projectNaming';
 import { generateFindingPatchDiff } from '../lib/patchDiffGenerator';
 import {
@@ -743,6 +748,17 @@ export default function AuditWorkspace({
   const [fixPrHistory, setFixPrHistory] = useState([]);
   const [fixPrHistoryLoading, setFixPrHistoryLoading] = useState(false);
   const [lastFixPrBanner, setLastFixPrBanner] = useState(null);
+  const [loadingProjectReport, setLoadingProjectReport] = useState(false);
+  const projectLoadRequestIdRef = useRef(0);
+  const projectLoadAbortRef = useRef(null);
+  const [reportViewMode, setReportViewMode] = useState('findings');
+  const [suggestionPriorityFilter, setSuggestionPriorityFilter] = useState('all');
+  const [copiedSuggestionId, setCopiedSuggestionId] = useState('');
+  const [jwtInspectorOpen, setJwtInspectorOpen] = useState(false);
+  const [jwtInspectorInput, setJwtInspectorInput] = useState('');
+  const [showJwtInspectorInput, setShowJwtInspectorInput] = useState(false);
+  const [jwtInspectorResult, setJwtInspectorResult] = useState(null);
+  const [jwtInspectorError, setJwtInspectorError] = useState('');
 
   const generatedWorkflowYaml = buildGitHubActionsWorkflow({
     projectName,
@@ -852,9 +868,14 @@ export default function AuditWorkspace({
           setLiveUrl(first.live_url || '');
           setMonitorFrequency(first.monitorFrequency || 'off');
           setMonitorAlertEmail(first.monitorAlertEmail !== false);
-        }
-
-        if (scanList.length > 0) {
+          const firstProjScan = scanList.find((s) => s.project_id === first.id);
+          if (firstProjScan) {
+            const detail = await apiRequest(`/api/scans/${firstProjScan.id}`);
+            if (active) activateScan(detail.scan);
+          } else {
+            if (active) activateScan(null);
+          }
+        } else if (scanList.length > 0) {
           const detail = await apiRequest(`/api/scans/${scanList[0].id}`);
           if (active) activateScan(detail.scan);
         }
@@ -865,6 +886,7 @@ export default function AuditWorkspace({
 
     return () => {
       active = false;
+      projectLoadAbortRef.current?.abort();
     };
   }, [prefillProject?.project_name]);
 
@@ -1087,6 +1109,65 @@ export default function AuditWorkspace({
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
+  async function syncProjectLatestReport(projectId) {
+    projectLoadRequestIdRef.current += 1;
+    const requestId = projectLoadRequestIdRef.current;
+
+    if (projectLoadAbortRef.current) {
+      projectLoadAbortRef.current.abort();
+      projectLoadAbortRef.current = null;
+    }
+
+    if (!projectId) {
+      setLoadingProjectReport(false);
+      activateScan(null);
+      setPolishAuditResult(null);
+      return;
+    }
+
+    const controller = new AbortController();
+    projectLoadAbortRef.current = controller;
+    setLoadingProjectReport(true);
+
+    try {
+      const cachedMatch = scans.find((s) => s.project_id === projectId);
+      let targetScanId = cachedMatch?.id || '';
+
+      if (!targetScanId) {
+        const listRes = await apiRequest(`/api/scans?project_id=${encodeURIComponent(projectId)}`, {
+          signal: controller.signal,
+        });
+        if (projectLoadRequestIdRef.current !== requestId) return;
+        const projScans = Array.isArray(listRes?.scans) ? listRes.scans : [];
+        targetScanId = projScans[0]?.id || '';
+      }
+
+      if (!targetScanId) {
+        if (projectLoadRequestIdRef.current !== requestId) return;
+        activateScan(null);
+        setPolishAuditResult(null);
+        return;
+      }
+
+      const detailRes = await apiRequest(`/api/scans/${targetScanId}`, {
+        signal: controller.signal,
+      });
+      if (projectLoadRequestIdRef.current !== requestId) return;
+      activateScan(detailRes.scan || null);
+      setPolishAuditResult({
+        projectId,
+        uiPolish: getSavedPolishAudit(detailRes.scan),
+      });
+    } catch (err) {
+      if (err?.name === 'AbortError' || projectLoadRequestIdRef.current !== requestId) return;
+      setError(err.message || 'Failed to load latest audit report for selected project.');
+    } finally {
+      if (projectLoadRequestIdRef.current === requestId) {
+        setLoadingProjectReport(false);
+      }
+    }
+  }
+
   function handleSelectProject(id) {
     setSelectedProjectId(id);
     setShowNewProject(false);
@@ -1100,18 +1181,33 @@ export default function AuditWorkspace({
     setShareError('');
     setPromptCopyError('');
     setPolishAuditError('');
+    setPolishAuditResult(null);
     setLoadTestResult(null);
     setLoadTestFindings([]);
     setLoadTestError('');
     setWebhookUrlInput('');
     setWebhookFeedback(null);
     setMonitorFeedback(null);
+    setSeverityFilter('all');
+    setReportViewMode('findings');
+    setSuggestionPriorityFilter('all');
+    setHideCheckedFindings(false);
+    setExpandedDiffKeys({});
+    setActiveConfigKey('');
+    setLastFixPrBanner(null);
+    setFixPrRequest(null);
+    setZipFile(null);
+    setZipSlimMeta(null);
+    setZipDropError('');
+    if (zipInputRef.current) zipInputRef.current.value = '';
+
     const found = projects.find((p) => p.id === id);
     if (found) {
       setProjectName(found.name || '');
       setIsLabelManuallyEdited(Boolean(found.name));
       setRepoUrl(found.repo_url || '');
       setLiveUrl(found.live_url || '');
+      setSelectedGithubRepoUrl(found.repo_url || '');
       setMonitorFrequency(found.monitorFrequency || 'off');
       setMonitorAlertEmail(found.monitorAlertEmail !== false);
     } else {
@@ -1119,9 +1215,12 @@ export default function AuditWorkspace({
       setIsLabelManuallyEdited(false);
       setRepoUrl('');
       setLiveUrl('');
+      setSelectedGithubRepoUrl('');
       setMonitorFrequency('off');
       setMonitorAlertEmail(true);
     }
+
+    syncProjectLatestReport(id);
   }
 
   function openNewProjectForm() {
@@ -1257,9 +1356,10 @@ export default function AuditWorkspace({
       setWebhookUrlInput('');
       setWebhookFeedback(null);
       setMonitorFeedback(null);
-      setMonitorFrequency(created.monitorFrequency || 'off');
-      setMonitorAlertEmail(created.monitorAlertEmail !== false);
+      setMonitorFrequency('off');
+      setMonitorAlertEmail(true);
       setPolishAuditError('');
+      activateScan(null);
     } catch (err) {
       setProjectFormError(err.message || 'Failed to delete project.');
     } finally {
@@ -1870,7 +1970,10 @@ export default function AuditWorkspace({
     zipFileName: zipFile?.name || '',
     selectedProjectName: selectedProject?.name || '',
   });
-  const latestProjectScan = scans.find((scan) => scan.project_id === selectedProjectId);
+  const visibleHistoryScans = selectedProjectId
+    ? scans.filter((s) => s.project_id === selectedProjectId)
+    : scans;
+  const latestProjectScan = visibleHistoryScans[0] || null;
   useEffect(() => {
     let active = true;
     if (!latestProjectScan || activeScan?.id === latestProjectScan.id) return undefined;
@@ -2020,6 +2123,53 @@ export default function AuditWorkspace({
     findings,
   });
   const fixableOpenFindings = openVisibleFindings.filter((item) => isFindingAutoFixable(item));
+  const improvementPlan = buildImprovementSuggestions({
+    project: selectedProject,
+    activeScan,
+    report,
+    findings,
+  });
+  const suggestionPriorityCounts = improvementPlan.suggestions.reduce(
+    (acc, item) => {
+      acc[item.priority] = (acc[item.priority] || 0) + 1;
+      return acc;
+    },
+    { high: 0, medium: 0, low: 0 }
+  );
+  const filteredSuggestions =
+    suggestionPriorityFilter === 'all'
+      ? improvementPlan.suggestions
+      : improvementPlan.suggestions.filter((item) => item.priority === suggestionPriorityFilter);
+  const attackSurface = report?.attackSurface || report?.meta?.attack_surface || null;
+
+  function handleInspectJwtLocally() {
+    setJwtInspectorError('');
+    const clean = jwtInspectorInput.trim();
+    if (!clean) {
+      setJwtInspectorResult(null);
+      setJwtInspectorError('Paste a JWT token above to inspect its header and claims locally.');
+      return;
+    }
+    const inspected = inspectJwtInMemory(clean);
+    if (!inspected.validFormat) {
+      setJwtInspectorResult(null);
+      setJwtInspectorError('Could not decode a valid 3-segment header.payload.signature JWT.');
+      return;
+    }
+    setJwtInspectorResult(inspected);
+  }
+
+  async function handleCopySuggestionPrompt(suggestion) {
+    if (!suggestion?.actionPrompt) return;
+    setPromptCopyError('');
+    try {
+      await navigator.clipboard.writeText(suggestion.actionPrompt);
+      setCopiedSuggestionId(suggestion.id);
+      setTimeout(() => setCopiedSuggestionId(''), 2000);
+    } catch (err) {
+      setPromptCopyError(err.message || 'Failed to copy suggestion prompt.');
+    }
+  }
 
   async function refreshFixPrHistory() {
     setFixPrHistoryLoading(true);
@@ -2516,7 +2666,7 @@ export default function AuditWorkspace({
             { key: 'load', label: 'Load Test', isPro: true },
             { key: 'polish', label: 'Copy & SEO' },
             { key: 'cicd', label: 'CI/CD' },
-            { key: 'history', label: 'History', badge: scans.length },
+            { key: 'history', label: 'History', badge: visibleHistoryScans.length },
           ].map((tab) => {
             const isActive = activeAuditSubTab === tab.key;
             return (
@@ -2556,6 +2706,7 @@ export default function AuditWorkspace({
 
         {/* Audit Runner Form */}
         {activeAuditSubTab === 'audit' && (
+          <>
           <form
             onSubmit={handleRunScan}
             className="bg-zinc-900 border border-zinc-800 rounded-xl p-5 space-y-4"
@@ -2893,6 +3044,158 @@ export default function AuditWorkspace({
             )}
           </button>
           </form>
+
+          {/* In-Memory Browser JWT Inspector */}
+          <div className="bg-zinc-900 border border-zinc-800 rounded-xl p-4 space-y-2.5">
+            <button
+              type="button"
+              onClick={() => setJwtInspectorOpen((prev) => !prev)}
+              aria-expanded={jwtInspectorOpen}
+              className="w-full flex items-center justify-between gap-2 text-left cursor-pointer group"
+            >
+              <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-zinc-200 group-hover:text-emerald-300 transition">
+                <KeyRound className="w-3.5 h-3.5 text-emerald-400" />
+                In-Memory JWT Inspector
+              </span>
+              <span className="inline-flex items-center gap-1 text-[10px] font-mono text-zinc-400">
+                Browser-only
+                {jwtInspectorOpen ? (
+                  <ChevronDown className="w-3.5 h-3.5" />
+                ) : (
+                  <ChevronRight className="w-3.5 h-3.5" />
+                )}
+              </span>
+            </button>
+
+            {jwtInspectorOpen && (
+              <div className="rounded-xl bg-zinc-950 border border-zinc-800 p-3.5 space-y-3">
+                <p className="text-[11px] text-zinc-400">
+                  Runs in your browser — never sent to a server or saved. Inspects{' '}
+                  <code className="text-zinc-200">alg</code>, expiry/TTL, risky headers, and
+                  sensitive claim keys (values are never shown or stored).
+                </p>
+
+                <div className="relative">
+                  <input
+                    type={showJwtInspectorInput ? 'text' : 'password'}
+                    name="jwt_inspector_input"
+                    autoComplete="off"
+                    placeholder="Paste eyJhbGciOi... JWT to inspect locally"
+                    value={jwtInspectorInput}
+                    onChange={(e) => setJwtInspectorInput(e.target.value)}
+                    className="w-full rounded-lg bg-zinc-900 border border-zinc-800 pl-3 pr-9 py-1.5 text-xs font-mono text-zinc-100 placeholder-zinc-600 focus:outline-none focus:border-emerald-500"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowJwtInspectorInput((prev) => !prev)}
+                    aria-label={showJwtInspectorInput ? 'Hide JWT input' : 'Show JWT input'}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-zinc-200 cursor-pointer"
+                  >
+                    {showJwtInspectorInput ? (
+                      <EyeOff className="w-3.5 h-3.5" />
+                    ) : (
+                      <Eye className="w-3.5 h-3.5" />
+                    )}
+                  </button>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={handleInspectJwtLocally}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-emerald-500/30 text-xs font-semibold text-emerald-400 transition cursor-pointer"
+                  >
+                    <Shield className="w-3.5 h-3.5" />
+                    Inspect Locally
+                  </button>
+                  {(jwtInspectorInput || jwtInspectorResult) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setJwtInspectorInput('');
+                        setJwtInspectorResult(null);
+                        setJwtInspectorError('');
+                      }}
+                      className="px-2.5 py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-xs text-zinc-400 hover:text-zinc-200 transition cursor-pointer"
+                    >
+                      Clear
+                    </button>
+                  )}
+                </div>
+
+                {jwtInspectorError && (
+                  <p role="alert" className="text-xs text-amber-300">
+                    {jwtInspectorError}
+                  </p>
+                )}
+
+                {jwtInspectorResult?.validFormat && (
+                  <div className="space-y-2.5 pt-2 border-t border-zinc-800">
+                    <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-mono">
+                      <span className="px-2 py-0.5 rounded bg-zinc-900 border border-zinc-800 text-zinc-200">
+                        alg: {jwtInspectorResult.header?.alg || 'missing'}
+                      </span>
+                      {jwtInspectorResult.header?.typ && (
+                        <span className="px-2 py-0.5 rounded bg-zinc-900 border border-zinc-800 text-zinc-300">
+                          typ: {jwtInspectorResult.header.typ}
+                        </span>
+                      )}
+                      <span className="px-2 py-0.5 rounded bg-zinc-900 border border-zinc-800 text-zinc-300 tabular-nums">
+                        exp:{' '}
+                        {jwtInspectorResult.claims?.exp
+                          ? jwtInspectorResult.claims.isExpired
+                            ? 'expired'
+                            : 'present'
+                          : 'missing'}
+                      </span>
+                      {jwtInspectorResult.claims?.lifetimeSeconds !== null && (
+                        <span className="px-2 py-0.5 rounded bg-zinc-900 border border-zinc-800 text-zinc-300 tabular-nums">
+                          TTL: ~{Math.round(jwtInspectorResult.claims.lifetimeSeconds / 3600)}h
+                        </span>
+                      )}
+                    </div>
+
+                    {jwtInspectorResult.claims?.presentKeys?.length > 0 && (
+                      <p className="text-[11px] text-zinc-400">
+                        Claim keys (values hidden):{' '}
+                        <code className="text-zinc-300">
+                          {jwtInspectorResult.claims.presentKeys.join(', ')}
+                        </code>
+                      </p>
+                    )}
+
+                    {jwtInspectorResult.findings.length === 0 ? (
+                      <p className="text-xs text-emerald-300">
+                        No structural JWT issues detected.
+                      </p>
+                    ) : (
+                      <div className="space-y-1.5">
+                        {jwtInspectorResult.findings.map((jf, jfIdx) => (
+                          <div
+                            key={jfIdx}
+                            className="rounded-lg bg-zinc-900 border border-zinc-800 p-2.5 space-y-1"
+                          >
+                            <div className="flex items-center gap-2">
+                              <span
+                                className={`text-[10px] font-mono uppercase px-1.5 py-0.5 rounded border font-semibold ${
+                                  SEVERITY_STYLES[jf.severity] || SEVERITY_STYLES.info
+                                }`}
+                              >
+                                {jf.severity}
+                              </span>
+                              <span className="text-xs font-medium text-zinc-100">{jf.title}</span>
+                            </div>
+                            <p className="text-[11px] text-zinc-400">{jf.description}</p>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+          </>
         )}
 
         {/* Load & Stress Test */}
@@ -3358,15 +3661,19 @@ export default function AuditWorkspace({
             Scan History
           </h3>
           <HistoryScoreChart
-            scans={scans}
+            scans={visibleHistoryScans}
             activeScanId={activeScan?.id || ''}
             onSelectScan={handleOpenPastScan}
           />
-          {scans.length === 0 ? (
-            <p className="text-xs text-zinc-500">No audits run yet.</p>
+          {visibleHistoryScans.length === 0 ? (
+            <p className="text-xs text-zinc-500">
+              {selectedProject
+                ? `No audits run yet for ${selectedProject.name}.`
+                : 'No audits run yet.'}
+            </p>
           ) : (
             <div className="space-y-2 max-h-56 overflow-y-auto pr-1">
-              {scans.map((s) => {
+              {visibleHistoryScans.map((s) => {
                 const rawDelta =
                   s.score_delta !== null &&
                   s.score_delta !== undefined &&
@@ -4072,13 +4379,26 @@ export default function AuditWorkspace({
 
       {/* Right Column: Launch Readiness Report */}
       <div className="lg:col-span-7">
-        {!activeScan ? (
+        {loadingProjectReport ? (
+          <div className="h-full min-h-[460px] bg-zinc-900/60 border border-zinc-800 rounded-xl flex flex-col items-center justify-center p-8 text-center">
+            <Loader2 className="w-8 h-8 text-emerald-400 animate-spin mb-3" />
+            <h3 className="text-sm font-medium text-zinc-200">
+              Loading {selectedProject?.name || 'project'} audit report...
+            </h3>
+            <p className="text-xs text-zinc-500 mt-1">
+              Syncing findings, scan history, and readiness scores.
+            </p>
+          </div>
+        ) : !activeScan ? (
           <div className="h-full min-h-[460px] bg-zinc-900/60 border border-dashed border-zinc-800 rounded-xl flex flex-col items-center justify-center p-8 text-center">
             <ShieldCheck className="w-10 h-10 text-zinc-600 mb-3" />
-            <h3 className="text-base font-medium text-zinc-300">No Audit Report Loaded</h3>
+            <h3 className="text-base font-medium text-zinc-300">
+              {selectedProject ? `No audits yet for ${selectedProject.name}` : 'No Audit Report Loaded'}
+            </h3>
             <p className="text-xs text-zinc-500 max-w-md mt-1">
-              Enter a GitHub repository URL, a live deployment URL, or upload a project ZIP on the
-              left to run your launch readiness audit.
+              {selectedProject
+                ? `Click Run ShipCheck Audit on the left to scan ${selectedProject.name}.`
+                : 'Enter a GitHub repository URL, a live deployment URL, or upload a project ZIP on the left to run your launch readiness audit.'}
             </p>
           </div>
         ) : (
@@ -4218,6 +4538,61 @@ export default function AuditWorkspace({
                   <p className="text-lg font-mono tabular-nums font-bold text-zinc-100">{findings.length}</p>
                 </div>
               </div>
+
+              {attackSurface && (
+                <div className="mt-3 rounded-xl bg-zinc-950 border border-zinc-800/80 p-3 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="inline-flex items-center gap-1 font-semibold text-zinc-200">
+                      <Shield className="w-3.5 h-3.5 text-emerald-400" />
+                      Attack Surface:
+                    </span>
+                    <span
+                      className={`px-2 py-0.5 rounded font-mono border ${
+                        attackSurface.leakFuzzer?.mode === 'deep'
+                          ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                          : 'bg-zinc-900 text-zinc-300 border-zinc-800'
+                      }`}
+                    >
+                      {attackSurface.leakFuzzer?.mode === 'deep'
+                        ? 'Verified Deep (PRO)'
+                        : 'Passive'}
+                    </span>
+                    <span className="text-zinc-400 font-mono tabular-nums">
+                      Leaks/Maps: {attackSurface.leakFuzzer?.checkedPaths ?? 0} paths ·{' '}
+                      {attackSurface.leakFuzzer?.sourceMapsChecked ?? 0} maps
+                    </span>
+                    <span className="text-zinc-400 font-mono tabular-nums">
+                      · CORS: {attackSurface.cors?.issuesCount ?? 0} issues
+                    </span>
+                    <span className="text-zinc-400 font-mono tabular-nums">
+                      · Cookies: {attackSurface.cookies?.inspectedCount ?? 0} inspected (
+                      {attackSurface.cookies?.issuesCount ?? 0} issues)
+                    </span>
+                    <span className="text-zinc-400 font-mono tabular-nums">
+                      · JWT: {attackSurface.jwt?.inspected ? 'Inspected' : 'Not tested'}
+                    </span>
+                  </div>
+
+                  {attackSurface.leakFuzzer?.deepModeAvailableForUpgrade &&
+                    typeof onRequireUpgrade === 'function' && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onRequireUpgrade({
+                            error:
+                              'Upgrade to ShipCheck Pro to run extended active leak & .js.map source-map probing on verified domains.',
+                            code: 'UPGRADE_REQUIRED',
+                            requiredPlan: 'pro',
+                            feature: 'active_surface_probe',
+                          })
+                        }
+                        className="px-2.5 py-0.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-[11px] font-semibold text-emerald-300 cursor-pointer transition"
+                      >
+                        Unlock Deep Fuzzer (Pro)
+                      </button>
+                    )}
+                </div>
+              )}
 
               {projectedSummary && (
                 <div className="rounded-xl bg-emerald-500/10 border border-emerald-500/30 p-3.5 flex flex-wrap items-center justify-between gap-3 mt-4">
@@ -4438,27 +4813,42 @@ export default function AuditWorkspace({
               </div>
             )}
 
-            {/* Severity Filter Pills + Master Fix Actions */}
+            {/* Report Mode Switcher (Findings vs Stack-Aware Suggestions) & Controls */}
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="flex flex-wrap items-center gap-2">
-                {['all', 'critical', 'high', 'medium', 'low', 'info'].map((sev) => (
-                  <button
-                    key={sev}
-                    type="button"
-                    onClick={() => setSeverityFilter(sev)}
-                    className={`px-3 py-1 rounded-full text-xs font-mono uppercase border transition cursor-pointer ${
-                      severityFilter === sev
-                        ? 'bg-emerald-500 text-zinc-950 border-emerald-400 font-semibold'
-                        : 'bg-zinc-900 text-zinc-400 border-zinc-800 hover:text-zinc-200'
-                    }`}
-                  >
-                    {sev}{' '}
-                    {sev === 'all' ? `(${findings.length})` : `(${activeSeverityCounts[sev] || 0})`}
-                  </button>
-                ))}
+              <div className="inline-flex items-center rounded-xl bg-zinc-950 border border-zinc-800 p-1 gap-1">
+                <button
+                  type="button"
+                  onClick={() => setReportViewMode('findings')}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-semibold transition cursor-pointer ${
+                    reportViewMode === 'findings'
+                      ? 'bg-zinc-800 text-zinc-100'
+                      : 'text-zinc-400 hover:text-zinc-200'
+                  }`}
+                >
+                  Findings
+                  <span className="font-mono text-[11px] tabular-nums text-emerald-400">
+                    ({findings.length})
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setReportViewMode('suggestions')}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-semibold transition cursor-pointer ${
+                    reportViewMode === 'suggestions'
+                      ? 'bg-zinc-800 text-zinc-100'
+                      : 'text-zinc-400 hover:text-zinc-200'
+                  }`}
+                >
+                  <Lightbulb className="w-3.5 h-3.5 text-emerald-400" />
+                  Suggestions
+                  <span className="font-mono text-[11px] tabular-nums text-emerald-400">
+                    ({improvementPlan.suggestions.length})
+                  </span>
+                </button>
               </div>
 
-              {(masterFixPlan.issueCount > 0 || fixableOpenFindings.length > 0) && (
+              {reportViewMode === 'findings' &&
+                (masterFixPlan.issueCount > 0 || fixableOpenFindings.length > 0) && (
                 <div className="flex flex-wrap items-center gap-2">
                   {fixableOpenFindings.length > 0 && (
                     <button
@@ -4506,6 +4896,27 @@ export default function AuditWorkspace({
                   )}
                 </div>
               )}
+            </div>
+
+            {reportViewMode === 'findings' ? (
+              <>
+            {/* Severity Filter Pills */}
+            <div className="flex flex-wrap items-center gap-2">
+              {['all', 'critical', 'high', 'medium', 'low', 'info'].map((sev) => (
+                <button
+                  key={sev}
+                  type="button"
+                  onClick={() => setSeverityFilter(sev)}
+                  className={`px-3 py-1 rounded-full text-xs font-mono uppercase border transition cursor-pointer ${
+                    severityFilter === sev
+                      ? 'bg-emerald-500 text-zinc-950 border-emerald-400 font-semibold'
+                      : 'bg-zinc-900 text-zinc-400 border-zinc-800 hover:text-zinc-200'
+                  }`}
+                >
+                  {sev}{' '}
+                  {sev === 'all' ? `(${findings.length})` : `(${activeSeverityCounts[sev] || 0})`}
+                </button>
+              ))}
             </div>
 
             {/* One-Click Config & Header Generators */}
@@ -4883,6 +5294,107 @@ export default function AuditWorkspace({
                     </div>
                   );
                 })}
+              </div>
+            )}
+              </>
+            ) : (
+              <div className="space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2 bg-zinc-900 border border-zinc-800 rounded-xl p-3.5">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-[11px] font-mono uppercase px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 font-semibold">
+                      {improvementPlan.stackLabel}
+                    </span>
+                    <span className="text-xs text-zinc-400">
+                      Stack-aware improvements to strengthen production readiness beyond bug fixes.
+                    </span>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  {[
+                    { key: 'all', label: 'All', count: improvementPlan.suggestions.length },
+                    { key: 'high', label: 'High', count: suggestionPriorityCounts.high },
+                    { key: 'medium', label: 'Medium', count: suggestionPriorityCounts.medium },
+                    { key: 'low', label: 'Low', count: suggestionPriorityCounts.low },
+                  ].map((prio) => (
+                    <button
+                      key={prio.key}
+                      type="button"
+                      onClick={() => setSuggestionPriorityFilter(prio.key)}
+                      className={`px-3 py-1 rounded-full text-xs font-mono uppercase border transition cursor-pointer tabular-nums ${
+                        suggestionPriorityFilter === prio.key
+                          ? 'bg-emerald-500 text-zinc-950 border-emerald-400 font-semibold'
+                          : 'bg-zinc-900 text-zinc-400 border-zinc-800 hover:text-zinc-200'
+                      }`}
+                    >
+                      {prio.label} ({prio.count})
+                    </button>
+                  ))}
+                </div>
+
+                {filteredSuggestions.length === 0 ? (
+                  <div className="bg-zinc-900 border border-zinc-800 rounded-xl p-6 text-center text-xs text-zinc-400">
+                    No suggestions in this priority filter.
+                  </div>
+                ) : (
+                  <div className="space-y-3">
+                    {filteredSuggestions.map((sug) => {
+                      const prioStyle =
+                        sug.priority === 'high'
+                          ? 'bg-red-950/70 text-red-300 border-red-800'
+                          : sug.priority === 'medium'
+                            ? 'bg-amber-950/70 text-amber-300 border-amber-800'
+                            : 'bg-sky-950/70 text-sky-300 border-sky-800';
+                      return (
+                        <div
+                          key={sug.id}
+                          className="bg-zinc-900 border border-zinc-800 rounded-xl p-4 space-y-2"
+                        >
+                          <div className="flex flex-wrap items-start justify-between gap-2">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span
+                                className={`text-[10px] font-mono uppercase px-2 py-0.5 rounded border font-semibold ${prioStyle}`}
+                              >
+                                {sug.priority}
+                              </span>
+                              <span className="text-[10px] font-mono px-2 py-0.5 rounded border bg-zinc-950 border-zinc-800 text-zinc-300">
+                                {sug.category}
+                              </span>
+                            </div>
+
+                            <button
+                              type="button"
+                              onClick={() => handleCopySuggestionPrompt(sug)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-zinc-800 hover:bg-zinc-700 text-[11px] font-medium text-zinc-200 transition cursor-pointer shrink-0"
+                            >
+                              {copiedSuggestionId === sug.id ? (
+                                <>
+                                  <Check className="w-3 h-3 text-emerald-400" />
+                                  Copied!
+                                </>
+                              ) : (
+                                <>
+                                  <Copy className="w-3 h-3" />
+                                  Copy Prompt
+                                </>
+                              )}
+                            </button>
+                          </div>
+
+                          <h4 className="text-sm font-semibold text-zinc-100">{sug.title}</h4>
+                          <p className="text-xs text-zinc-300">
+                            <strong className="text-zinc-200">Why it matters:</strong>{' '}
+                            {sug.whyItMatters}
+                          </p>
+                          <p className="text-xs text-emerald-300/90">
+                            <strong className="text-emerald-300">What to add:</strong>{' '}
+                            {sug.whatToAdd}
+                          </p>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
             )}
           </div>

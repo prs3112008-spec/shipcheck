@@ -280,6 +280,7 @@ export default function AccountSettingsView({
             { label: 'Drift Monitoring', enabled: Boolean(limits.scheduledMonitoring) },
             { label: 'SARIF Export', enabled: Boolean(limits.sarifExport) },
             { label: 'Consolidated Fix PRs', enabled: Boolean(limits.consolidatedFixPr) },
+            { label: 'Active Attack-Surface Prober', enabled: Boolean(limits.activeSurfaceProbe) },
           ];
 
           return (

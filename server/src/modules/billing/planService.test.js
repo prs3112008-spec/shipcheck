@@ -98,6 +98,8 @@ test('isPlanActive and getEffectivePlan handle active, expired, canceled, and 3-
   assert.equal(PLAN_LIMITS.pro.fixPrsPerMonth, 50);
   assert.equal(PLAN_LIMITS.free.consolidatedFixPr, false);
   assert.equal(PLAN_LIMITS.pro.consolidatedFixPr, true);
+  assert.equal(PLAN_LIMITS.free.activeSurfaceProbe, false);
+  assert.equal(PLAN_LIMITS.pro.activeSurfaceProbe, true);
 });
 
 test('verifyRazorpayWebhookSignature validates HMAC-SHA256 safely and rejects tampered payloads', () => {
@@ -145,6 +147,7 @@ test('requirePlan enforces 402 UPGRADE_REQUIRED for Free users and permits Pro u
   assert.equal(formatFeatureLabel('sarif_export'), 'SARIF 2.1.0 Export');
   assert.equal(formatFeatureLabel('consolidated_fix_pr'), 'Consolidated GitHub Fix PRs');
   assert.equal(formatFeatureLabel('fix_prs'), 'Monthly GitHub Fix PRs');
+  assert.equal(formatFeatureLabel('active_surface_probe'), 'Active Attack-Surface Prober');
 
   const proPool = createMockPoolForUser({
     id: 'user-2',

@@ -20,6 +20,9 @@ import { verifyDomainOwnership } from '../modules/liveProbe/domainVerify.js';
 import { auditEdgeAndHeaders } from '../modules/liveProbe/edgeAndHeaders.js';
 import { auditTrustAndLegal } from '../modules/liveProbe/trustAndLegal.js';
 import { auditErrorLeaksAndRateLimit } from '../modules/liveProbe/errorLeak.js';
+import { auditExposedPathsAndSourceMaps } from '../modules/liveProbe/leakFuzzer.js';
+import { auditCorsAndCookies } from '../modules/liveProbe/corsCookieAnalyzer.js';
+import { inspectJwtInMemory } from '../modules/liveProbe/jwtInspector.js';
 import { runAuthenticatedProbe } from '../modules/liveProbe/authProbe.js';
 import { calculateReadinessScore, attachAiFixPrompts } from '../modules/reportGen/scoringAndFixes.js';
 import { computeScanDiff } from '../modules/reportGen/diffEngine.js';
@@ -399,18 +402,50 @@ router.post('/run', scanLimiter, handleProjectZipUpload, async (req, res, next) 
 
     // 2. Run Live Probe
     let liveProbe = null;
+    let attackSurfaceSummary = null;
     if (liveUrl) {
-      const [edgeRes, trustRes, errorRes] = await Promise.all([
-        auditEdgeAndHeaders(liveUrl),
+      const [edgeRes, trustRes, errorRes, leakRes, corsCookieRes] = await Promise.all([
+        auditEdgeAndHeaders(liveUrl, { skipCors: true }),
         auditTrustAndLegal(liveUrl),
         auditErrorLeaksAndRateLimit(liveUrl, { isVerified }),
+        auditExposedPathsAndSourceMaps(liveUrl, { isVerified, isPro: isProPlan }),
+        auditCorsAndCookies(liveUrl),
       ]);
+
+      let jwtRes = { validFormat: false, findings: [] };
+      if (isVerified && ephemeralBearerToken) {
+        const inspectedJwt = inspectJwtInMemory(ephemeralBearerToken, {
+          targetLocation: `${liveUrl} (Ephemeral Bearer JWT)`,
+        });
+        jwtRes = {
+          ...inspectedJwt,
+          findings: inspectedJwt.findings.map((finding) =>
+            redactProbeInputsFromFinding(finding, protectedPaths, ephemeralBearerToken)
+          ),
+        };
+      }
 
       liveProbe = {
         isVerified,
         edgeRes,
         trustRes,
         errorRes,
+        leakRes,
+        corsCookieRes,
+        jwtRes,
+      };
+
+      attackSurfaceSummary = {
+        leakFuzzer: leakRes.summary,
+        cors: corsCookieRes.corsSummary,
+        cookies: {
+          inspectedCount: corsCookieRes.cookieSummary.inspectedCount,
+          issuesCount: corsCookieRes.cookieSummary.issuesCount,
+        },
+        jwt: {
+          inspected: Boolean(jwtRes.validFormat),
+          findingsCount: jwtRes.findings.length,
+        },
       };
     }
 
@@ -507,6 +542,7 @@ router.post('/run', scanLimiter, handleProjectZipUpload, async (req, res, next) 
       counts: scored.counts,
       is_domain_verified: isVerified,
       auth_probe: authProbeResult.meta,
+      attackSurface: attackSurfaceSummary,
       diff: diffSummary,
       meta: {
         files_scanned:
@@ -515,6 +551,7 @@ router.post('/run', scanLimiter, handleProjectZipUpload, async (req, res, next) 
         packages_checked: codeAudit?.depRes?.packagesChecked ?? 0,
         headers_summary: liveProbe?.edgeRes?.headersSummary ?? null,
         trust_checks: liveProbe?.trustRes?.checks ?? null,
+        attack_surface: attackSurfaceSummary,
       },
       findings: taggedFindings,
     };
@@ -686,20 +723,39 @@ router.post('/run', scanLimiter, handleProjectZipUpload, async (req, res, next) 
 router.get('/', async (req, res, next) => {
   try {
     await ensureScanTables();
-    const { rows } = await pool.query(
-      `SELECT id, project_id, project_name, target_repo, target_url,
-              overall_score, code_score, live_score, verdict,
-              public_slug, is_public,
-              (report_json->'diff'->>'score_delta')::int AS score_delta,
-              (report_json->'diff'->>'previous_score')::int AS previous_score,
-              report_json->'diff'->>'trend' AS trend,
-              created_at
-       FROM scan_runs
-       WHERE user_id = $1
-       ORDER BY created_at DESC
-       LIMIT 50`,
-      [req.user.id]
-    );
+    const rawProjectId = typeof req.query?.project_id === 'string' ? req.query.project_id.trim() : '';
+    const projectIdFilter =
+      rawProjectId && uuidSchema.safeParse(rawProjectId).success ? rawProjectId : null;
+
+    const { rows } = projectIdFilter
+      ? await pool.query(
+          `SELECT id, project_id, project_name, target_repo, target_url,
+                  overall_score, code_score, live_score, verdict,
+                  public_slug, is_public,
+                  (report_json->'diff'->>'score_delta')::int AS score_delta,
+                  (report_json->'diff'->>'previous_score')::int AS previous_score,
+                  report_json->'diff'->>'trend' AS trend,
+                  created_at
+           FROM scan_runs
+           WHERE user_id = $1 AND project_id = $2
+           ORDER BY created_at DESC
+           LIMIT 50`,
+          [req.user.id, projectIdFilter]
+        )
+      : await pool.query(
+          `SELECT id, project_id, project_name, target_repo, target_url,
+                  overall_score, code_score, live_score, verdict,
+                  public_slug, is_public,
+                  (report_json->'diff'->>'score_delta')::int AS score_delta,
+                  (report_json->'diff'->>'previous_score')::int AS previous_score,
+                  report_json->'diff'->>'trend' AS trend,
+                  created_at
+           FROM scan_runs
+           WHERE user_id = $1
+           ORDER BY created_at DESC
+           LIMIT 50`,
+          [req.user.id]
+        );
 
     return res.status(200).json({ scans: rows });
   } catch (err) {

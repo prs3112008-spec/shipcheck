@@ -4,7 +4,7 @@ import { fetchPublicHttp } from '../../utils/publicHttp.js';
  * Audits HTTPS enforcement, Cloudflare/edge proxy headers, security headers (HSTS, CSP,
  * X-Frame-Options, X-Content-Type-Options, Referrer-Policy), and overly permissive CORS.
  */
-export async function auditEdgeAndHeaders(liveUrl) {
+export async function auditEdgeAndHeaders(liveUrl, { skipCors = false } = {}) {
   const findings = [];
   const headersSummary = {};
 
@@ -126,8 +126,21 @@ export async function auditEdgeAndHeaders(liveUrl) {
 
   // 4. Content-Security-Policy (CSP)
   const csp = h.get('content-security-policy');
+  const cspReportOnly = h.get('content-security-policy-report-only');
   headersSummary.csp = Boolean(csp);
-  if (!csp) {
+  headersSummary.cspReportOnly = Boolean(cspReportOnly);
+  if (!csp && cspReportOnly) {
+    findings.push({
+      module: 'liveProbe',
+      severity: 'low',
+      title: 'Content-Security-Policy is in Report-Only mode (not enforcing)',
+      description:
+        'A Content-Security-Policy-Report-Only header is active, so violations are logged without blocking live scripts or assets. Once browser console reports look clean, promote it to an enforcing Content-Security-Policy header.',
+      target_location: liveUrl,
+      remediation_hint:
+        'Review browser console CSP violation reports on your deployment, then rename Content-Security-Policy-Report-Only to Content-Security-Policy in vercel.json or server headers.',
+    });
+  } else if (!csp) {
     findings.push({
       module: 'liveProbe',
       severity: 'medium',
@@ -167,28 +180,30 @@ export async function auditEdgeAndHeaders(liveUrl) {
     });
   }
 
-  // 7. Wildcard / reflected CORS check
+  // 7. Wildcard / reflected CORS check (skipped when dedicated corsCookieAnalyzer runs in full scans)
   const acao = h.get('access-control-allow-origin');
   const acac = h.get('access-control-allow-credentials');
   headersSummary.corsOrigin = acao || null;
-  if (acao === '*' && acac?.toLowerCase() === 'true') {
-    findings.push({
-      module: 'liveProbe',
-      severity: 'critical',
-      title: 'Insecure CORS configuration (* with Allow-Credentials: true)',
-      description: 'Combining wildcard origin with credentials allows cross-origin sites to read authenticated responses.',
-      target_location: liveUrl,
-      remediation_hint: 'Restrict Access-Control-Allow-Origin to your exact frontend domain whitelist.',
-    });
-  } else if (acao === 'https://evil-untrusted-origin.example') {
-    findings.push({
-      module: 'liveProbe',
-      severity: 'high',
-      title: 'Arbitrary Origin reflection in Access-Control-Allow-Origin',
-      description: 'The server blindly reflected an untrusted Origin header back in Access-Control-Allow-Origin.',
-      target_location: liveUrl,
-      remediation_hint: 'Validate incoming Origin headers against an explicit allowlist before setting Access-Control-Allow-Origin.',
-    });
+  if (!skipCors) {
+    if (acao === '*' && acac?.toLowerCase() === 'true') {
+      findings.push({
+        module: 'liveProbe',
+        severity: 'critical',
+        title: 'Insecure CORS configuration (* with Allow-Credentials: true)',
+        description: 'Combining wildcard origin with credentials allows cross-origin sites to read authenticated responses.',
+        target_location: liveUrl,
+        remediation_hint: 'Restrict Access-Control-Allow-Origin to your exact frontend domain whitelist.',
+      });
+    } else if (acao === 'https://evil-untrusted-origin.example') {
+      findings.push({
+        module: 'liveProbe',
+        severity: 'high',
+        title: 'Arbitrary Origin reflection in Access-Control-Allow-Origin',
+        description: 'The server blindly reflected an untrusted Origin header back in Access-Control-Allow-Origin.',
+        target_location: liveUrl,
+        remediation_hint: 'Validate incoming Origin headers against an explicit allowlist before setting Access-Control-Allow-Origin.',
+      });
+    }
   }
 
   // 8. Technology stack fingerprinting (X-Powered-By)

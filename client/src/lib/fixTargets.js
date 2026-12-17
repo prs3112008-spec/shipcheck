@@ -31,11 +31,61 @@ function isRouting404StatusFinding(finding) {
   return mentionsCatchAllRouting && !mentionsSecurityHeader;
 }
 
+function isExcludedAttackSurfaceOrActiveCspFinding(finding) {
+  if (!finding || typeof finding !== 'object') return false;
+  const text = [
+    finding.title,
+    finding.description,
+    finding.target_location,
+    finding.remediation_hint,
+    finding.ai_fix_prompt,
+  ]
+    .filter(Boolean)
+    .join(' ')
+    .toLowerCase();
+
+  return (
+    text.includes('in report-only mode') ||
+    (text.includes('content-security-policy-report-only') && text.includes('not enforcing')) ||
+    text.includes('exposed environment file at /.env') ||
+    text.includes('/.env.production') ||
+    text.includes('/.env.local') ||
+    text.includes('/.git/') ||
+    text.includes('source map') ||
+    text.includes('.js.map') ||
+    text.includes('/actuator/env') ||
+    text.includes('/backup.sql') ||
+    text.includes('/dump.sql') ||
+    text.includes('/wp-config.php.bak') ||
+    text.includes('/config.json') ||
+    text.includes('/server-status') ||
+    text.includes('/phpinfo.php') ||
+    text.includes('/.ds_store') ||
+    text.includes('/openapi.json') ||
+    text.includes('/swagger.json') ||
+    text.includes('access-control-allow-origin') ||
+    text.includes('wildcard cors') ||
+    text.includes('origin "null"') ||
+    text.includes('arbitrary origin reflected') ||
+    text.includes('missing httponly flag') ||
+    text.includes('missing secure flag over https') ||
+    text.includes('missing samesite attribute') ||
+    text.includes('samesite=none without secure') ||
+    text.startsWith('jwt ') ||
+    text.includes('jwt payload contains') ||
+    text.includes('jwt missing') ||
+    text.includes('jwt uses') ||
+    text.includes('jwt header contains') ||
+    text.includes('jwt lifetime exceeds') ||
+    text.includes('inspected jwt')
+  );
+}
+
 /**
  * Returns the deterministic config target key for a finding if it can be fixed via a GitHub Fix PR.
  */
 export function getFindingFixTargetKey(finding) {
-  if (isRouting404StatusFinding(finding)) {
+  if (isRouting404StatusFinding(finding) || isExcludedAttackSurfaceOrActiveCspFinding(finding)) {
     return null;
   }
   return matchFindingToConfigKey(finding);

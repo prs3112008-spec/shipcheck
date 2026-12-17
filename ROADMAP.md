@@ -26,8 +26,12 @@
 - Pure allowlisted fix bundle builder (`githubFixPr/fixBuilder.js`) supporting safe `vercel.json` header merges, placeholder `.env.example`, `security.txt` (`public/.well-known/` or `.well-known/`), `robots.txt`, and `sitemap.xml` with pre-commit secret scanning and layout checks.
 - Atomic GitHub Git Data API workflow (`githubFixPr/githubPrClient.js`, `/api/github/fix-pr/*`, `fix_prs` audit history table) with preview-before-commit modal (`FixPrModal.jsx`), per-finding `Open Fix PR`, Pro-gated `Create Consolidated Fix PR`, and monthly Fix PR quotas (`3` Free / `50` Pro).
 
-## Phase 3: Live Attack-Surface Probers
-- Safe read-only live exposure checks: `.env` / `.git` / `.map` leak and source-map fuzzer, CORS & `Set-Cookie` security audit, and in-memory JWT configuration/algorithm inspector.
+## Phase 3: Live Attack-Surface Probers *(Completed)*
+- Safe read-only live attack-surface analysis routed strictly through SSRF-guarded `fetchPublicHttp`:
+  - **CSP Report-Only Detection (`edgeAndHeaders.js`):** Distinguishes active `Content-Security-Policy-Report-Only` from missing CSP with clear console-review promotion guidance (`LOW`), and prevents duplicate Fix PR generation.
+  - **Leak & Source-Map Fuzzer (`leakFuzzer.js`):** Soft-404 catch-all baseline filtering, passive `.env`/`.git` checks, Pro + verified extended path probing (`/actuator/env`, dumps, OpenAPI/Swagger), `.env` key-only redaction, and `.js.map` source-map verification (`active_surface_probe`).
+  - **CORS & `Set-Cookie` Security Analyzer (`corsCookieAnalyzer.js`):** Arbitrary & `null` origin reflection probes with credential awareness plus `HttpOnly`/`Secure`/`SameSite` attribute checks (never storing cookie values).
+  - **In-Memory JWT Inspector (`jwtInspector.js` + browser mirror):** Zero-persistence inspection of `alg: none`, risky `jwk`/`jku`/`x5u` headers, expiry/TTL, and sensitive claim key names (values omitted).
 
 ## Phase 4: AI Verification, SBOM & Policy-as-Code
 - Gemini-assisted reachability verifier to filter false positives, interactive **Ask ShipCheck** finding chat drawer, **CycloneDX 1.5 SBOM** export, `.shipcheck.yml` policy-as-code thresholds in repo root, and weekly Brevo posture digests.

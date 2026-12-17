@@ -302,3 +302,52 @@ test('createUnifiedDiffPreview preserves contiguous JSON context lines around ch
   assert.match(diff, /^ \}$/m);
 });
 
+test('excludes Phase 3 attack-surface and already-active CSP Report-Only findings from header/env Fix PRs', () => {
+  const excludedFindings = [
+    {
+      id: 'f-ro-csp',
+      title: 'Content-Security-Policy is in Report-Only mode (not enforcing)',
+      remediation_hint: 'Rename Content-Security-Policy-Report-Only in vercel.json after review.',
+    },
+    {
+      id: 'f-env-leak',
+      title: 'Exposed environment file at /.env',
+      description: 'GET /.env returned exposed environment key definitions.',
+    },
+    {
+      id: 'f-cors',
+      title: 'Arbitrary Origin reflected with Allow-Credentials: true',
+    },
+    {
+      id: 'f-cookie',
+      title: 'Cookie "session_id" missing HttpOnly flag',
+    },
+    {
+      id: 'f-jwt',
+      title: 'JWT payload contains sensitive claim keys (password)',
+    },
+    {
+      id: 'f-map',
+      title: 'Exposed JavaScript source map at /assets/main.js.map',
+    },
+  ];
+
+  for (const finding of excludedFindings) {
+    assert.equal(mapFindingToFixTarget(finding), null);
+    assert.equal(isFindingAutoFixable(finding), false);
+  }
+
+  const roBundle = buildFixBundle({
+    findings: excludedFindings,
+    mode: 'consolidated',
+    repoPaths: ['vercel.json', 'index.html'],
+    existingFiles: {
+      'vercel.json': JSON.stringify({ rewrites: [{ source: '/(.*)', destination: '/index.html' }] }),
+    },
+  });
+
+  assert.equal(roBundle.changes.length, 0);
+  assert.deepEqual(roBundle.coveredFindingIds, []);
+  assert.ok(roBundle.skipped.some((item) => /Report-Only/i.test(item.reason)));
+});
+
