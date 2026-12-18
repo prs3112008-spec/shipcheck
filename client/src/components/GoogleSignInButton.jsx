@@ -163,22 +163,45 @@ export default function GoogleSignInButton({
             {scriptError}
           </p>
         ) : (
-          <div className="relative flex flex-col items-center justify-center min-h-[42px]">
+          <div className="relative flex flex-col items-center justify-center min-h-[40px]">
             {!ready && (
-              <div className="w-full h-10 rounded-lg bg-zinc-950 border border-zinc-800 flex items-center justify-center gap-2 text-xs text-zinc-400">
+              <div className="w-full h-[40px] rounded-lg bg-zinc-950 border border-zinc-800 flex items-center justify-center gap-2 text-xs text-zinc-400">
                 <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-400" />
                 Loading Google Sign-In...
               </div>
             )}
             <div
               ref={buttonContainerRef}
-              className={`w-full flex justify-center overflow-hidden ${
+              style={{ colorScheme: 'light', width: `${buttonWidth}px` }}
+              className={`mx-auto h-[40px] rounded-[4px] overflow-hidden bg-[#131314] [&_iframe]:!block [&_iframe]:!m-0 ${
                 disabled ? 'pointer-events-none opacity-60' : ''
               } ${ready ? 'block' : 'hidden'}`}
             />
           </div>
         )}
       </div>
+
+      <p className="text-[11px] text-zinc-500 text-center leading-relaxed">
+        By continuing with Google, you agree to ShipCheck&apos;s{' '}
+        <a
+          href="/terms"
+          target="_blank"
+          rel="noopener noreferrer"
+          className="text-zinc-400 hover:text-emerald-300 underline underline-offset-2"
+        >
+          Terms
+        </a>{' '}
+        and{' '}
+        <a
+          href="/privacy"
+          target="_blank"
+          rel="noopener noreferrer"
+          className="text-zinc-400 hover:text-emerald-300 underline underline-offset-2"
+        >
+          Privacy Policy
+        </a>
+        .
+      </p>
     </div>
   );
 }
