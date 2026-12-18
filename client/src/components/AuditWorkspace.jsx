@@ -2663,38 +2663,48 @@ export default function AuditWorkspace({
       ? `[![ShipCheck Audit](${publicBadgeUrl})](${publicCertificateUrl})`
       : '';
 
+  const rawScanTargetRepo = String(activeScan?.target_repo || '').trim();
+  const isApkTargetScan = rawScanTargetRepo.toLowerCase().startsWith('apk:');
+  const apkTargetDisplayName = isApkTargetScan ? rawScanTargetRepo.slice(4).trim() : '';
+
   const scanScopeBadge = (() => {
     if (!activeScan) return null;
-    const isApk = String(activeScan.target_repo || '').startsWith('apk:');
-    if (isApk) {
+    const hasCode =
+      !isApkTargetScan &&
+      (Boolean(rawScanTargetRepo) ||
+        (activeScan.code_score !== null && activeScan.code_score !== undefined));
+    const hasLive =
+      Boolean(String(activeScan.target_url || '').trim()) ||
+      (activeScan.live_score !== null && activeScan.live_score !== undefined);
+
+    if (isApkTargetScan && hasLive) {
       return {
-        label: 'Android APK Audit',
+        label: 'Android APK + Live',
+        classes: 'bg-purple-500/15 text-teal-200 border-purple-400/40',
+      };
+    }
+    if (isApkTargetScan) {
+      return {
+        label: 'Android APK Only',
         classes: 'bg-purple-500/10 text-purple-300 border-purple-500/35',
       };
     }
-    const hasCode =
-      Boolean(activeScan.target_repo) ||
-      (activeScan.code_score !== null && activeScan.code_score !== undefined);
-    const hasLive =
-      Boolean(activeScan.target_url) ||
-      (activeScan.live_score !== null && activeScan.live_score !== undefined);
-
     if (hasCode && hasLive) {
       return {
         label: 'Full Audit (Code + Live)',
         classes: 'bg-teal-500/10 text-teal-300 border-teal-500/35',
       };
     }
-    if (hasLive) {
-      return {
-        label: 'Live URL Only',
-        classes: 'bg-amber-500/10 text-amber-300 border-amber-500/35',
-      };
-    }
     if (hasCode) {
       return {
         label: 'Code Only',
         classes: 'bg-sky-500/10 text-sky-300 border-sky-500/35',
+      };
+    }
+    if (hasLive) {
+      return {
+        label: 'Live URL Only',
+        classes: 'bg-amber-500/10 text-amber-300 border-amber-500/35',
       };
     }
     return null;
@@ -3097,52 +3107,58 @@ export default function AuditWorkspace({
         </div>
 
         {/* Workspace Sub-Tabs */}
-        <div
-          role="tablist"
-          aria-label="Audit workspace sections"
-          className="bg-zinc-950 border border-zinc-800 rounded-xl p-1 flex flex-nowrap items-center gap-1 overflow-x-auto no-scrollbar"
-        >
-          {[
-            { key: 'audit', label: 'Audit' },
-            { key: 'load', label: 'Load Test', isPro: true },
-            { key: 'polish', label: 'Copy & SEO' },
-            { key: 'cicd', label: 'CI/CD' },
-            { key: 'history', label: 'History', badge: visibleHistoryScans.length },
-          ].map((tab) => {
-            const isActive = activeAuditSubTab === tab.key;
-            return (
-              <button
-                key={tab.key}
-                type="button"
-                role="tab"
-                aria-selected={isActive}
-                onClick={() => setActiveAuditSubTab(tab.key)}
-                className={`shrink-0 whitespace-nowrap lg:flex-1 lg:min-w-fit inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium transition cursor-pointer ${
-                  isActive
-                    ? 'bg-zinc-800 text-zinc-100 font-semibold shadow-sm'
-                    : 'text-zinc-400 hover:text-zinc-200 hover:bg-zinc-900/60'
-                }`}
-              >
-                <span>{tab.label}</span>
-                {tab.isPro && (
-                  <span className="text-[9px] font-mono uppercase px-1 py-0.2 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
-                    Pro
-                  </span>
-                )}
-                {tab.badge !== undefined && (
-                  <span
-                    className={`text-[10px] font-mono tabular-nums px-1.5 rounded-full border ${
-                      isActive
-                        ? 'bg-zinc-900 text-emerald-400 border-zinc-700'
-                        : 'bg-zinc-900 text-zinc-400 border-zinc-800'
-                    }`}
-                  >
-                    {tab.badge}
-                  </span>
-                )}
-              </button>
-            );
-          })}
+        <div className="relative">
+          <div
+            role="tablist"
+            aria-label="Audit workspace sections"
+            className="bg-zinc-950 border border-zinc-800 rounded-xl p-1 pr-6 lg:pr-1 flex flex-nowrap items-center gap-1 overflow-x-auto no-scrollbar"
+          >
+            {[
+              { key: 'audit', label: 'Audit' },
+              { key: 'load', label: 'Load Test', isPro: true },
+              { key: 'polish', label: 'Copy & SEO' },
+              { key: 'cicd', label: 'CI/CD' },
+              { key: 'history', label: 'History', badge: visibleHistoryScans.length },
+            ].map((tab) => {
+              const isActive = activeAuditSubTab === tab.key;
+              return (
+                <button
+                  key={tab.key}
+                  type="button"
+                  role="tab"
+                  aria-selected={isActive}
+                  onClick={() => setActiveAuditSubTab(tab.key)}
+                  className={`shrink-0 whitespace-nowrap lg:flex-1 lg:min-w-fit inline-flex items-center justify-center gap-1 sm:gap-1.5 px-2 sm:px-2.5 py-1.5 rounded-lg text-xs font-medium transition cursor-pointer ${
+                    isActive
+                      ? 'bg-zinc-800 text-zinc-100 font-semibold shadow-sm'
+                      : 'text-zinc-400 hover:text-zinc-200 hover:bg-zinc-900/60'
+                  }`}
+                >
+                  <span>{tab.label}</span>
+                  {tab.isPro && (
+                    <span className="text-[9px] font-mono uppercase px-1 py-0.2 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                      Pro
+                    </span>
+                  )}
+                  {tab.badge !== undefined && (
+                    <span
+                      className={`text-[10px] font-mono tabular-nums px-1.5 rounded-full border ${
+                        isActive
+                          ? 'bg-zinc-900 text-emerald-400 border-zinc-700'
+                          : 'bg-zinc-900 text-zinc-400 border-zinc-800'
+                      }`}
+                    >
+                      {tab.badge}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-y-1 right-1 w-6 rounded-r-lg bg-gradient-to-l from-zinc-950 via-zinc-950/80 to-transparent lg:hidden"
+          />
         </div>
 
         {/* Audit Runner Form */}
@@ -4769,35 +4785,38 @@ export default function AuditWorkspace({
             <div className="bg-zinc-900 border border-zinc-800 rounded-xl p-4 sm:p-5">
               <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center justify-between gap-4">
                 <div className="min-w-0 flex-1">
-                  <div className="flex items-start justify-between gap-3 sm:block">
-                    <div className="min-w-0">
-                      <p className="text-xs text-zinc-400">Launch Readiness Report</p>
-                      <h3 className="text-lg sm:text-xl font-bold text-zinc-100 sm:hidden truncate">
-                        {activeScan.project_name}
-                      </h3>
-                      {scanScopeBadge && (
-                        <span
-                          className={`sm:hidden inline-flex items-center text-[10px] font-mono font-semibold px-2 py-0.5 rounded-full border mt-1 ${scanScopeBadge.classes}`}
-                        >
-                          {scanScopeBadge.label}
-                        </span>
-                      )}
-                    </div>
-                    <div className="sm:hidden text-right shrink-0">
-                      <div className="text-2xl font-extrabold font-mono tabular-nums text-zinc-100 leading-none">
-                        {activeScan.overall_score}
-                        <span className="text-xs text-zinc-500">/100</span>
+                  <div className="sm:hidden space-y-1.5">
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="min-w-0 space-y-1">
+                        <p className="text-xs text-zinc-400">Launch Readiness Report</p>
+                        {scanScopeBadge && (
+                          <span
+                            className={`inline-flex items-center text-[10px] font-mono font-semibold px-2 py-0.5 rounded-full border ${scanScopeBadge.classes}`}
+                          >
+                            {scanScopeBadge.label}
+                          </span>
+                        )}
                       </div>
-                      {verdictBadge && (
-                        <span
-                          className={`inline-flex items-center gap-1 text-[10px] font-mono font-semibold px-2 py-0.5 rounded-full border mt-1 ${verdictBadge.classes}`}
-                        >
-                          <verdictBadge.Icon className="w-2.5 h-2.5" />
-                          {verdictBadge.label}
-                        </span>
-                      )}
+                      <div className="text-right shrink-0">
+                        <div className="text-2xl font-extrabold font-mono tabular-nums text-zinc-100 leading-none">
+                          {activeScan.overall_score}
+                          <span className="text-xs text-zinc-500">/100</span>
+                        </div>
+                        {verdictBadge && (
+                          <span
+                            className={`inline-flex items-center gap-1 text-[10px] font-mono font-semibold px-2 py-0.5 rounded-full border mt-1 ${verdictBadge.classes}`}
+                          >
+                            <verdictBadge.Icon className="w-2.5 h-2.5" />
+                            {verdictBadge.label}
+                          </span>
+                        )}
+                      </div>
                     </div>
+                    <h3 className="text-lg font-bold text-zinc-100 break-words leading-snug">
+                      {activeScan.project_name}
+                    </h3>
                   </div>
+                  <p className="hidden sm:block text-xs text-zinc-400">Launch Readiness Report</p>
 
                   <div className="mt-3 sm:mt-0 grid grid-cols-2 gap-2 sm:flex sm:flex-wrap sm:items-center sm:gap-3">
                     <h3 className="hidden sm:block text-xl font-bold text-zinc-100">
@@ -5010,9 +5029,13 @@ export default function AuditWorkspace({
                     <div className="mt-2 sm:mt-1 space-y-0.5 text-xs text-zinc-500">
                       {activeScan.target_repo && (
                         <p className="break-words">
-                          <span className="text-zinc-400">Repo:</span>{' '}
+                          <span className="text-zinc-400">
+                            {isApkTargetScan ? 'APK:' : 'Repo:'}
+                          </span>{' '}
                           <span className="font-mono sm:whitespace-nowrap">
-                            {activeScan.target_repo}
+                            {isApkTargetScan
+                              ? apkTargetDisplayName || 'Android APK'
+                              : activeScan.target_repo}
                           </span>
                         </p>
                       )}
@@ -5073,14 +5096,18 @@ export default function AuditWorkspace({
               {/* Sub-scores & Severity Counts */}
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mt-5 pt-4 border-t border-zinc-800">
                 <div className="bg-zinc-950 rounded-lg p-3 border border-zinc-800/80">
-                  <p className="text-[11px] text-zinc-400">Code Security Score</p>
+                  <p className="text-[11px] text-zinc-400">
+                    {isApkTargetScan ? 'APK Security Score' : 'Code Security Score'}
+                  </p>
                   <p className="text-lg font-mono tabular-nums font-bold text-zinc-100">
                     {activeScan.code_score !== null && activeScan.code_score !== undefined
                       ? `${activeScan.code_score}/100`
                       : 'N/A'}
                   </p>
                   {(activeScan.code_score === null || activeScan.code_score === undefined) && (
-                    <p className="text-[10px] text-zinc-500 mt-0.5">No repo/ZIP scanned</p>
+                    <p className="text-[10px] text-zinc-500 mt-0.5">
+                      {isApkTargetScan ? 'No APK scanned' : 'No repo/ZIP scanned'}
+                    </p>
                   )}
                 </div>
                 <div className="bg-zinc-950 rounded-lg p-3 border border-zinc-800/80">
@@ -5420,6 +5447,12 @@ export default function AuditWorkspace({
                     </span>
                   </div>
                 </div>
+
+                {diff?.scope_notice && (
+                  <p className="rounded-lg bg-zinc-950 border border-zinc-800 px-3 py-2 text-[11px] text-zinc-400">
+                    {diff.scope_notice}
+                  </p>
+                )}
 
                 {fixedFindings.length > 0 && (
                   <div className="rounded-lg bg-emerald-950/20 border border-emerald-900/60 p-3 space-y-1">

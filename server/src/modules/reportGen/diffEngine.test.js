@@ -53,3 +53,78 @@ test('matches duplicate findings by occurrence instead of collapsing them', () =
   assert.deepEqual(diff.summary, { fixed_count: 1, new_count: 0, unchanged_count: 1 });
   assert.equal(diff.fixed_findings.length, 1);
 });
+
+test('does not mark repo findings fixed on Repo -> APK switch while still diffing overlapping liveProbe findings', () => {
+  const diff = computeScanDiff(
+    {
+      target_repo: 'apk:app-debug.apk',
+      target_url: 'https://api.example.com',
+      overall_score: 76,
+      code_score: 72,
+      live_score: 80,
+      verdict: 'needs_fixes',
+      findings: [
+        { module: 'androidAudit', title: 'Exported Activity', target_location: 'AndroidManifest.xml' },
+        { module: 'liveProbe', title: 'Missing HSTS header', target_location: 'https://api.example.com' },
+      ],
+    },
+    {
+      target_repo: 'https://github.com/acme/web-app',
+      target_url: 'https://api.example.com',
+      overall_score: 68,
+      code_score: 64,
+      live_score: 72,
+      verdict: 'needs_fixes',
+      findings: [
+        { module: 'codeAudit', title: 'Exposed secret in test', target_location: 'tests/vote-race.test.js' },
+        { module: 'liveProbe', title: 'Missing HSTS header', target_location: 'https://api.example.com' },
+        { module: 'liveProbe', title: 'Missing CSP header', target_location: 'https://api.example.com' },
+      ],
+    }
+  );
+
+  assert.equal(diff.scope_changed, true);
+  assert.equal(diff.previous_scope_label, 'Repo + Live');
+  assert.equal(diff.current_scope_label, 'APK + Live');
+  assert.match(diff.scope_notice, /Repo \+ Live → APK \+ Live/);
+  assert.deepEqual(diff.fixed_findings.map((item) => item.title), ['Missing CSP header']);
+  assert.deepEqual(diff.new_findings.map((item) => item.title), ['Exported Activity']);
+  assert.deepEqual(diff.unchanged_findings.map((item) => item.title), ['Missing HSTS header']);
+  assert.deepEqual(diff.summary, { fixed_count: 1, new_count: 1, unchanged_count: 1 });
+});
+
+test('does not mark code findings fixed when switching from Code + Live to Live Only', () => {
+  const diff = computeScanDiff(
+    {
+      target_repo: null,
+      target_url: 'https://app.example.com',
+      overall_score: 90,
+      code_score: null,
+      live_score: 90,
+      verdict: 'ready_to_ship',
+      findings: [
+        { module: 'liveProbe', title: 'Missing CSP header', target_location: 'https://app.example.com' },
+      ],
+    },
+    {
+      target_repo: 'https://github.com/acme/app',
+      target_url: 'https://app.example.com',
+      overall_score: 65,
+      code_score: 50,
+      live_score: 80,
+      verdict: 'needs_fixes',
+      findings: [
+        { module: 'codeAudit', title: 'Hardcoded Secret Assignment', target_location: 'src/auth.js' },
+        { module: 'liveProbe', title: 'Missing CSP header', target_location: 'https://app.example.com' },
+        { module: 'liveProbe', title: 'Missing Referrer-Policy header', target_location: 'https://app.example.com' },
+      ],
+    }
+  );
+
+  assert.equal(diff.scope_changed, true);
+  assert.equal(diff.previous_scope_label, 'Repo + Live');
+  assert.equal(diff.current_scope_label, 'Live Only');
+  assert.deepEqual(diff.fixed_findings.map((item) => item.title), ['Missing Referrer-Policy header']);
+  assert.deepEqual(diff.unchanged_findings.map((item) => item.title), ['Missing CSP header']);
+  assert.deepEqual(diff.summary, { fixed_count: 1, new_count: 0, unchanged_count: 1 });
+});

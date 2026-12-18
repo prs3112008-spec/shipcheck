@@ -526,7 +526,7 @@ router.post('/run', scanLimiter, handleProjectZipUpload, async (req, res, next) 
 
     const prevQuery = project?.id
       ? await pool.query(
-          `SELECT id, overall_score, code_score, live_score, report_json
+          `SELECT id, target_repo, target_url, overall_score, code_score, live_score, report_json
            FROM scan_runs
            WHERE user_id = $1 AND project_id = $2
            ORDER BY created_at DESC
@@ -534,7 +534,7 @@ router.post('/run', scanLimiter, handleProjectZipUpload, async (req, res, next) 
           [req.user.id, project.id]
         )
       : await pool.query(
-          `SELECT id, overall_score, code_score, live_score, report_json
+          `SELECT id, target_repo, target_url, overall_score, code_score, live_score, report_json
            FROM scan_runs
            WHERE user_id = $1
              AND (
@@ -549,6 +549,8 @@ router.post('/run', scanLimiter, handleProjectZipUpload, async (req, res, next) 
     const prevRow = prevQuery.rows[0] || null;
     const diffResult = computeScanDiff(
       {
+        target_repo: resolvedTargetRepo,
+        target_url: liveUrl,
         overall_score: scored.overallScore,
         code_score: scored.codeScore,
         live_score: scored.liveScore,
@@ -558,6 +560,8 @@ router.post('/run', scanLimiter, handleProjectZipUpload, async (req, res, next) 
       prevRow
         ? {
             id: prevRow.id,
+            target_repo: prevRow.target_repo,
+            target_url: prevRow.target_url,
             overall_score: prevRow.overall_score,
             code_score: prevRow.code_score,
             live_score: prevRow.live_score,

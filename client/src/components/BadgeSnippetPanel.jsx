@@ -120,8 +120,9 @@ export default function BadgeSnippetPanel({
           </button>
         </div>
         <p className="text-[11px] text-zinc-500">
-          Paste inside your repo&apos;s <code className="font-mono text-zinc-400">README.md</code>{' '}
-          file (GitHub turns this into a clickable badge — do not paste into a browser address bar).
+          Required syntax for GitHub <code className="font-mono text-zinc-400">README.md</code> —
+          GitHub hides the brackets and renders a clickable badge. For a plain URL with no
+          brackets, copy row 1 above.
         </p>
         <code
           className={`block w-full whitespace-nowrap overflow-x-auto rounded-lg ${boxBgClass} border border-zinc-800 px-3 py-1.5 text-[11px] font-mono text-emerald-300`}
