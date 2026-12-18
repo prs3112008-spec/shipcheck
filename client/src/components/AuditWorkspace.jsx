@@ -4955,6 +4955,26 @@ export default function AuditWorkspace({
                     </button>
                   </div>
 
+                  {reachabilityError && (
+                    <div
+                      role="alert"
+                      className="mt-2.5 rounded-lg bg-red-950/60 border border-red-800/80 px-3 py-2 text-xs text-red-200 flex items-start justify-between gap-2 max-w-xl"
+                    >
+                      <div className="flex items-start gap-2 min-w-0">
+                        <AlertTriangle className="w-3.5 h-3.5 text-red-400 shrink-0 mt-0.5" />
+                        <span className="break-words">{reachabilityError}</span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setReachabilityError('')}
+                        aria-label="Dismiss AI reachability error"
+                        className="p-0.5 rounded text-red-300/70 hover:text-red-100 hover:bg-red-900/50 cursor-pointer shrink-0"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  )}
+
                   {report?.policy?.found && (
                     <div className="flex flex-wrap items-center gap-1.5 mt-2 text-[11px]">
                       <span
@@ -5020,11 +5040,6 @@ export default function AuditWorkspace({
                     );
                   })()}
 
-                  {reachabilityError && (
-                    <p role="alert" className="text-xs text-red-300 mt-1.5">
-                      {reachabilityError}
-                    </p>
-                  )}
                   {(activeScan.target_repo || activeScan.target_url) && (
                     <div className="mt-2 sm:mt-1 space-y-0.5 text-xs text-zinc-500">
                       {activeScan.target_repo && (

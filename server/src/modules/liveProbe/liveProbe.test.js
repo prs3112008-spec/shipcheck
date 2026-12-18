@@ -131,14 +131,15 @@ test('auditTrustAndLegal parses reversed meta tags and avoids misleading SPA Rea
   assert.match(soft404.ai_fix_prompt, /Do NOT assume a client-side React Router/i);
 });
 
-test('auditTrustAndLegal tailors 503 unknown-route guidance toward cold-start and uptime logs instead of SPA rewrites', async () => {
+test('auditTrustAndLegal tailors 503 unknown-route guidance toward cold-start and uptime logs with a stable 5xx title', async () => {
   const result = await auditTrustAndLegal('https://coldstart-api.onrender.com/');
 
   assert.equal(result.checks.hasCustom404, false);
   const unavailable503 = result.findings.find((f) =>
-    f.title.includes('Unknown routes return HTTP 503 instead of 404')
+    f.title.includes('Unknown routes return HTTP 5xx (Service Unavailable) instead of 404')
   );
   assert.ok(unavailable503);
+  assert.match(unavailable503.description, /HTTP 503/i);
   assert.match(unavailable503.description, /cold-starting|unavailable/i);
   assert.match(unavailable503.remediation_hint, /health\/uptime logs|cold-start/i);
   assert.match(unavailable503.ai_fix_prompt, /cold-start|uptime logs|spin-down/i);

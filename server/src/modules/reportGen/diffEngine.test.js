@@ -128,3 +128,34 @@ test('does not mark code findings fixed when switching from Code + Live to Live 
   assert.deepEqual(diff.unchanged_findings.map((item) => item.title), ['Missing CSP header']);
   assert.deepEqual(diff.summary, { fixed_count: 1, new_count: 0, unchanged_count: 1 });
 });
+
+test('treats legacy 502/503 and normalized 5xx unknown-route findings as unchanged without FIXED + NEW churn', () => {
+  const diff = computeScanDiff(
+    {
+      target_url: 'https://api.example.com',
+      live_score: 94,
+      overall_score: 94,
+      findings: [
+        {
+          module: 'liveProbe',
+          title: 'Unknown routes return HTTP 5xx (Service Unavailable) instead of 404',
+          target_location: 'https://api.example.com/shipcheck-nonexistent-route-404-probe',
+        },
+      ],
+    },
+    {
+      target_url: 'https://api.example.com',
+      live_score: 94,
+      overall_score: 94,
+      findings: [
+        {
+          module: 'liveProbe',
+          title: 'Unknown routes return HTTP 502 instead of 404',
+          target_location: 'https://api.example.com/shipcheck-nonexistent-route-404-probe',
+        },
+      ],
+    }
+  );
+
+  assert.deepEqual(diff.summary, { fixed_count: 0, new_count: 0, unchanged_count: 1 });
+});

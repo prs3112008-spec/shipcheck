@@ -14,7 +14,7 @@ function isRouting404StatusFinding(finding) {
     .toLowerCase();
 
   if (
-    /unknown routes return http \d+ instead of 404/i.test(text) ||
+    /unknown routes return http (?:\d+|5xx\b).*instead of 404/i.test(text) ||
     text.includes('unknown routes return http 200') ||
     text.includes('shipcheck-nonexistent-route-404-probe')
   ) {

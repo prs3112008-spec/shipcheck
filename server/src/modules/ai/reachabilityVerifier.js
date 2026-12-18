@@ -86,30 +86,53 @@ export function selectReachabilityCandidates(findings = [], maxItems = MAX_CANDI
 
 export function normalizeGeminiServiceError(err) {
   const msg = String(err?.message || '');
+  const status = Number(err?.status || err?.statusCode);
+
+  console.error('[AI Service Error]', err?.stack || msg || err);
+
   if (msg.includes('GEMINI_API_KEY is not configured') || err?.code === 'GEMINI_NOT_CONFIGURED') {
     const out = new Error(
-      'AI analysis is unavailable right now because GEMINI_API_KEY is not configured on the server.'
+      'AI triage is unavailable right now because the AI key is not configured on the server.'
     );
     out.statusCode = 503;
     out.code = 'GEMINI_NOT_CONFIGURED';
     return out;
   }
-  if (err?.status === 429 || msg.includes('429') || /quota|rate limit/i.test(msg)) {
+  if (status === 429 || /\b429\b|quota|rate limit/i.test(msg)) {
     const out = new Error(
-      'Gemini AI free-tier quota is temporarily saturated. Please wait 30–60 seconds and try again.'
+      'AI triage is temporarily busy due to rate limits — please retry in a moment. Your cached result is unchanged.'
     );
     out.statusCode = 429;
     out.code = 'AI_QUOTA_EXCEEDED';
     return out;
   }
+  if (
+    status === 503 ||
+    status === 502 ||
+    status === 504 ||
+    /\b(?:502|503|504)\b|service unavailable|high demand|overloaded|temporarily busy/i.test(msg)
+  ) {
+    const out = new Error(
+      'AI triage is temporarily busy — please retry in a moment. Your cached result is unchanged.'
+    );
+    out.statusCode = 503;
+    out.code = 'AI_SERVICE_BUSY';
+    return out;
+  }
   if (err?.name === 'AbortError' || /timed out/i.test(msg)) {
-    const out = new Error('AI verification timed out after 20 seconds. Please retry.');
+    const out = new Error(
+      'AI verification timed out — please retry in a moment. Your cached result is unchanged.'
+    );
     out.statusCode = 504;
     out.code = 'AI_TIMEOUT';
     return out;
   }
-  const out = new Error(msg || 'AI analysis failed unexpectedly.');
-  out.statusCode = err?.statusCode || 502;
+
+  const out = new Error(
+    'AI triage failed temporarily — please retry in a moment. Your cached result is unchanged.'
+  );
+  out.statusCode = 502;
+  out.code = 'AI_UPSTREAM_ERROR';
   return out;
 }
 

@@ -21,10 +21,18 @@ const CODE_MODULES = new Set([
 
 const APK_MODULES = new Set(['androidaudit', 'androidscanner']);
 
+function normalizeDiffFindingTitle(title) {
+  const clean = String(title || '');
+  if (/^Unknown routes return HTTP 50[234] instead of 404$/i.test(clean)) {
+    return 'Unknown routes return HTTP 5xx (Service Unavailable) instead of 404';
+  }
+  return clean;
+}
+
 function findingKey(finding) {
   return JSON.stringify([
     finding?.module || '',
-    finding?.title || '',
+    normalizeDiffFindingTitle(finding?.title || ''),
     finding?.target_location || '',
   ]);
 }

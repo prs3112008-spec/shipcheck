@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  normalizeGeminiServiceError,
   sanitizeStringForAi,
   selectReachabilityCandidates,
   verifyReachabilityWithGemini,
@@ -98,4 +99,17 @@ test('verifyReachabilityWithGemini scrubs secrets, handles malformed verdicts, a
   assert.equal(result.results['f-malformed-ai'].confidence, 'low');
   // Scan overall_score stays untouched
   assert.equal(scan.overall_score, 64);
+});
+
+test('normalizeGeminiServiceError sanitizes raw GoogleGenerativeAI 503 errors without leaking endpoints or model names', () => {
+  const rawSdkError = new Error(
+    '[GoogleGenerativeAI Error]: Error fetching from https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-lite:generateContent: [503 Service Unavailable] This model is currently experiencing high demand.'
+  );
+  rawSdkError.status = 503;
+
+  const normalized = normalizeGeminiServiceError(rawSdkError);
+  assert.equal(normalized.statusCode, 503);
+  assert.equal(normalized.code, 'AI_SERVICE_BUSY');
+  assert.match(normalized.message, /AI triage is temporarily busy/i);
+  assert.doesNotMatch(normalized.message, /GoogleGenerativeAI|generativelanguage\.googleapis\.com|gemini-2\.5/i);
 });

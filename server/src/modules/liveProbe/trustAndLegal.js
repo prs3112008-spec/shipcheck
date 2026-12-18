@@ -40,6 +40,7 @@ function buildUnexpectedNotFoundCopy(origin, notFoundPath, notFoundRes) {
 
   if (statusCode === 502 || statusCode === 503 || statusCode === 504) {
     return {
+      title: 'Unknown routes return HTTP 5xx (Service Unavailable) instead of 404',
       description: `Requesting a nonexistent path returned HTTP ${statusCode} (service/upstream unavailable) instead of 404. This typically indicates a cold-starting backend (e.g., Render free-tier spin-down), an overloaded upstream process, or a proxy/health-check failure rather than SPA routing.`,
       remediation_hint:
         'Check server availability, cold-start latency, and health/uptime logs (e.g., Render service events and memory/CPU limits), ensure your /health endpoint responds quickly, and verify a terminal 404 handler runs once the server is warm.',
@@ -49,6 +50,7 @@ function buildUnexpectedNotFoundCopy(origin, notFoundPath, notFoundRes) {
 
   if (statusCode === 200 && (!contentType || contentType.includes('html'))) {
     return {
+      title: `Unknown routes return HTTP ${statusCode} instead of 404`,
       description:
         'Requesting a nonexistent path returned HTTP 200. On static/SPA hosts (e.g., Vite + Vercel catch-all rewrites), unknown paths serve index.html with 200 OK—treat as expected for client-routed SPAs or configure server/edge-level 404 status handling.',
       remediation_hint:
@@ -58,6 +60,7 @@ function buildUnexpectedNotFoundCopy(origin, notFoundPath, notFoundRes) {
   }
 
   return {
+    title: `Unknown routes return HTTP ${statusCode} instead of 404`,
     description: `Requesting a nonexistent path returned HTTP ${statusCode} instead of 404. Ensure unknown API or application routes fall through to an explicit 404 handler instead of returning ${statusCode}.`,
     remediation_hint: `Configure an explicit server- or edge-level 404 handler for unknown paths so unmatched routes return HTTP 404 instead of ${statusCode}.`,
     ai_fix_prompt: `Unknown path ${origin}${notFoundPath} returned HTTP ${statusCode} instead of 404. Inspect your backend/edge router and error middleware so unmatched routes return an explicit HTTP 404 Not Found response instead of ${statusCode}.`,
@@ -283,7 +286,7 @@ export async function auditTrustAndLegal(liveUrl) {
       findings.push({
         module: 'liveProbe',
         severity: 'low',
-        title: `Unknown routes return HTTP ${notFoundRes.statusCode} instead of 404`,
+        title: notFoundCopy.title,
         description: notFoundCopy.description,
         target_location: `${origin}${notFoundPath}`,
         remediation_hint: notFoundCopy.remediation_hint,
