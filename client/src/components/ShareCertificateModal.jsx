@@ -17,6 +17,7 @@ import {
   downloadCertificatePng,
   renderCertificatePngBlob,
 } from '../lib/certificateCanvas';
+import BadgeSnippetPanel from './BadgeSnippetPanel';
 
 function buildFallbackCertificate(scan, projectName, origin) {
   if (!scan?.public_slug) return null;
@@ -95,8 +96,6 @@ export default function ShareCertificateModal({
   projectName,
   publicBadgeUrl,
   readmeBadgeMarkdown,
-  onCopyBadge,
-  badgeCopied,
 }) {
   const [fetchedCertificate, setFetchedCertificate] = useState(null);
   const [loadedToken, setLoadedToken] = useState('');
@@ -449,28 +448,16 @@ export default function ShareCertificateModal({
             </div>
           </div>
 
-          {/* GitHub README Badge */}
-          {readmeBadgeMarkdown && (
-            <div className="space-y-2 pt-2 border-t border-zinc-800">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  {publicBadgeUrl && (
-                    <img src={publicBadgeUrl} alt="ShipCheck Audit Badge" className="h-5" />
-                  )}
-                  <span className="text-xs font-medium text-zinc-300">GitHub README Badge</span>
-                </div>
-                <button
-                  type="button"
-                  onClick={onCopyBadge}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-zinc-800 hover:bg-zinc-700 text-[11px] font-medium text-zinc-200 cursor-pointer"
-                >
-                  {badgeCopied ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
-                  {badgeCopied ? 'Copied!' : 'Copy Badge Markdown'}
-                </button>
-              </div>
-              <code className="block w-full whitespace-nowrap overflow-x-auto rounded-lg bg-zinc-950 border border-zinc-800 px-3 py-2 text-[11px] font-mono text-emerald-300">
-                {readmeBadgeMarkdown}
-              </code>
+          {/* Readiness Badge & Embeds */}
+          {(publicBadgeUrl || readmeBadgeMarkdown) && (
+            <div className="pt-2 border-t border-zinc-800">
+              <BadgeSnippetPanel
+                badgeSvgUrl={publicBadgeUrl || `${origin}/api/badge/${certificate.token}.svg`}
+                certificateUrl={directCertUrl}
+                readmeMarkdown={readmeBadgeMarkdown}
+                title="GitHub README Badge & Embeds"
+                boxBgClass="bg-zinc-950"
+              />
             </div>
           )}
 

@@ -78,6 +78,7 @@ import { LoadLatencyChart, HistoryScoreChart } from './AuditCharts';
 import FixPrModal from './FixPrModal';
 import AskShipCheckDrawer from './AskShipCheckDrawer';
 import ShareCertificateModal from './ShareCertificateModal';
+import BadgeSnippetPanel from './BadgeSnippetPanel';
 
 const LOAD_TEST_PRESETS = [
   { name: 'Light', connections: 10, duration: 5 },
@@ -2662,6 +2663,43 @@ export default function AuditWorkspace({
       ? `[![ShipCheck Audit](${publicBadgeUrl})](${publicCertificateUrl})`
       : '';
 
+  const scanScopeBadge = (() => {
+    if (!activeScan) return null;
+    const isApk = String(activeScan.target_repo || '').startsWith('apk:');
+    if (isApk) {
+      return {
+        label: 'Android APK Audit',
+        classes: 'bg-purple-500/10 text-purple-300 border-purple-500/35',
+      };
+    }
+    const hasCode =
+      Boolean(activeScan.target_repo) ||
+      (activeScan.code_score !== null && activeScan.code_score !== undefined);
+    const hasLive =
+      Boolean(activeScan.target_url) ||
+      (activeScan.live_score !== null && activeScan.live_score !== undefined);
+
+    if (hasCode && hasLive) {
+      return {
+        label: 'Full Audit (Code + Live)',
+        classes: 'bg-teal-500/10 text-teal-300 border-teal-500/35',
+      };
+    }
+    if (hasLive) {
+      return {
+        label: 'Live URL Only',
+        classes: 'bg-amber-500/10 text-amber-300 border-amber-500/35',
+      };
+    }
+    if (hasCode) {
+      return {
+        label: 'Code Only',
+        classes: 'bg-sky-500/10 text-sky-300 border-sky-500/35',
+      };
+    }
+    return null;
+  })();
+
   const hasReportContent = Boolean(activeScan || loadingProjectReport);
   const effectiveMobilePanel = !hasReportContent ? 'setup' : mobilePanel;
 
@@ -4737,6 +4775,13 @@ export default function AuditWorkspace({
                       <h3 className="text-lg sm:text-xl font-bold text-zinc-100 sm:hidden truncate">
                         {activeScan.project_name}
                       </h3>
+                      {scanScopeBadge && (
+                        <span
+                          className={`sm:hidden inline-flex items-center text-[10px] font-mono font-semibold px-2 py-0.5 rounded-full border mt-1 ${scanScopeBadge.classes}`}
+                        >
+                          {scanScopeBadge.label}
+                        </span>
+                      )}
                     </div>
                     <div className="sm:hidden text-right shrink-0">
                       <div className="text-2xl font-extrabold font-mono tabular-nums text-zinc-100 leading-none">
@@ -4961,18 +5006,26 @@ export default function AuditWorkspace({
                       {reachabilityError}
                     </p>
                   )}
-                  {(() => {
-                    const sourceParts = [
-                      activeScan.target_repo ? `Repo: ${activeScan.target_repo}` : '',
-                      activeScan.target_url ? `Live: ${activeScan.target_url}` : '',
-                    ].filter(Boolean);
-                    if (sourceParts.length === 0) return null;
-                    return (
-                      <p className="text-xs text-zinc-500 mt-2 sm:mt-0.5 break-all">
-                        {sourceParts.join(' · ')}
-                      </p>
-                    );
-                  })()}
+                  {(activeScan.target_repo || activeScan.target_url) && (
+                    <div className="mt-2 sm:mt-1 space-y-0.5 text-xs text-zinc-500">
+                      {activeScan.target_repo && (
+                        <p className="break-words">
+                          <span className="text-zinc-400">Repo:</span>{' '}
+                          <span className="font-mono sm:whitespace-nowrap">
+                            {activeScan.target_repo}
+                          </span>
+                        </p>
+                      )}
+                      {activeScan.target_url && (
+                        <p className="break-words">
+                          <span className="text-zinc-400">Live:</span>{' '}
+                          <span className="font-mono sm:whitespace-nowrap">
+                            {activeScan.target_url}
+                          </span>
+                        </p>
+                      )}
+                    </div>
+                  )}
                   {activeScan.created_at && (
                     <p className="text-[11px] text-zinc-500 mt-0.5">
                       Audited {formatScanTimestamp(activeScan.created_at, { includeYear: true })}
@@ -4996,14 +5049,23 @@ export default function AuditWorkspace({
                         <span className="text-sm text-zinc-500">/100</span>
                       </div>
                     </div>
-                    {verdictBadge && (
-                      <span
-                        className={`inline-flex items-center gap-1 text-[11px] font-mono font-semibold px-2.5 py-0.5 rounded-full border mt-1 ${verdictBadge.classes}`}
-                      >
-                        <verdictBadge.Icon className="w-3 h-3" />
-                        {verdictBadge.label}
-                      </span>
-                    )}
+                    <div className="flex flex-wrap items-center justify-end gap-1.5 mt-1">
+                      {scanScopeBadge && (
+                        <span
+                          className={`inline-flex items-center text-[11px] font-mono font-semibold px-2.5 py-0.5 rounded-full border ${scanScopeBadge.classes}`}
+                        >
+                          {scanScopeBadge.label}
+                        </span>
+                      )}
+                      {verdictBadge && (
+                        <span
+                          className={`inline-flex items-center gap-1 text-[11px] font-mono font-semibold px-2.5 py-0.5 rounded-full border ${verdictBadge.classes}`}
+                        >
+                          <verdictBadge.Icon className="w-3 h-3" />
+                          {verdictBadge.label}
+                        </span>
+                      )}
+                    </div>
                   </div>
                 </div>
               </div>
@@ -5013,14 +5075,24 @@ export default function AuditWorkspace({
                 <div className="bg-zinc-950 rounded-lg p-3 border border-zinc-800/80">
                   <p className="text-[11px] text-zinc-400">Code Security Score</p>
                   <p className="text-lg font-mono tabular-nums font-bold text-zinc-100">
-                    {activeScan.code_score !== null ? `${activeScan.code_score}/100` : 'N/A'}
+                    {activeScan.code_score !== null && activeScan.code_score !== undefined
+                      ? `${activeScan.code_score}/100`
+                      : 'N/A'}
                   </p>
+                  {(activeScan.code_score === null || activeScan.code_score === undefined) && (
+                    <p className="text-[10px] text-zinc-500 mt-0.5">No repo/ZIP scanned</p>
+                  )}
                 </div>
                 <div className="bg-zinc-950 rounded-lg p-3 border border-zinc-800/80">
                   <p className="text-[11px] text-zinc-400">Live Edge & Trust</p>
                   <p className="text-lg font-mono tabular-nums font-bold text-zinc-100">
-                    {activeScan.live_score !== null ? `${activeScan.live_score}/100` : 'N/A'}
+                    {activeScan.live_score !== null && activeScan.live_score !== undefined
+                      ? `${activeScan.live_score}/100`
+                      : 'N/A'}
                   </p>
+                  {(activeScan.live_score === null || activeScan.live_score === undefined) && (
+                    <p className="text-[10px] text-zinc-500 mt-0.5">No live URL scanned</p>
+                  )}
                 </div>
                 <div className="bg-zinc-950 rounded-lg p-3 border border-zinc-800/80">
                   <p className="text-[11px] text-zinc-400">Critical / High</p>
@@ -5091,11 +5163,11 @@ export default function AuditWorkspace({
                           </div>
                         </div>
 
-                        {/* Desktop Single-Line Attack Surface Strip */}
-                        <div className="hidden sm:flex flex-wrap items-center gap-2">
-                          <span className="inline-flex items-center gap-1 font-semibold text-zinc-200">
+                        {/* Desktop Single-Line / Clean-Wrap Attack Surface Strip */}
+                        <div className="hidden sm:flex flex-wrap items-center gap-x-2 gap-y-1.5">
+                          <span className="inline-flex items-center gap-1 font-semibold text-zinc-200 mr-0.5">
                             <Shield className="w-3.5 h-3.5 text-emerald-400" />
-                            Attack Surface:
+                            Attack Surface
                           </span>
                           <span
                             className={`px-2 py-0.5 rounded font-mono border ${
@@ -5108,19 +5180,19 @@ export default function AuditWorkspace({
                               ? 'Verified Deep (PRO)'
                               : 'Passive'}
                           </span>
-                          <span className="text-zinc-400 font-mono tabular-nums">
+                          <span className="px-2 py-0.5 rounded bg-zinc-900/80 border border-zinc-800/90 text-zinc-300 font-mono tabular-nums">
                             Leaks/Maps: {attackSurface.leakFuzzer?.checkedPaths ?? 0} paths ·{' '}
                             {attackSurface.leakFuzzer?.sourceMapsChecked ?? 0} maps
                           </span>
-                          <span className="text-zinc-400 font-mono tabular-nums">
-                            · CORS: {attackSurface.cors?.issuesCount ?? 0} issues
+                          <span className="px-2 py-0.5 rounded bg-zinc-900/80 border border-zinc-800/90 text-zinc-300 font-mono tabular-nums">
+                            CORS: {attackSurface.cors?.issuesCount ?? 0} issues
                           </span>
-                          <span className="text-zinc-400 font-mono tabular-nums">
-                            · Cookies: {attackSurface.cookies?.inspectedCount ?? 0} inspected (
+                          <span className="px-2 py-0.5 rounded bg-zinc-900/80 border border-zinc-800/90 text-zinc-300 font-mono tabular-nums">
+                            Cookies: {attackSurface.cookies?.inspectedCount ?? 0} inspected (
                             {attackSurface.cookies?.issuesCount ?? 0} issues)
                           </span>
-                          <span className="text-zinc-400 font-mono tabular-nums">
-                            · JWT: {attackSurface.jwt?.inspected ? 'Inspected' : 'Not tested'}
+                          <span className="px-2 py-0.5 rounded bg-zinc-900/80 border border-zinc-800/90 text-zinc-300 font-mono tabular-nums">
+                            JWT: {attackSurface.jwt?.inspected ? 'Inspected' : 'Not tested'}
                           </span>
                         </div>
                       </>
@@ -5310,33 +5382,14 @@ export default function AuditWorkspace({
                       </code>
                     </div>
 
-                    <div className="space-y-2 pt-2.5 border-t border-zinc-800/80">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="flex items-center gap-2">
-                          <img src={publicBadgeUrl} alt="ShipCheck Audit Badge" className="h-5" />
-                          <span className="text-[11px] text-zinc-400">GitHub README Badge</span>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => handleCopyShareText(readmeBadgeMarkdown, 'badge')}
-                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-zinc-800 hover:bg-zinc-700 text-[11px] font-medium text-zinc-200 cursor-pointer"
-                        >
-                          {copiedShareType === 'badge' ? (
-                            <>
-                              <Check className="w-3 h-3 text-emerald-400" />
-                              Copied!
-                            </>
-                          ) : (
-                            <>
-                              <Copy className="w-3 h-3" />
-                              Copy Badge Markdown
-                            </>
-                          )}
-                        </button>
-                      </div>
-                      <code className="block w-full whitespace-nowrap overflow-x-auto rounded-lg bg-zinc-900 border border-zinc-800 px-2.5 py-1.5 text-[11px] font-mono text-emerald-300">
-                        {readmeBadgeMarkdown}
-                      </code>
+                    <div className="pt-2.5 border-t border-zinc-800/80">
+                      <BadgeSnippetPanel
+                        badgeSvgUrl={publicBadgeUrl}
+                        certificateUrl={publicCertificateUrl}
+                        readmeMarkdown={readmeBadgeMarkdown}
+                        title="GitHub README Badge & Embeds"
+                        boxBgClass="bg-zinc-900"
+                      />
                     </div>
                   </div>
                 )}
@@ -6138,8 +6191,6 @@ export default function AuditWorkspace({
         projectName={activeReportProjectName}
         publicBadgeUrl={publicBadgeUrl}
         readmeBadgeMarkdown={readmeBadgeMarkdown}
-        onCopyBadge={() => handleCopyShareText(readmeBadgeMarkdown, 'badge')}
-        badgeCopied={copiedShareType === 'badge'}
       />
       </div>
     </>

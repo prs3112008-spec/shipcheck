@@ -413,8 +413,8 @@ export default function CertificateView({ token, onNavigate, footer }) {
                       <AlertTriangle className="w-4 h-4 text-zinc-500 shrink-0 mt-0.5" />
                       <p className="text-xs text-zinc-400 leading-relaxed">{certificate.disclaimer}</p>
                     </div>
-                    <div className="hidden print:block text-[10px] font-mono text-zinc-600 pl-6 space-y-0.5 break-all">
-                      <p>Verify live snapshot: {verifyHref}</p>
+                    <div className="hidden print:block print:text-[8.5px] text-[9px] leading-tight font-mono text-zinc-600 pl-6 space-y-0.5">
+                      <p className="whitespace-nowrap">Verify live snapshot: {verifyHref}</p>
                       <p>Public auditor: {siteInfo.url}</p>
                     </div>
                   </div>
