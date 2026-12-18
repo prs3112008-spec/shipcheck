@@ -55,6 +55,11 @@ const fixtureServer = http.createServer((request, response) => {
   const hostHeader = String(request.headers['x-test-host'] || '');
 
   if (pathname === '/shipcheck-nonexistent-route-404-probe') {
+    if (hostHeader === 'coldstart-api.onrender.com') {
+      response.writeHead(503, { 'Content-Type': 'application/json; charset=utf-8' });
+      response.end('{"error":"Service Unavailable"}');
+      return;
+    }
     response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
     response.end('<!doctype html><html><body>SPA Fallback</body></html>');
     return;
@@ -124,6 +129,21 @@ test('auditTrustAndLegal parses reversed meta tags and avoids misleading SPA Rea
   assert.match(soft404.remediation_hint, /server\/edge-level 404/i);
   assert.match(soft404.ai_fix_prompt, /vercel\.json/i);
   assert.match(soft404.ai_fix_prompt, /Do NOT assume a client-side React Router/i);
+});
+
+test('auditTrustAndLegal tailors 503 unknown-route guidance toward cold-start and uptime logs instead of SPA rewrites', async () => {
+  const result = await auditTrustAndLegal('https://coldstart-api.onrender.com/');
+
+  assert.equal(result.checks.hasCustom404, false);
+  const unavailable503 = result.findings.find((f) =>
+    f.title.includes('Unknown routes return HTTP 503 instead of 404')
+  );
+  assert.ok(unavailable503);
+  assert.match(unavailable503.description, /cold-starting|unavailable/i);
+  assert.match(unavailable503.remediation_hint, /health\/uptime logs|cold-start/i);
+  assert.match(unavailable503.ai_fix_prompt, /cold-start|uptime logs|spin-down/i);
+  assert.doesNotMatch(unavailable503.remediation_hint, /React Router|catch-all 200 rewrite/i);
+  assert.doesNotMatch(unavailable503.ai_fix_prompt, /catch-all rewrites in vercel\.json/i);
 });
 
 test('auditEdgeAndHeaders suppresses Cloudflare warning on .vercel.app and .onrender.com hosts', async () => {

@@ -17,6 +17,7 @@ import {
   ArrowLeft,
   Settings,
   X,
+  Menu,
 } from 'lucide-react';
 import { API_BASE, apiRequest, getStoredToken, setStoredToken } from './lib/api';
 import BlueprintWorkspace from './components/BlueprintWorkspace';
@@ -165,8 +166,9 @@ export default function App() {
   const [billing, setBilling] = useState(null);
   const [upgradeDetail, setUpgradeDetail] = useState(null);
   const [checkingSession, setCheckingSession] = useState(
-    !publicSlug && !isPublicInfoRoute && isKnownRoute
+    !publicSlug && !certificateToken && !isPublicInfoRoute && isKnownRoute
   );
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [activeTab, setActiveTab] = useState(() =>
     normalizedPath === '/blueprint' ? 'blueprint' : 'audit'
   ); // 'audit' | 'blueprint'
@@ -224,7 +226,14 @@ export default function App() {
     function handlePopState() {
       const nextNormalized = normalizePathname(window.location.pathname);
       setCurrentPath(window.location.pathname);
-      if (nextNormalized === '/history') {
+      setMobileMenuOpen(false);
+      if (nextNormalized === '/') {
+        setUnauthView('landing');
+        setAuthView('auth');
+        setAuthError('');
+        setActiveTab('audit');
+        setAuditInitialSubTab('audit');
+      } else if (nextNormalized === '/history') {
         setActiveTab('audit');
         setAuditInitialSubTab('history');
       } else if (nextNormalized === '/audit') {
@@ -293,7 +302,7 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (publicSlug || isPublicInfoRoute || !isKnownRoute) return undefined;
+    if (publicSlug || certificateToken || isPublicInfoRoute || !isKnownRoute) return undefined;
     const state = healthProbeRef.current;
     state.active = true;
     runHealthProbe();
@@ -304,7 +313,7 @@ export default function App() {
       if (state.timeoutTimer) clearTimeout(state.timeoutTimer);
       if (state.abortController) state.abortController.abort();
     };
-  }, [publicSlug, isPublicInfoRoute, isKnownRoute, runHealthProbe]);
+  }, [publicSlug, certificateToken, isPublicInfoRoute, isKnownRoute, runHealthProbe]);
 
   function handleRetryHealth() {
     setColdStartBannerDismissed(false);
@@ -339,7 +348,7 @@ export default function App() {
     ) : null;
 
   useEffect(() => {
-    if (publicSlug) return undefined;
+    if (publicSlug || certificateToken) return undefined;
 
     function handleAuthExpired(event) {
       setStoredToken('');
@@ -363,7 +372,7 @@ export default function App() {
       window.removeEventListener('shipcheck:auth-expired', handleAuthExpired);
       window.removeEventListener('shipcheck:upgrade-required', handleUpgradeRequired);
     };
-  }, [publicSlug]);
+  }, [publicSlug, certificateToken]);
 
   const refreshBilling = useCallback(async () => {
     if (!getStoredToken()) {
@@ -397,7 +406,7 @@ export default function App() {
   }, [user?.id]);
 
   useEffect(() => {
-    if (publicSlug || isPublicInfoRoute || !isKnownRoute) return;
+    if (publicSlug || certificateToken || isPublicInfoRoute || !isKnownRoute) return;
     let active = true;
     const token = getStoredToken();
 
@@ -421,12 +430,28 @@ export default function App() {
     return () => {
       active = false;
     };
-  }, [publicSlug, isPublicInfoRoute, isKnownRoute]);
+  }, [publicSlug, certificateToken, isPublicInfoRoute, isKnownRoute]);
+
+  useEffect(() => {
+    if (!mobileMenuOpen) return undefined;
+    function onKeyDown(e) {
+      if (e.key === 'Escape') setMobileMenuOpen(false);
+    }
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [mobileMenuOpen]);
 
   function navigateTo(path) {
     if (typeof window === 'undefined') return;
     const normalized = normalizePathname(path);
-    if (
+    setMobileMenuOpen(false);
+    if (normalized === '/') {
+      setUnauthView('landing');
+      setAuthView('auth');
+      setAuthError('');
+      setActiveTab('audit');
+      setAuditInitialSubTab('audit');
+    } else if (
       !user &&
       (normalized === '/settings' ||
         normalized === '/admin' ||
@@ -443,14 +468,14 @@ export default function App() {
       setAuditInitialSubTab('history');
     } else if (normalized === '/audit') {
       setActiveTab('audit');
-      setAuditInitialSubTab((prev) => (prev === 'history' ? 'audit' : prev));
+      setAuditInitialSubTab('audit');
     } else if (normalized === '/blueprint') {
       setActiveTab('blueprint');
     }
-    if (window.location.pathname !== path) {
-      window.history.pushState({}, '', path);
+    if (window.location.pathname !== normalized) {
+      window.history.pushState({}, '', normalized);
     }
-    setCurrentPath(path);
+    setCurrentPath(normalized);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }
 
@@ -1282,7 +1307,175 @@ export default function App() {
       {coldStartBanner}
       {/* Top Navbar */}
       <header className="border-b border-zinc-800 bg-zinc-900/90 backdrop-blur sticky top-0 z-20">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 min-h-14 py-2 flex flex-wrap items-center justify-between gap-3">
+        {/* Mobile Compact Header (< lg) */}
+        <div className="flex lg:hidden items-center justify-between h-14 px-4 gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <div className="w-8 h-8 rounded-lg bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center text-emerald-400 shrink-0">
+              <Terminal className="w-4 h-4" />
+            </div>
+            <span className="font-bold text-base tracking-tight text-zinc-100 truncate">
+              Ship<span className="text-emerald-400">Check</span>
+            </span>
+            <span
+              aria-live="polite"
+              title={
+                serverStatus === 'online'
+                  ? 'API Online'
+                  : serverStatus === 'offline'
+                    ? 'API Offline'
+                    : serverStatus === 'waking'
+                      ? 'Waking up audit engine...'
+                      : 'Checking API health...'
+              }
+              className={`inline-flex items-center gap-1 whitespace-nowrap text-[10px] font-medium px-1.5 py-0.5 rounded-full border shrink-0 ${
+                serverStatus === 'online'
+                  ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30'
+                  : serverStatus === 'offline'
+                    ? 'bg-red-500/10 text-red-300 border-red-500/30'
+                    : serverStatus === 'waking'
+                      ? 'bg-amber-500/10 text-amber-300 border-amber-500/30'
+                      : 'bg-zinc-900 text-zinc-400 border-zinc-800'
+              }`}
+            >
+              <span
+                className={`w-1.5 h-1.5 rounded-full ${
+                  serverStatus === 'online'
+                    ? 'bg-emerald-400'
+                    : serverStatus === 'offline'
+                      ? 'bg-red-400'
+                      : serverStatus === 'waking'
+                        ? 'bg-amber-400 animate-pulse'
+                        : 'bg-zinc-400 animate-pulse'
+                }`}
+              />
+              {serverStatus === 'online'
+                ? 'Online'
+                : serverStatus === 'offline'
+                  ? 'Offline'
+                  : serverStatus === 'waking'
+                    ? 'Waking'
+                    : 'Checking'}
+            </span>
+            {serverStatus === 'offline' && (
+              <button
+                type="button"
+                onClick={handleRetryHealth}
+                className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 text-zinc-200 transition cursor-pointer shrink-0"
+              >
+                Retry
+              </button>
+            )}
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            {billing && (
+              <button
+                type="button"
+                onClick={() => navigateTo('/settings')}
+                title="View plan limits & monthly usage"
+                className={`text-[10px] font-mono uppercase px-2 py-0.5 rounded border font-semibold transition cursor-pointer ${
+                  billing.plan === 'pro'
+                    ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30 hover:bg-emerald-500/25'
+                    : 'bg-zinc-800 text-zinc-300 border-zinc-700 hover:bg-zinc-700'
+                }`}
+              >
+                {billing.plan === 'pro' ? 'PRO' : 'FREE'}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen((prev) => !prev)}
+              aria-expanded={mobileMenuOpen}
+              aria-controls="mobile-workspace-menu"
+              aria-label={mobileMenuOpen ? 'Close navigation menu' : 'Open navigation menu'}
+              className="inline-flex items-center justify-center w-9 h-9 rounded-lg bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 text-zinc-200 transition cursor-pointer"
+            >
+              {mobileMenuOpen ? <X className="w-4 h-4" /> : <Menu className="w-4 h-4" />}
+            </button>
+          </div>
+        </div>
+
+        {/* Mobile Slide-Down Drawer (< lg) */}
+        {mobileMenuOpen && (
+          <div
+            id="mobile-workspace-menu"
+            className="lg:hidden border-t border-zinc-800 bg-zinc-950/95 px-4 py-3 space-y-3"
+          >
+            <nav aria-label="Workspace mode switcher" className="grid grid-cols-2 gap-1.5 bg-zinc-900 p-1 rounded-xl border border-zinc-800">
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveTab('audit');
+                  setAuditInitialSubTab('audit');
+                  navigateTo('/audit');
+                }}
+                className={`flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold transition cursor-pointer ${
+                  effectiveActiveTab === 'audit'
+                    ? 'bg-emerald-500 text-zinc-950'
+                    : 'text-zinc-300 hover:text-zinc-100'
+                }`}
+              >
+                <ShieldCheck className="w-3.5 h-3.5" />
+                Pre-Launch Audit
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveTab('blueprint');
+                  navigateTo('/blueprint');
+                }}
+                className={`flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold transition cursor-pointer ${
+                  effectiveActiveTab === 'blueprint'
+                    ? 'bg-emerald-500 text-zinc-950'
+                    : 'text-zinc-300 hover:text-zinc-100'
+                }`}
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                6-Doc Blueprint
+              </button>
+            </nav>
+
+            <div className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg bg-zinc-900 border border-zinc-800 text-xs text-zinc-400">
+              <span className="truncate">{user.email}</span>
+              <span className="text-[10px] font-mono text-zinc-500 shrink-0">v5.1.0</span>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {billing?.role === 'admin' && (
+                <button
+                  type="button"
+                  onClick={() => navigateTo('/admin')}
+                  className="flex-1 min-w-[90px] inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/30 text-xs font-semibold text-amber-300 transition cursor-pointer"
+                >
+                  Admin
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => navigateTo('/settings')}
+                className="flex-1 min-w-[110px] inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 text-xs font-medium text-zinc-200 transition cursor-pointer"
+              >
+                <Settings className="w-3.5 h-3.5 text-zinc-300" />
+                Settings
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  handleLogout();
+                }}
+                className="flex-1 min-w-[110px] inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 text-xs font-medium text-zinc-300 transition cursor-pointer"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                Sign Out
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Desktop Header (>= lg, preserved) */}
+        <div className="hidden lg:flex max-w-7xl mx-auto px-4 sm:px-6 min-h-14 py-2 flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-3 sm:gap-5">
             <div className="flex items-center gap-2">
               <div className="w-8 h-8 rounded-lg bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center text-emerald-400 shrink-0">

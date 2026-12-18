@@ -468,7 +468,7 @@ export default function ShareCertificateModal({
                   {badgeCopied ? 'Copied!' : 'Copy Badge Markdown'}
                 </button>
               </div>
-              <code className="block w-full overflow-x-auto rounded-lg bg-zinc-950 border border-zinc-800 px-3 py-2 text-[11px] font-mono text-emerald-300">
+              <code className="block w-full whitespace-nowrap overflow-x-auto rounded-lg bg-zinc-950 border border-zinc-800 px-3 py-2 text-[11px] font-mono text-emerald-300">
                 {readmeBadgeMarkdown}
               </code>
             </div>

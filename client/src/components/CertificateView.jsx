@@ -20,6 +20,7 @@ import { downloadCertificatePng } from '../lib/certificateCanvas';
 
 const DEFAULT_PUBLIC_SITE_URL = 'https://shipcheck-sigma.vercel.app';
 const DEFAULT_PUBLIC_SITE_HOST = 'shipcheck-sigma.vercel.app';
+const DEFAULT_DOCUMENT_TITLE = 'ShipCheck — Pre-Launch Security & Readiness Auditor';
 
 function resolvePublicSiteInfo(certificate) {
   const candidates = [
@@ -106,6 +107,16 @@ export default function CertificateView({ token, onNavigate, footer }) {
   const [downloadingPng, setDownloadingPng] = useState(false);
 
   useEffect(() => {
+    if (typeof document === 'undefined') return undefined;
+    document.title = certificate?.projectName
+      ? `${certificate.projectName} — ShipCheck Readiness Certificate`
+      : 'ShipCheck Readiness Certificate';
+    return () => {
+      document.title = DEFAULT_DOCUMENT_TITLE;
+    };
+  }, [certificate?.projectName]);
+
+  useEffect(() => {
     let active = true;
     async function load() {
       setLoading(true);
@@ -176,10 +187,11 @@ export default function CertificateView({ token, onNavigate, footer }) {
               <button
                 type="button"
                 onClick={() => window.print()}
-                className="inline-flex items-center gap-1.5 text-xs font-medium px-3 py-2 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-zinc-200 transition-colors cursor-pointer"
+                className="inline-flex items-center gap-1.5 text-xs font-medium px-2.5 sm:px-3 py-2 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-zinc-200 transition-colors cursor-pointer"
               >
                 <Printer className="w-3.5 h-3.5" />
-                Print / Save PDF
+                <span className="hidden sm:inline">Print / Save PDF</span>
+                <span className="sm:hidden">PDF</span>
               </button>
             )}
             <a
@@ -190,9 +202,9 @@ export default function CertificateView({ token, onNavigate, footer }) {
                   onNavigate('/');
                 }
               }}
-              className="inline-flex items-center gap-1.5 text-xs font-semibold px-3.5 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-zinc-950 transition-colors"
+              className="inline-flex items-center gap-1.5 text-xs font-semibold px-3 sm:px-3.5 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-zinc-950 transition-colors whitespace-nowrap"
             >
-              Audit your app free
+              Audit Your App Free
               <ArrowRight className="w-3.5 h-3.5" />
             </a>
           </div>
@@ -381,9 +393,13 @@ export default function CertificateView({ token, onNavigate, footer }) {
                     </div>
 
                     <a
-                      href={siteInfo.url}
-                      target="_blank"
-                      rel="noopener noreferrer"
+                      href="/"
+                      onClick={(e) => {
+                        if (onNavigate) {
+                          e.preventDefault();
+                          onNavigate('/');
+                        }
+                      }}
                       className="inline-flex items-center gap-1.5 text-[11px] font-mono text-emerald-400 hover:text-emerald-300 transition-colors"
                     >
                       <span>Verified by ShipCheck · {siteInfo.host}</span>
@@ -397,9 +413,10 @@ export default function CertificateView({ token, onNavigate, footer }) {
                       <AlertTriangle className="w-4 h-4 text-zinc-500 shrink-0 mt-0.5" />
                       <p className="text-xs text-zinc-400 leading-relaxed">{certificate.disclaimer}</p>
                     </div>
-                    <p className="hidden print:block text-[10px] font-mono text-zinc-600 pl-6 break-all">
-                      Verify live snapshot: {verifyHref} · Public auditor: {siteInfo.url}
-                    </p>
+                    <div className="hidden print:block text-[10px] font-mono text-zinc-600 pl-6 space-y-0.5 break-all">
+                      <p>Verify live snapshot: {verifyHref}</p>
+                      <p>Public auditor: {siteInfo.url}</p>
+                    </div>
                   </div>
                 </>
               );

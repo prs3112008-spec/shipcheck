@@ -526,9 +526,15 @@ export default function AuditWorkspace({
   const [selectedProjectId, setSelectedProjectId] = useState('');
   const [localAuditSubTab, setLocalAuditSubTab] = useState(initialSubTab || 'audit');
   const activeAuditSubTab = controlledSubTab || localAuditSubTab;
+  const [mobilePanel, setMobilePanel] = useState(() =>
+    initialSubTab === 'history' || initialSubTab === 'cicd' ? 'setup' : 'report'
+  );
 
   function setActiveAuditSubTab(nextTab) {
     setLocalAuditSubTab(nextTab);
+    if (nextTab !== 'audit') {
+      setMobilePanel('setup');
+    }
     if (typeof onSubTabChange === 'function') {
       onSubTabChange(nextTab);
     }
@@ -759,6 +765,7 @@ export default function AuditWorkspace({
   const [runningMonitor, setRunningMonitor] = useState(false);
   const [monitorFeedback, setMonitorFeedback] = useState(null);
   const [expandedDiffKeys, setExpandedDiffKeys] = useState({});
+  const [expandedPromptKeys, setExpandedPromptKeys] = useState({});
   const [copiedDiffKey, setCopiedDiffKey] = useState('');
   const [fixPrRequest, setFixPrRequest] = useState(null);
   const [fixPrHistory, setFixPrHistory] = useState([]);
@@ -915,6 +922,7 @@ export default function AuditWorkspace({
 
   function activateScan(scan) {
     setActiveScan(scan);
+    setExpandedPromptKeys({});
     if (!scan?.id) {
       setCheckedFindingKeys([]);
       return;
@@ -1216,6 +1224,7 @@ export default function AuditWorkspace({
     setSuggestionPriorityFilter('all');
     setHideCheckedFindings(false);
     setExpandedDiffKeys({});
+    setExpandedPromptKeys({});
     setActiveConfigKey('');
     setLastFixPrBanner(null);
     setFixPrRequest(null);
@@ -1672,6 +1681,7 @@ export default function AuditWorkspace({
       }
 
       activateScan(data.scan);
+      setMobilePanel('report');
       const completedProjectName =
         data?.scan?.project_name && data.scan.project_name !== 'Untitled Project'
           ? data.scan.project_name
@@ -1709,6 +1719,7 @@ export default function AuditWorkspace({
     try {
       const data = await apiRequest(`/api/scans/${scanId}`);
       activateScan(data.scan);
+      setMobilePanel('report');
       setSeverityFilter('all');
     } catch (err) {
       setError(err.message);
@@ -1728,6 +1739,13 @@ export default function AuditWorkspace({
 
   function handleTogglePatchDiff(key) {
     setExpandedDiffKeys((prev) => ({
+      ...prev,
+      [key]: !prev[key],
+    }));
+  }
+
+  function handleTogglePrompt(key) {
+    setExpandedPromptKeys((prev) => ({
       ...prev,
       [key]: !prev[key],
     }));
@@ -2644,10 +2662,58 @@ export default function AuditWorkspace({
       ? `[![ShipCheck Audit](${publicBadgeUrl})](${publicCertificateUrl})`
       : '';
 
+  const hasReportContent = Boolean(activeScan || loadingProjectReport);
+  const effectiveMobilePanel = !hasReportContent ? 'setup' : mobilePanel;
+
   return (
-    <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-      {/* Left Column: Project Selector, Domain Verify & Scan Runner */}
-      <div className="lg:col-span-5 space-y-6">
+    <>
+      {/* Mobile View Switcher (< lg): Keep Launch Readiness Report high on screen */}
+      <div className="lg:hidden mb-4 flex items-center gap-1.5 bg-zinc-900 border border-zinc-800 rounded-xl p-1">
+        <button
+          type="button"
+          onClick={() => setMobilePanel('report')}
+          disabled={!hasReportContent}
+          className={`flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+            effectiveMobilePanel === 'report'
+              ? 'bg-emerald-500 text-zinc-950'
+              : 'text-zinc-300 hover:text-zinc-100'
+          }`}
+        >
+          <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+          <span>Report</span>
+          {activeScan && (
+            <span
+              className={`text-[10px] font-mono tabular-nums px-1.5 py-0.5 rounded-full ${
+                effectiveMobilePanel === 'report'
+                  ? 'bg-zinc-950/20 text-zinc-950'
+                  : 'bg-zinc-800 text-emerald-400'
+              }`}
+            >
+              {activeScan.overall_score}/100
+            </span>
+          )}
+        </button>
+        <button
+          type="button"
+          onClick={() => setMobilePanel('setup')}
+          className={`flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold transition cursor-pointer ${
+            effectiveMobilePanel === 'setup'
+              ? 'bg-emerald-500 text-zinc-950'
+              : 'text-zinc-300 hover:text-zinc-100'
+          }`}
+        >
+          <Play className="w-3.5 h-3.5 shrink-0" />
+          <span>Setup &amp; Tools</span>
+        </button>
+      </div>
+
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+        {/* Left Column: Project Selector, Domain Verify & Scan Runner */}
+        <div
+          className={`${
+            effectiveMobilePanel === 'setup' ? 'block' : 'hidden'
+          } lg:block lg:col-span-5 space-y-6`}
+        >
         {/* Saved Project Selector */}
         <div className="bg-zinc-900 border border-zinc-800 rounded-xl p-5 space-y-3">
           <div className="flex items-center justify-between gap-2">
@@ -2996,7 +3062,7 @@ export default function AuditWorkspace({
         <div
           role="tablist"
           aria-label="Audit workspace sections"
-          className="bg-zinc-950 border border-zinc-800 rounded-xl p-1 flex flex-wrap gap-1"
+          className="bg-zinc-950 border border-zinc-800 rounded-xl p-1 flex flex-nowrap items-center gap-1 overflow-x-auto no-scrollbar"
         >
           {[
             { key: 'audit', label: 'Audit' },
@@ -3013,7 +3079,7 @@ export default function AuditWorkspace({
                 role="tab"
                 aria-selected={isActive}
                 onClick={() => setActiveAuditSubTab(tab.key)}
-                className={`flex-1 min-w-fit inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium transition cursor-pointer ${
+                className={`shrink-0 whitespace-nowrap lg:flex-1 lg:min-w-fit inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium transition cursor-pointer ${
                   isActive
                     ? 'bg-zinc-800 text-zinc-100 font-semibold shadow-sm'
                     : 'text-zinc-400 hover:text-zinc-200 hover:bg-zinc-900/60'
@@ -4589,7 +4655,11 @@ export default function AuditWorkspace({
       </div>
 
       {/* Right Column: Launch Readiness Report */}
-      <div className="lg:col-span-7">
+      <div
+        className={`${
+          effectiveMobilePanel === 'report' ? 'block' : 'hidden'
+        } lg:block lg:col-span-7`}
+      >
         {loadingProjectReport ? (
           <div className="h-full min-h-[460px] bg-zinc-900/60 border border-zinc-800 rounded-xl flex flex-col items-center justify-center p-8 text-center">
             <Loader2 className="w-8 h-8 text-emerald-400 animate-spin mb-3" />
@@ -4658,19 +4728,46 @@ export default function AuditWorkspace({
               )}
 
             {/* Score Summary Card */}
-            <div className="bg-zinc-900 border border-zinc-800 rounded-xl p-5">
-              <div className="flex flex-wrap items-center justify-between gap-4">
-                <div>
-                  <p className="text-xs text-zinc-400">Launch Readiness Report</p>
-                  <div className="flex flex-wrap items-center gap-3">
-                    <h3 className="text-xl font-bold text-zinc-100">{activeScan.project_name}</h3>
-                    <div ref={exportMenuRef} className="relative inline-flex items-stretch">
+            <div className="bg-zinc-900 border border-zinc-800 rounded-xl p-4 sm:p-5">
+              <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center justify-between gap-4">
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-start justify-between gap-3 sm:block">
+                    <div className="min-w-0">
+                      <p className="text-xs text-zinc-400">Launch Readiness Report</p>
+                      <h3 className="text-lg sm:text-xl font-bold text-zinc-100 sm:hidden truncate">
+                        {activeScan.project_name}
+                      </h3>
+                    </div>
+                    <div className="sm:hidden text-right shrink-0">
+                      <div className="text-2xl font-extrabold font-mono tabular-nums text-zinc-100 leading-none">
+                        {activeScan.overall_score}
+                        <span className="text-xs text-zinc-500">/100</span>
+                      </div>
+                      {verdictBadge && (
+                        <span
+                          className={`inline-flex items-center gap-1 text-[10px] font-mono font-semibold px-2 py-0.5 rounded-full border mt-1 ${verdictBadge.classes}`}
+                        >
+                          <verdictBadge.Icon className="w-2.5 h-2.5" />
+                          {verdictBadge.label}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="mt-3 sm:mt-0 grid grid-cols-2 gap-2 sm:flex sm:flex-wrap sm:items-center sm:gap-3">
+                    <h3 className="hidden sm:block text-xl font-bold text-zinc-100">
+                      {activeScan.project_name}
+                    </h3>
+                    <div
+                      ref={exportMenuRef}
+                      className="order-3 sm:order-1 relative inline-flex items-stretch w-full sm:w-auto"
+                    >
                       <button
                         type="button"
                         onClick={handleDownloadMarkdown}
-                        className="inline-flex items-center gap-1.5 pl-3 pr-2.5 py-1.5 rounded-l-lg bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 text-xs font-medium text-zinc-200 transition cursor-pointer"
+                        className="flex-1 sm:flex-initial inline-flex items-center justify-center gap-1.5 pl-3 pr-2.5 py-1.5 rounded-l-lg bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 text-xs font-medium text-zinc-200 transition cursor-pointer whitespace-nowrap"
                       >
-                        <Download className="w-3.5 h-3.5 text-emerald-400" />
+                        <Download className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
                         Download .md
                       </button>
                       <button
@@ -4683,7 +4780,7 @@ export default function AuditWorkspace({
                         <ChevronDown className="w-3.5 h-3.5" />
                       </button>
                       {showExportMenu && (
-                        <div className="absolute right-0 top-full mt-1.5 w-64 rounded-xl bg-zinc-900 border border-zinc-700 shadow-xl py-1 z-20">
+                        <div className="absolute left-0 sm:left-auto sm:right-0 top-full mt-1.5 w-64 rounded-xl bg-zinc-900 border border-zinc-700 shadow-xl py-1 z-20">
                           <button
                             type="button"
                             onClick={() => {
@@ -4742,9 +4839,9 @@ export default function AuditWorkspace({
                     <button
                       type="button"
                       onClick={() => setAskDrawerOpen(true)}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-emerald-500/30 text-xs font-semibold text-emerald-400 transition cursor-pointer"
+                      className="order-1 sm:order-2 inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-emerald-500/30 text-xs font-semibold text-emerald-400 transition cursor-pointer whitespace-nowrap"
                     >
-                      <MessageSquare className="w-3.5 h-3.5" />
+                      <MessageSquare className="w-3.5 h-3.5 shrink-0" />
                       Ask ShipCheck
                     </button>
 
@@ -4752,35 +4849,43 @@ export default function AuditWorkspace({
                       type="button"
                       onClick={handleOpenCertificateModal}
                       disabled={openingShareModal}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-emerald-500/30 disabled:opacity-60 text-xs font-semibold text-emerald-300 transition cursor-pointer"
+                      className="order-2 sm:order-3 inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-emerald-500/30 disabled:opacity-60 text-xs font-semibold text-emerald-300 transition cursor-pointer whitespace-nowrap"
                     >
                       {openingShareModal ? (
-                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
                       ) : (
-                        <Award className="w-3.5 h-3.5 text-emerald-400" />
+                        <Award className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
                       )}
-                      Readiness Certificate &amp; Share
+                      <span className="sm:hidden">Share</span>
+                      <span className="hidden sm:inline">Readiness Certificate &amp; Share</span>
                     </button>
 
                     <button
                       type="button"
                       onClick={handleVerifyReachability}
                       disabled={verifyingReachability}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 disabled:opacity-60 text-xs font-medium text-zinc-200 transition cursor-pointer"
+                      className="order-4 sm:order-4 inline-flex items-center justify-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 disabled:opacity-60 text-xs font-medium text-zinc-200 transition cursor-pointer whitespace-nowrap"
                     >
                       {verifyingReachability ? (
-                        <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-400" />
+                        <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-400 shrink-0" />
                       ) : (
-                        <Sparkles className="w-3.5 h-3.5 text-emerald-400" />
+                        <Sparkles className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
                       )}
-                      <span>
+                      <span className="sm:hidden">
+                        {verifyingReachability
+                          ? 'Triaging...'
+                          : report?.reachability?.verifiedAt
+                            ? 'Re-run AI'
+                            : 'Reachability'}
+                      </span>
+                      <span className="hidden sm:inline">
                         {verifyingReachability
                           ? 'Triaging...'
                           : report?.reachability?.verifiedAt
                             ? 'Re-run AI Reachability'
                             : 'Verify Reachability'}
                       </span>
-                      <span className="text-[9px] font-mono uppercase px-1.5 py-0.2 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                      <span className="text-[9px] font-mono uppercase px-1.5 py-0.2 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 shrink-0">
                         Pro
                       </span>
                     </button>
@@ -4856,10 +4961,18 @@ export default function AuditWorkspace({
                       {reachabilityError}
                     </p>
                   )}
-                  <p className="text-xs text-zinc-500 mt-0.5">
-                    {activeScan.target_repo && `Repo: ${activeScan.target_repo} `}
-                    {activeScan.target_url && `• Live: ${activeScan.target_url}`}
-                  </p>
+                  {(() => {
+                    const sourceParts = [
+                      activeScan.target_repo ? `Repo: ${activeScan.target_repo}` : '',
+                      activeScan.target_url ? `Live: ${activeScan.target_url}` : '',
+                    ].filter(Boolean);
+                    if (sourceParts.length === 0) return null;
+                    return (
+                      <p className="text-xs text-zinc-500 mt-2 sm:mt-0.5 break-all">
+                        {sourceParts.join(' · ')}
+                      </p>
+                    );
+                  })()}
                   {activeScan.created_at && (
                     <p className="text-[11px] text-zinc-500 mt-0.5">
                       Audited {formatScanTimestamp(activeScan.created_at, { includeYear: true })}
@@ -4867,7 +4980,7 @@ export default function AuditWorkspace({
                   )}
                 </div>
 
-                <div className="flex items-center gap-4">
+                <div className="hidden sm:flex items-center gap-4 shrink-0">
                   <div className="text-right">
                     <div className="flex items-center justify-end gap-2">
                       {activeDeltaBadge && (
@@ -4927,39 +5040,90 @@ export default function AuditWorkspace({
 
               {hasLiveTargetForScan && !isApkOnlyScan && (
                 <div className="mt-3 space-y-2.5">
-                  <div className="rounded-xl bg-zinc-950 border border-zinc-800/80 p-3 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                  <div className="rounded-xl bg-zinc-950 border border-zinc-800/80 p-3 flex flex-col sm:flex-row sm:flex-wrap sm:items-center justify-between gap-2.5 sm:gap-2 text-[11px]">
                     {attackSurface ? (
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="inline-flex items-center gap-1 font-semibold text-zinc-200">
-                          <Shield className="w-3.5 h-3.5 text-emerald-400" />
-                          Attack Surface:
-                        </span>
-                        <span
-                          className={`px-2 py-0.5 rounded font-mono border ${
-                            attackSurface.leakFuzzer?.mode === 'deep'
-                              ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
-                              : 'bg-zinc-900 text-zinc-300 border-zinc-800'
-                          }`}
-                        >
-                          {attackSurface.leakFuzzer?.mode === 'deep'
-                            ? 'Verified Deep (PRO)'
-                            : 'Passive'}
-                        </span>
-                        <span className="text-zinc-400 font-mono tabular-nums">
-                          Leaks/Maps: {attackSurface.leakFuzzer?.checkedPaths ?? 0} paths ·{' '}
-                          {attackSurface.leakFuzzer?.sourceMapsChecked ?? 0} maps
-                        </span>
-                        <span className="text-zinc-400 font-mono tabular-nums">
-                          · CORS: {attackSurface.cors?.issuesCount ?? 0} issues
-                        </span>
-                        <span className="text-zinc-400 font-mono tabular-nums">
-                          · Cookies: {attackSurface.cookies?.inspectedCount ?? 0} inspected (
-                          {attackSurface.cookies?.issuesCount ?? 0} issues)
-                        </span>
-                        <span className="text-zinc-400 font-mono tabular-nums">
-                          · JWT: {attackSurface.jwt?.inspected ? 'Inspected' : 'Not tested'}
-                        </span>
-                      </div>
+                      <>
+                        {/* Mobile 2x2 Attack Surface Grid */}
+                        <div className="sm:hidden space-y-2 w-full">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="inline-flex items-center gap-1 font-semibold text-zinc-200">
+                              <Shield className="w-3.5 h-3.5 text-emerald-400" />
+                              Attack Surface
+                            </span>
+                            <span
+                              className={`px-2 py-0.5 rounded font-mono border ${
+                                attackSurface.leakFuzzer?.mode === 'deep'
+                                  ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                                  : 'bg-zinc-900 text-zinc-300 border-zinc-800'
+                              }`}
+                            >
+                              {attackSurface.leakFuzzer?.mode === 'deep'
+                                ? 'Verified Deep (PRO)'
+                                : 'Passive'}
+                            </span>
+                          </div>
+                          <div className="grid grid-cols-2 gap-2">
+                            <div className="rounded-lg bg-zinc-900/70 border border-zinc-800/80 px-2.5 py-1.5">
+                              <p className="text-[10px] text-zinc-500">Leaks/Maps</p>
+                              <p className="text-[11px] font-mono tabular-nums text-zinc-300 mt-0.5">
+                                {attackSurface.leakFuzzer?.checkedPaths ?? 0} paths ·{' '}
+                                {attackSurface.leakFuzzer?.sourceMapsChecked ?? 0} maps
+                              </p>
+                            </div>
+                            <div className="rounded-lg bg-zinc-900/70 border border-zinc-800/80 px-2.5 py-1.5">
+                              <p className="text-[10px] text-zinc-500">CORS</p>
+                              <p className="text-[11px] font-mono tabular-nums text-zinc-300 mt-0.5">
+                                {attackSurface.cors?.issuesCount ?? 0} issues
+                              </p>
+                            </div>
+                            <div className="rounded-lg bg-zinc-900/70 border border-zinc-800/80 px-2.5 py-1.5">
+                              <p className="text-[10px] text-zinc-500">Cookies</p>
+                              <p className="text-[11px] font-mono tabular-nums text-zinc-300 mt-0.5">
+                                {attackSurface.cookies?.inspectedCount ?? 0} ({attackSurface.cookies?.issuesCount ?? 0} issues)
+                              </p>
+                            </div>
+                            <div className="rounded-lg bg-zinc-900/70 border border-zinc-800/80 px-2.5 py-1.5">
+                              <p className="text-[10px] text-zinc-500">JWT</p>
+                              <p className="text-[11px] font-mono tabular-nums text-zinc-300 mt-0.5">
+                                {attackSurface.jwt?.inspected ? 'Inspected' : 'Not tested'}
+                              </p>
+                            </div>
+                          </div>
+                        </div>
+
+                        {/* Desktop Single-Line Attack Surface Strip */}
+                        <div className="hidden sm:flex flex-wrap items-center gap-2">
+                          <span className="inline-flex items-center gap-1 font-semibold text-zinc-200">
+                            <Shield className="w-3.5 h-3.5 text-emerald-400" />
+                            Attack Surface:
+                          </span>
+                          <span
+                            className={`px-2 py-0.5 rounded font-mono border ${
+                              attackSurface.leakFuzzer?.mode === 'deep'
+                                ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                                : 'bg-zinc-900 text-zinc-300 border-zinc-800'
+                            }`}
+                          >
+                            {attackSurface.leakFuzzer?.mode === 'deep'
+                              ? 'Verified Deep (PRO)'
+                              : 'Passive'}
+                          </span>
+                          <span className="text-zinc-400 font-mono tabular-nums">
+                            Leaks/Maps: {attackSurface.leakFuzzer?.checkedPaths ?? 0} paths ·{' '}
+                            {attackSurface.leakFuzzer?.sourceMapsChecked ?? 0} maps
+                          </span>
+                          <span className="text-zinc-400 font-mono tabular-nums">
+                            · CORS: {attackSurface.cors?.issuesCount ?? 0} issues
+                          </span>
+                          <span className="text-zinc-400 font-mono tabular-nums">
+                            · Cookies: {attackSurface.cookies?.inspectedCount ?? 0} inspected (
+                            {attackSurface.cookies?.issuesCount ?? 0} issues)
+                          </span>
+                          <span className="text-zinc-400 font-mono tabular-nums">
+                            · JWT: {attackSurface.jwt?.inspected ? 'Inspected' : 'Not tested'}
+                          </span>
+                        </div>
+                      </>
                     ) : (
                       <div className="flex items-center gap-2 text-zinc-400">
                         <Shield className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
@@ -5141,7 +5305,7 @@ export default function AuditWorkspace({
                           </a>
                         </div>
                       </div>
-                      <code className="block w-full overflow-x-auto rounded-lg bg-zinc-900 border border-zinc-800 px-2.5 py-1.5 text-[11px] font-mono text-zinc-300">
+                      <code className="block w-full whitespace-nowrap overflow-x-auto rounded-lg bg-zinc-900 border border-zinc-800 px-2.5 py-1.5 text-[11px] font-mono text-zinc-300">
                         {publicReportUrl}
                       </code>
                     </div>
@@ -5170,7 +5334,7 @@ export default function AuditWorkspace({
                           )}
                         </button>
                       </div>
-                      <code className="block w-full overflow-x-auto rounded-lg bg-zinc-900 border border-zinc-800 px-2.5 py-1.5 text-[11px] font-mono text-emerald-300">
+                      <code className="block w-full whitespace-nowrap overflow-x-auto rounded-lg bg-zinc-900 border border-zinc-800 px-2.5 py-1.5 text-[11px] font-mono text-emerald-300">
                         {readmeBadgeMarkdown}
                       </code>
                     </div>
@@ -5526,7 +5690,7 @@ export default function AuditWorkspace({
                         isMarkedFixed ? 'opacity-60' : ''
                       }`}
                     >
-                      <div className="flex items-start justify-between gap-3">
+                      <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2.5 sm:gap-3">
                         <div className="min-w-0 flex-1 space-y-1">
                           <div className="flex flex-wrap items-center gap-2">
                             <span
@@ -5583,7 +5747,7 @@ export default function AuditWorkspace({
                         <button
                           type="button"
                           onClick={() => toggleFindingChecked(checklistKey)}
-                          className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-medium transition cursor-pointer shrink-0 ${
+                          className={`self-start inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-medium transition cursor-pointer shrink-0 ${
                             isMarkedFixed
                               ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
                               : 'bg-zinc-950 hover:bg-zinc-800 border-zinc-800 text-zinc-400 hover:text-zinc-200'
@@ -5624,29 +5788,33 @@ export default function AuditWorkspace({
                       {(() => {
                         const patchDiffText = generateFindingPatchDiff(item);
                         const isDiffExpanded = Boolean(expandedDiffKeys[checklistKey]);
+                        const isPromptExpanded = Boolean(expandedPromptKeys[checklistKey]);
+                        const hasAutoFix = isFindingAutoFixable(item);
+                        const actionButtonCount = 3 + (hasAutoFix ? 1 : 0) + (matchedConfigKey ? 1 : 0);
+                        const isOddActionCount = actionButtonCount % 2 === 1;
                         const diffActionButtons = (
                           <>
                             <button
                               type="button"
                               onClick={() => handleTogglePatchDiff(checklistKey)}
-                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-[11px] font-medium text-zinc-200 cursor-pointer"
+                              className="inline-flex items-center justify-center gap-1 px-2.5 py-1 rounded bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-[11px] font-medium text-zinc-200 cursor-pointer"
                             >
-                              <FileCode2 className="w-3 h-3 text-emerald-400" />
+                              <FileCode2 className="w-3 h-3 text-emerald-400 shrink-0" />
                               {isDiffExpanded ? 'Hide Patch Diff' : 'View Patch Diff'}
                             </button>
                             <button
                               type="button"
                               onClick={() => handleCopyPatchDiff(patchDiffText, checklistKey)}
-                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-zinc-800 hover:bg-zinc-700 text-[11px] font-medium text-zinc-200 cursor-pointer"
+                              className="inline-flex items-center justify-center gap-1 px-2.5 py-1 rounded bg-zinc-800 hover:bg-zinc-700 text-[11px] font-medium text-zinc-200 cursor-pointer"
                             >
                               {copiedDiffKey === checklistKey ? (
                                 <>
-                                  <Check className="w-3 h-3 text-emerald-400" />
+                                  <Check className="w-3 h-3 text-emerald-400 shrink-0" />
                                   Copied Diff
                                 </>
                               ) : (
                                 <>
-                                  <Copy className="w-3 h-3" />
+                                  <Copy className="w-3 h-3 shrink-0" />
                                   Copy Patch Diff
                                 </>
                               )}
@@ -5657,19 +5825,39 @@ export default function AuditWorkspace({
                         return (
                           <div className="space-y-2.5">
                             {item.ai_fix_prompt ? (
-                              <div className="rounded-lg bg-zinc-950 border border-zinc-800 p-3 space-y-2">
-                                <div className="flex flex-wrap items-center justify-between gap-2">
-                                  <span className="text-[11px] font-mono text-zinc-400">
-                                    AI Editor Fix Prompt
-                                  </span>
-                                  <div className="flex flex-wrap items-center gap-1.5">
-                                    {isFindingAutoFixable(item) && (
+                              <div className="rounded-lg bg-zinc-950 border border-zinc-800 p-3 space-y-2.5">
+                                <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center justify-between gap-2">
+                                  <div className="flex items-center justify-between gap-2">
+                                    <span className="text-[11px] font-mono text-zinc-400">
+                                      AI Editor Fix Prompt
+                                    </span>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleTogglePrompt(checklistKey)}
+                                      aria-expanded={isPromptExpanded}
+                                      className="md:hidden inline-flex items-center gap-1 px-2 py-0.5 rounded bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-[10px] font-medium text-zinc-300 cursor-pointer"
+                                    >
+                                      {isPromptExpanded ? (
+                                        <>
+                                          Hide prompt
+                                          <ChevronDown className="w-3 h-3" />
+                                        </>
+                                      ) : (
+                                        <>
+                                          Show prompt
+                                          <ChevronRight className="w-3 h-3" />
+                                        </>
+                                      )}
+                                    </button>
+                                  </div>
+                                  <div className="grid grid-cols-2 gap-1.5 w-full sm:w-auto sm:flex sm:flex-wrap sm:items-center">
+                                    {hasAutoFix && (
                                       <button
                                         type="button"
                                         onClick={() => handleOpenSingleFixPr(item, matchedConfigKey)}
-                                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-[11px] font-semibold text-emerald-300 cursor-pointer"
+                                        className="inline-flex items-center justify-center gap-1 px-2.5 py-1 rounded bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-[11px] font-semibold text-emerald-300 cursor-pointer"
                                       >
-                                        <GitPullRequest className="w-3 h-3" />
+                                        <GitPullRequest className="w-3 h-3 shrink-0" />
                                         Open Fix PR
                                       </button>
                                     )}
@@ -5677,9 +5865,9 @@ export default function AuditWorkspace({
                                       <button
                                         type="button"
                                         onClick={() => handleOpenGeneratedConfig(matchedConfigKey, true)}
-                                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-zinc-900 hover:bg-zinc-800 border border-emerald-500/30 text-[11px] font-medium text-emerald-400 cursor-pointer"
+                                        className="inline-flex items-center justify-center gap-1 px-2.5 py-1 rounded bg-zinc-900 hover:bg-zinc-800 border border-emerald-500/30 text-[11px] font-medium text-emerald-400 cursor-pointer"
                                       >
-                                        <FileCode2 className="w-3 h-3" />
+                                        <FileCode2 className="w-3 h-3 shrink-0" />
                                         Generate {matchedConfigKey}
                                       </button>
                                     )}
@@ -5687,23 +5875,29 @@ export default function AuditWorkspace({
                                     <button
                                       type="button"
                                       onClick={() => handleCopyPrompt(item.ai_fix_prompt, idx)}
-                                      className="flex items-center gap-1 px-2.5 py-1 rounded bg-zinc-800 hover:bg-zinc-700 text-[11px] font-medium text-zinc-200 cursor-pointer"
+                                      className={`${
+                                        isOddActionCount ? 'col-span-2 sm:col-span-1' : ''
+                                      } inline-flex items-center justify-center gap-1 px-2.5 py-1 rounded bg-zinc-800 hover:bg-zinc-700 text-[11px] font-medium text-zinc-200 cursor-pointer`}
                                     >
                                       {copiedIdx === idx ? (
                                         <>
-                                          <Check className="w-3 h-3 text-emerald-400" />
+                                          <Check className="w-3 h-3 text-emerald-400 shrink-0" />
                                           Copied Prompt
                                         </>
                                       ) : (
                                         <>
-                                          <Copy className="w-3 h-3" />
+                                          <Copy className="w-3 h-3 shrink-0" />
                                           Copy Fix Prompt
                                         </>
                                       )}
                                     </button>
                                   </div>
                                 </div>
-                                <p className="text-xs font-mono text-zinc-300 whitespace-pre-wrap">
+                                <p
+                                  className={`${
+                                    isPromptExpanded ? 'block' : 'hidden'
+                                  } md:block text-xs font-mono text-zinc-300 whitespace-pre-wrap break-words`}
+                                >
                                   {item.ai_fix_prompt}
                                 </p>
                               </div>
@@ -5947,6 +6141,7 @@ export default function AuditWorkspace({
         onCopyBadge={() => handleCopyShareText(readmeBadgeMarkdown, 'badge')}
         badgeCopied={copiedShareType === 'badge'}
       />
-    </div>
+      </div>
+    </>
   );
 }
