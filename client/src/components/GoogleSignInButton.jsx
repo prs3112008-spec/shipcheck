@@ -81,7 +81,7 @@ export default function GoogleSignInButton({
 
     const updateWidth = () => {
       const measured = wrapperRef.current?.clientWidth || 320;
-      const clamped = Math.max(220, Math.min(396, Math.floor(measured)));
+      const clamped = Math.max(220, Math.min(392, Math.floor(measured) - 4));
       setButtonWidth(clamped);
     };
 
@@ -163,7 +163,7 @@ export default function GoogleSignInButton({
             {scriptError}
           </p>
         ) : (
-          <div className="relative flex flex-col items-center justify-center min-h-[40px]">
+          <div className="relative flex flex-col items-center justify-center min-h-[44px]">
             {!ready && (
               <div className="w-full h-[40px] rounded-lg bg-zinc-950 border border-zinc-800 flex items-center justify-center gap-2 text-xs text-zinc-400">
                 <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-400" />
@@ -172,10 +172,10 @@ export default function GoogleSignInButton({
             )}
             <div
               ref={buttonContainerRef}
-              style={{ colorScheme: 'light', width: `${buttonWidth}px` }}
-              className={`mx-auto h-[40px] rounded-[4px] overflow-hidden bg-[#131314] [&_iframe]:!block [&_iframe]:!m-0 ${
+              style={{ colorScheme: 'light' }}
+              className={`w-full justify-center min-h-[44px] items-center ${
                 disabled ? 'pointer-events-none opacity-60' : ''
-              } ${ready ? 'block' : 'hidden'}`}
+              } ${ready ? 'flex' : 'hidden'}`}
             />
           </div>
         )}
