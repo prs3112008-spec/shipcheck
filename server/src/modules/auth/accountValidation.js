@@ -26,11 +26,20 @@ const changePasswordSchema = z
 const deleteAccountSchema = z
   .object({
     password: z
-      .string({ required_error: 'Password confirmation is required' })
+      .string()
       .min(1, 'Password confirmation is required')
-      .max(72, 'Password cannot exceed 72 characters'),
+      .max(72, 'Password cannot exceed 72 characters')
+      .optional(),
+    confirmation: z.string().trim().min(1, 'Confirmation text is required').max(32).optional(),
   })
-  .strict();
+  .strict()
+  .refine(
+    (data) => Boolean(data.password) || Boolean(data.confirmation),
+    {
+      message: 'Password or DELETE confirmation is required',
+      path: ['password'],
+    }
+  );
 
 function formatZodFailure(error) {
   return {

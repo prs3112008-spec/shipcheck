@@ -71,10 +71,15 @@ export default function AccountSettingsView({
 
   // Delete account state
   const [deletePassword, setDeletePassword] = useState('');
+  const [deleteConfirmation, setDeleteConfirmation] = useState('');
   const [showDeletePassword, setShowDeletePassword] = useState(false);
   const [confirmDeletion, setConfirmDeletion] = useState(false);
   const [deletingAccount, setDeletingAccount] = useState(false);
   const [deleteError, setDeleteError] = useState('');
+
+  const hasPassword = user?.has_password !== false;
+  const isGoogleAccount =
+    user?.auth_provider === 'google' || user?.auth_provider === 'hybrid' || !hasPassword;
 
   // Weekly Brevo Digest & Branding preferences state
   const [savingDigest, setSavingDigest] = useState(false);
@@ -198,7 +203,9 @@ export default function AccountSettingsView({
     try {
       await apiRequest('/api/auth/account', {
         method: 'DELETE',
-        body: { password: deletePassword },
+        body: hasPassword
+          ? { password: deletePassword }
+          : { confirmation: deleteConfirmation.trim() },
       });
       if (typeof onAccountDeleted === 'function') {
         onAccountDeleted();
@@ -408,9 +415,16 @@ export default function AccountSettingsView({
 
             <form onSubmit={handleSaveProfile} className="space-y-4">
               <div>
-                <label className="block text-xs font-medium text-zinc-300 mb-1">
-                  Account Email
-                </label>
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
+                  <label className="block text-xs font-medium text-zinc-300">
+                    Account Email
+                  </label>
+                  {isGoogleAccount && (
+                    <span className="inline-flex items-center gap-1 text-[10px] font-mono px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-300 border border-emerald-500/30">
+                      Signed in with Google
+                    </span>
+                  )}
+                </div>
                 <input
                   type="email"
                   readOnly
@@ -468,13 +482,33 @@ export default function AccountSettingsView({
             </form>
           </section>
 
-          {/* 2. Change Password */}
+          {/* 2. Change Password / Google-Managed Sign-In */}
           <section className="bg-zinc-900 border border-zinc-800 rounded-2xl p-6 space-y-4">
-            <div className="flex items-center gap-2">
-              <Lock className="w-4 h-4 text-emerald-400" />
-              <h2 className="text-sm font-semibold text-zinc-100">Change Password</h2>
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Lock className="w-4 h-4 text-emerald-400" />
+                <h2 className="text-sm font-semibold text-zinc-100">
+                  {hasPassword ? 'Change Password' : 'Google-Managed Sign-In'}
+                </h2>
+              </div>
+              {!hasPassword && (
+                <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-300 border border-emerald-500/30">
+                  Google OAuth
+                </span>
+              )}
             </div>
 
+            {!hasPassword ? (
+              <div className="rounded-xl bg-zinc-950 border border-zinc-800 p-4 space-y-2.5 text-xs text-zinc-400 leading-relaxed">
+                <p className="text-zinc-200 font-medium">
+                  This account signs in via Google (<span className="font-mono">{user?.email}</span>).
+                </p>
+                <p>
+                  No local ShipCheck password is stored. Your sign-in security and 2-step
+                  verification are managed by your Google Account.
+                </p>
+              </div>
+            ) : (
             <form onSubmit={handleChangePassword} className="space-y-4">
               <div>
                 <label
@@ -585,6 +619,7 @@ export default function AccountSettingsView({
                 {updatingPassword ? 'Updating...' : 'Update Password'}
               </button>
             </form>
+            )}
           </section>
 
           {/* 3. CI/CD API Keys Overview */}
@@ -717,38 +752,58 @@ export default function AccountSettingsView({
                 CI/CD API keys. This action cannot be undone.
               </p>
 
-              <div>
-                <label
-                  htmlFor="settings-delete-password"
-                  className="block text-xs font-medium text-zinc-300 mb-1"
-                >
-                  Confirm with Current Password
-                </label>
-                <div className="relative">
-                  <input
-                    id="settings-delete-password"
-                    type={showDeletePassword ? 'text' : 'password'}
-                    required
-                    autoComplete="current-password"
-                    value={deletePassword}
-                    onChange={(e) => setDeletePassword(e.target.value)}
-                    placeholder="Enter password to confirm deletion"
-                    className="w-full rounded-lg bg-zinc-950 border border-zinc-800 pl-3 pr-9 py-2 text-sm text-zinc-100 placeholder-zinc-600 focus:outline-none focus:border-red-500"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowDeletePassword((prev) => !prev)}
-                    aria-label={showDeletePassword ? 'Hide password' : 'Show password'}
-                    className="absolute right-2.5 top-2.5 text-zinc-500 hover:text-zinc-300 cursor-pointer"
+              {hasPassword ? (
+                <div>
+                  <label
+                    htmlFor="settings-delete-password"
+                    className="block text-xs font-medium text-zinc-300 mb-1"
                   >
-                    {showDeletePassword ? (
-                      <EyeOff className="w-4 h-4" />
-                    ) : (
-                      <Eye className="w-4 h-4" />
-                    )}
-                  </button>
+                    Confirm with Current Password
+                  </label>
+                  <div className="relative">
+                    <input
+                      id="settings-delete-password"
+                      type={showDeletePassword ? 'text' : 'password'}
+                      required
+                      autoComplete="current-password"
+                      value={deletePassword}
+                      onChange={(e) => setDeletePassword(e.target.value)}
+                      placeholder="Enter password to confirm deletion"
+                      className="w-full rounded-lg bg-zinc-950 border border-zinc-800 pl-3 pr-9 py-2 text-sm text-zinc-100 placeholder-zinc-600 focus:outline-none focus:border-red-500"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowDeletePassword((prev) => !prev)}
+                      aria-label={showDeletePassword ? 'Hide password' : 'Show password'}
+                      className="absolute right-2.5 top-2.5 text-zinc-500 hover:text-zinc-300 cursor-pointer"
+                    >
+                      {showDeletePassword ? (
+                        <EyeOff className="w-4 h-4" />
+                      ) : (
+                        <Eye className="w-4 h-4" />
+                      )}
+                    </button>
+                  </div>
                 </div>
-              </div>
+              ) : (
+                <div>
+                  <label
+                    htmlFor="settings-delete-confirmation"
+                    className="block text-xs font-medium text-zinc-300 mb-1"
+                  >
+                    Type <span className="font-mono text-red-300">DELETE</span> to confirm
+                  </label>
+                  <input
+                    id="settings-delete-confirmation"
+                    type="text"
+                    required
+                    value={deleteConfirmation}
+                    onChange={(e) => setDeleteConfirmation(e.target.value)}
+                    placeholder="DELETE"
+                    className="w-full rounded-lg bg-zinc-950 border border-zinc-800 px-3 py-2 text-sm font-mono text-zinc-100 placeholder-zinc-600 focus:outline-none focus:border-red-500"
+                  />
+                </div>
+              )}
 
               <label className="flex items-start gap-2 text-xs text-zinc-300 cursor-pointer select-none">
                 <input
@@ -774,7 +829,11 @@ export default function AccountSettingsView({
 
               <button
                 type="submit"
-                disabled={deletingAccount || !confirmDeletion || !deletePassword}
+                disabled={
+                  deletingAccount ||
+                  !confirmDeletion ||
+                  (hasPassword ? !deletePassword : deleteConfirmation.trim() !== 'DELETE')
+                }
                 className="inline-flex items-center gap-2 rounded-lg bg-red-600/90 hover:bg-red-500 disabled:opacity-50 disabled:cursor-not-allowed text-white font-semibold text-xs py-2 px-4 transition cursor-pointer"
               >
                 {deletingAccount ? (

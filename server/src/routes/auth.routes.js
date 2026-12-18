@@ -11,6 +11,11 @@ import {
   validateChangePassword,
   validateAccountDeletion,
 } from '../modules/auth/accountValidation.js';
+import {
+  authenticateWithGoogle,
+  ensureGoogleAuthColumns,
+  sanitizeAuthUser,
+} from '../modules/auth/googleAuthService.js';
 import { sendPasswordResetEmail } from '../modules/notifications/emailNotifier.js';
 
 const router = Router();
@@ -33,6 +38,12 @@ const loginSchema = z
   .object({
     email: z.string().trim().email('Valid email is required').max(255).toLowerCase(),
     password: z.string().min(1, 'Password is required').max(72),
+  })
+  .strict();
+
+const googleAuthSchema = z
+  .object({
+    credential: z.string().trim().min(10, 'Google credential token is required').max(8192),
   })
   .strict();
 
@@ -89,12 +100,13 @@ router.post('/register', authLimiter, async (req, res, next) => {
   const { full_name, email, password } = parsed.data;
 
   try {
+    await ensureGoogleAuthColumns(pool);
     const passwordHash = await bcrypt.hash(password, 12);
 
     const { rows } = await pool.query(
-      `INSERT INTO users (full_name, email, password_hash)
-       VALUES ($1, $2, $3)
-       RETURNING id, full_name, email, created_at`,
+      `INSERT INTO users (full_name, email, password_hash, auth_provider)
+       VALUES ($1, $2, $3, 'local')
+       RETURNING id, full_name, email, password_hash, google_id, auth_provider, created_at`,
       [full_name, email, passwordHash]
     );
 
@@ -103,12 +115,7 @@ router.post('/register', authLimiter, async (req, res, next) => {
 
     return res.status(201).json({
       token,
-      user: {
-        id: user.id,
-        full_name: user.full_name,
-        email: user.email,
-        created_at: user.created_at,
-      },
+      user: sanitizeAuthUser(user),
     });
   } catch (err) {
     if (err.code === '23505') {
@@ -131,14 +138,23 @@ router.post('/login', authLimiter, async (req, res, next) => {
   const { email, password } = parsed.data;
 
   try {
+    await ensureGoogleAuthColumns(pool);
     const { rows } = await pool.query(
-      `SELECT id, full_name, email, password_hash, created_at
+      `SELECT id, full_name, email, password_hash, google_id, auth_provider, created_at
        FROM users
-       WHERE email = $1`,
+       WHERE LOWER(email) = LOWER($1)
+       LIMIT 1`,
       [email]
     );
 
     const user = rows[0];
+    if (user && !user.password_hash) {
+      return res.status(401).json({
+        error: 'This account uses Google Sign-In. Click Continue with Google.',
+        code: 'GOOGLE_AUTH_ONLY',
+      });
+    }
+
     const hashToCompare = user ? user.password_hash : DUMMY_HASH;
     const isMatch = await bcrypt.compare(password, hashToCompare);
 
@@ -150,14 +166,48 @@ router.post('/login', authLimiter, async (req, res, next) => {
 
     return res.status(200).json({
       token,
-      user: {
-        id: user.id,
-        full_name: user.full_name,
-        email: user.email,
-        created_at: user.created_at,
-      },
+      user: sanitizeAuthUser(user),
     });
   } catch (err) {
+    return next(err);
+  }
+});
+
+// POST /api/auth/google
+router.post('/google', authLimiter, async (req, res, next) => {
+  if (!String(process.env.GOOGLE_CLIENT_ID || '').trim()) {
+    return res.status(503).json({
+      error: 'Google Sign-In is not configured on this server.',
+      code: 'GOOGLE_AUTH_NOT_CONFIGURED',
+    });
+  }
+
+  const parsed = googleAuthSchema.safeParse(req.body || {});
+  if (!parsed.success) {
+    return res.status(400).json({
+      error: 'Validation failed',
+      details: parsed.error.issues.map((i) => ({ field: i.path.join('.'), message: i.message })),
+    });
+  }
+
+  try {
+    const { user, created } = await authenticateWithGoogle({
+      pool,
+      credential: parsed.data.credential,
+    });
+    const token = signToken(user);
+
+    return res.status(created ? 201 : 200).json({
+      token,
+      user,
+    });
+  } catch (err) {
+    if (err?.statusCode) {
+      return res.status(err.statusCode).json({
+        error: err.message,
+        ...(err.code ? { code: err.code } : {}),
+      });
+    }
     return next(err);
   }
 });
@@ -228,6 +278,7 @@ router.post('/reset-password', authLimiter, async (req, res, next) => {
   const { token, password } = parsed.data;
 
   try {
+    await ensureGoogleAuthColumns(pool);
     await ensurePasswordResetColumns();
 
     const tokenHash = crypto.createHash('sha256').update(token).digest('hex');
@@ -236,6 +287,7 @@ router.post('/reset-password', authLimiter, async (req, res, next) => {
     const { rowCount } = await pool.query(
       `UPDATE users
        SET password_hash = $1,
+           auth_provider = CASE WHEN google_id IS NOT NULL THEN 'hybrid' ELSE 'local' END,
            reset_token_hash = NULL,
            reset_token_expires_at = NULL
        WHERE reset_token_hash = $2
@@ -258,8 +310,9 @@ router.post('/reset-password', authLimiter, async (req, res, next) => {
 // GET /api/auth/me
 router.get('/me', authenticate, async (req, res, next) => {
   try {
+    await ensureGoogleAuthColumns(pool);
     const { rows } = await pool.query(
-      `SELECT id, full_name, email, created_at
+      `SELECT id, full_name, email, password_hash, google_id, auth_provider, created_at
        FROM users
        WHERE id = $1`,
       [req.user.id]
@@ -269,7 +322,7 @@ router.get('/me', authenticate, async (req, res, next) => {
       return res.status(404).json({ error: 'User not found' });
     }
 
-    return res.status(200).json({ user: rows[0] });
+    return res.status(200).json({ user: sanitizeAuthUser(rows[0]) });
   } catch (err) {
     return next(err);
   }
@@ -287,11 +340,12 @@ router.patch('/profile', authenticate, async (req, res, next) => {
   }
 
   try {
+    await ensureGoogleAuthColumns(pool);
     const { rows } = await pool.query(
       `UPDATE users
        SET full_name = $1
        WHERE id = $2
-       RETURNING id, full_name, email, created_at`,
+       RETURNING id, full_name, email, password_hash, google_id, auth_provider, created_at`,
       [parsed.data.fullName, req.user.id]
     );
 
@@ -302,11 +356,8 @@ router.patch('/profile', authenticate, async (req, res, next) => {
     const row = rows[0];
     return res.status(200).json({
       user: {
-        id: row.id,
-        email: row.email,
+        ...sanitizeAuthUser(row),
         fullName: row.full_name,
-        full_name: row.full_name,
-        created_at: row.created_at,
       },
     });
   } catch (err) {
@@ -328,6 +379,7 @@ router.post('/change-password', authenticate, async (req, res, next) => {
   const { currentPassword, newPassword } = parsed.data;
 
   try {
+    await ensureGoogleAuthColumns(pool);
     const { rows } = await pool.query(
       `SELECT id, password_hash
        FROM users
@@ -338,6 +390,13 @@ router.post('/change-password', authenticate, async (req, res, next) => {
     const user = rows[0];
     if (!user) {
       return res.status(404).json({ error: 'User not found' });
+    }
+
+    if (!user.password_hash) {
+      return res.status(400).json({
+        error: 'This account uses Google Sign-In. Click Continue with Google.',
+        code: 'GOOGLE_AUTH_ONLY',
+      });
     }
 
     const isMatch = await bcrypt.compare(currentPassword, user.password_hash);
@@ -441,6 +500,7 @@ router.delete('/account', authenticate, async (req, res, next) => {
 
   let client;
   try {
+    await ensureGoogleAuthColumns(pool);
     const { rows } = await pool.query(
       `SELECT id, password_hash
        FROM users
@@ -453,9 +513,18 @@ router.delete('/account', authenticate, async (req, res, next) => {
       return res.status(404).json({ error: 'User not found' });
     }
 
-    const isMatch = await bcrypt.compare(parsed.data.password, user.password_hash);
-    if (!isMatch) {
-      return res.status(401).json({ error: 'Incorrect password' });
+    if (user.password_hash) {
+      if (!parsed.data.password) {
+        return res.status(400).json({ error: 'Password confirmation is required' });
+      }
+      const isMatch = await bcrypt.compare(parsed.data.password, user.password_hash);
+      if (!isMatch) {
+        return res.status(401).json({ error: 'Incorrect password' });
+      }
+    } else if (String(parsed.data.confirmation || '').trim() !== 'DELETE') {
+      return res.status(400).json({
+        error: 'Type DELETE to confirm deletion of your Google-linked account.',
+      });
     }
 
     client = await pool.connect();

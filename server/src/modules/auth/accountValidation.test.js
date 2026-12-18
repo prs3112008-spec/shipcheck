@@ -53,8 +53,10 @@ describe('validateChangePassword', () => {
 });
 
 describe('validateAccountDeletion', () => {
-  it('requires non-empty password confirmation', () => {
+  it('requires non-empty password or confirmation text', () => {
     assert.equal(validateAccountDeletion({ password: '' }).ok, false);
+    assert.equal(validateAccountDeletion({ confirmation: '' }).ok, false);
     assert.equal(validateAccountDeletion({ password: 'MyPassword1!' }).ok, true);
+    assert.equal(validateAccountDeletion({ confirmation: 'DELETE' }).ok, true);
   });
 });

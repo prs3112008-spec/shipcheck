@@ -33,6 +33,7 @@ import ChangelogPage from './components/ChangelogPage';
 import NotFoundPage from './components/NotFoundPage';
 import AdminDashboard from './components/AdminDashboard';
 import UpgradeModal from './components/UpgradeModal';
+import GoogleSignInButton from './components/GoogleSignInButton';
 
 const STATIC_ROUTES = new Set(['/terms', '/privacy', '/privacy-policy', '/about', '/docs']);
 const WORKSPACE_ROUTES = new Set(['/', '/audit', '/history', '/blueprint']);
@@ -548,6 +549,29 @@ export default function App() {
         footer={<GlobalFooter onNavigate={navigateTo} />}
       />
     );
+  }
+
+  async function handleGoogleCredential(credential) {
+    if (authLoading || !credential) return;
+    setAuthError('');
+    setAuthLoading(true);
+
+    try {
+      const data = await apiRequest('/api/auth/google', {
+        method: 'POST',
+        body: { credential },
+      });
+      setStoredToken(data.token);
+      setUser(data.user);
+      setPassword('');
+      if (normalizedPath === '/' || normalizedPath === '/audit') {
+        navigateTo('/audit');
+      }
+    } catch (err) {
+      setAuthError(err.message || 'Google Sign-In failed. Please try again.');
+    } finally {
+      setAuthLoading(false);
+    }
   }
 
   async function handleAuthSubmit(e) {
@@ -1215,6 +1239,13 @@ export default function App() {
                     )}
                   </button>
                 </form>
+
+                <GoogleSignInButton
+                  mode={authMode}
+                  disabled={authLoading}
+                  onCredential={handleGoogleCredential}
+                  onError={(msg) => setAuthError(msg)}
+                />
               </div>
 
               {/* Guest Live Sample Report CTA */}
