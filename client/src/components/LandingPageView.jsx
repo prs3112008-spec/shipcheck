@@ -180,6 +180,16 @@ export default function LandingPageView({
               >
                 About
               </a>
+              <a
+                href="/pricing"
+                onClick={(e) => {
+                  e.preventDefault();
+                  onNavigate('/pricing');
+                }}
+                className="px-2.5 py-1.5 rounded-lg text-xs font-medium text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800/70 transition"
+              >
+                Pricing
+              </a>
             </nav>
           </div>
 

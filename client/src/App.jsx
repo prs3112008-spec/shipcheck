@@ -18,8 +18,14 @@ import {
   Settings,
   X,
   Menu,
+  Gift,
+  Ban,
 } from 'lucide-react';
 import { API_BASE, apiRequest, getStoredToken, setStoredToken } from './lib/api';
+import {
+  capturePendingReferralFromLocation,
+  setStoredPendingReferral,
+} from './lib/referral';
 import BlueprintWorkspace from './components/BlueprintWorkspace';
 import AuditWorkspace from './components/AuditWorkspace';
 import PublicReportView from './components/PublicReportView';
@@ -27,6 +33,7 @@ import CertificateView from './components/CertificateView';
 import SampleReportView from './components/SampleReportView';
 import StaticPagesView from './components/StaticPagesView';
 import LandingPageView from './components/LandingPageView';
+import PricingPage from './components/PricingPage';
 import AccountSettingsView from './components/AccountSettingsView';
 import ContactPage from './components/ContactPage';
 import ChangelogPage from './components/ChangelogPage';
@@ -51,6 +58,7 @@ function getNormalizedStaticRoute(pathname) {
 function GlobalFooter({ onNavigate }) {
   const links = [
     { path: '/about', label: 'About' },
+    { path: '/pricing', label: 'Pricing' },
     { path: '/docs', label: 'Docs' },
     { path: '/changelog', label: 'Changelog' },
     { path: '/contact', label: 'Contact' },
@@ -103,6 +111,25 @@ function getInitialResetToken() {
   return new URLSearchParams(window.location.search).get('reset_token') || '';
 }
 
+function getInitialHasRefParam() {
+  if (typeof window === 'undefined') return false;
+  return Boolean(new URLSearchParams(window.location.search).get('ref'));
+}
+
+function formatSuspensionDate(iso) {
+  if (!iso) return 'Until reviewed by admin';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return 'Until reviewed by admin';
+  return d.toLocaleString('en-GB', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  });
+}
+
 class AuditWorkspaceErrorBoundary extends Component {
   state = { hasError: false };
 
@@ -142,6 +169,11 @@ class AuditWorkspaceErrorBoundary extends Component {
 
 export default function App() {
   const initialResetToken = getInitialResetToken();
+  const initialHasRef = getInitialHasRefParam();
+  const [pendingReferral, setPendingReferral] = useState(() =>
+    capturePendingReferralFromLocation()
+  );
+  const [suspendedInfo, setSuspendedInfo] = useState(null);
   const [currentPath, setCurrentPath] = useState(() =>
     typeof window !== 'undefined' ? window.location.pathname : '/'
   );
@@ -151,6 +183,7 @@ export default function App() {
   const staticRoute = getNormalizedStaticRoute(normalizedPath);
   const isContactRoute = normalizedPath === '/contact';
   const isChangelogRoute = normalizedPath === '/changelog';
+  const isPricingRoute = normalizedPath === '/pricing';
   const isSettingsRoute = normalizedPath === '/settings';
   const isAdminRoute = normalizedPath === '/admin';
   const isWorkspaceRoute = WORKSPACE_ROUTES.has(normalizedPath);
@@ -159,6 +192,7 @@ export default function App() {
     publicSlug ||
       certificateToken ||
       isPublicInfoRoute ||
+      isPricingRoute ||
       isSettingsRoute ||
       isAdminRoute ||
       isWorkspaceRoute
@@ -190,6 +224,7 @@ export default function App() {
   // Auth form state
   const [unauthView, setUnauthView] = useState(
     initialResetToken ||
+      initialHasRef ||
       isSettingsRoute ||
       isAdminRoute ||
       normalizedPath === '/audit' ||
@@ -199,7 +234,7 @@ export default function App() {
       : 'landing'
   ); // 'landing' | 'auth' | 'sample'
   const [authView, setAuthView] = useState(initialResetToken ? 'reset' : 'auth'); // 'auth' | 'reset' | 'sample'
-  const [authMode, setAuthMode] = useState('login'); // 'login' | 'register'
+  const [authMode, setAuthMode] = useState(initialHasRef ? 'register' : 'login'); // 'login' | 'register'
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -367,11 +402,22 @@ export default function App() {
       }
     }
 
+    function handleAccountSuspended(event) {
+      const detail = event?.detail || {};
+      setSuspendedInfo({
+        reason: detail.reason || null,
+        suspended_until: detail.suspended_until || null,
+        message: detail.error || 'Your account has been temporarily suspended.',
+      });
+    }
+
     window.addEventListener('shipcheck:auth-expired', handleAuthExpired);
     window.addEventListener('shipcheck:upgrade-required', handleUpgradeRequired);
+    window.addEventListener('shipcheck:account-suspended', handleAccountSuspended);
     return () => {
       window.removeEventListener('shipcheck:auth-expired', handleAuthExpired);
       window.removeEventListener('shipcheck:upgrade-required', handleUpgradeRequired);
+      window.removeEventListener('shipcheck:account-suspended', handleAccountSuspended);
     };
   }, [publicSlug, certificateToken]);
 
@@ -421,7 +467,16 @@ export default function App() {
           if (active) setUser(data.user);
         })
         .catch((err) => {
-          if (active) setAuthError(err.message);
+          if (!active) return;
+          if (err?.code === 'ACCOUNT_SUSPENDED') {
+            setSuspendedInfo({
+              reason: err.data?.reason || null,
+              suspended_until: err.data?.suspended_until || null,
+              message: err.message,
+            });
+          } else {
+            setAuthError(err.message);
+          }
         })
         .finally(() => {
           if (active) setCheckingSession(false);
@@ -442,7 +497,7 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [mobileMenuOpen]);
 
-  function navigateTo(path) {
+  function navigateTo(path, { defaultAuthMode = 'login' } = {}) {
     if (typeof window === 'undefined') return;
     const normalized = normalizePathname(path);
     setMobileMenuOpen(false);
@@ -462,7 +517,7 @@ export default function App() {
     ) {
       setUnauthView('auth');
       setAuthView('auth');
-      setAuthMode('login');
+      setAuthMode(defaultAuthMode);
     }
     if (normalized === '/history') {
       setActiveTab('audit');
@@ -559,16 +614,30 @@ export default function App() {
     try {
       const data = await apiRequest('/api/auth/google', {
         method: 'POST',
-        body: { credential },
+        body: {
+          credential,
+          ...(pendingReferral ? { referral_code: pendingReferral } : {}),
+        },
       });
       setStoredToken(data.token);
       setUser(data.user);
+      setSuspendedInfo(null);
+      setPendingReferral('');
+      setStoredPendingReferral('');
       setPassword('');
-      if (normalizedPath === '/' || normalizedPath === '/audit') {
+      if (normalizedPath === '/' || normalizedPath === '/audit' || normalizedPath === '/pricing') {
         navigateTo('/audit');
       }
     } catch (err) {
-      setAuthError(err.message || 'Google Sign-In failed. Please try again.');
+      if (err?.code === 'ACCOUNT_SUSPENDED') {
+        setSuspendedInfo({
+          reason: err.data?.reason || null,
+          suspended_until: err.data?.suspended_until || null,
+          message: err.message,
+        });
+      } else {
+        setAuthError(err.message || 'Google Sign-In failed. Please try again.');
+      }
     } finally {
       setAuthLoading(false);
     }
@@ -583,18 +652,34 @@ export default function App() {
       const endpoint = authMode === 'register' ? '/api/auth/register' : '/api/auth/login';
       const body =
         authMode === 'register'
-          ? { full_name: fullName.trim(), email: email.trim(), password }
+          ? {
+              full_name: fullName.trim(),
+              email: email.trim(),
+              password,
+              ...(pendingReferral ? { referral_code: pendingReferral } : {}),
+            }
           : { email: email.trim(), password };
 
       const data = await apiRequest(endpoint, { method: 'POST', body });
       setStoredToken(data.token);
       setUser(data.user);
+      setSuspendedInfo(null);
+      setPendingReferral('');
+      setStoredPendingReferral('');
       setPassword('');
-      if (normalizedPath === '/') {
+      if (normalizedPath === '/' || normalizedPath === '/pricing') {
         navigateTo('/audit');
       }
     } catch (err) {
-      setAuthError(err.message);
+      if (err?.code === 'ACCOUNT_SUSPENDED') {
+        setSuspendedInfo({
+          reason: err.data?.reason || null,
+          suspended_until: err.data?.suspended_until || null,
+          message: err.message,
+        });
+      } else {
+        setAuthError(err.message);
+      }
     } finally {
       setAuthLoading(false);
     }
@@ -604,6 +689,7 @@ export default function App() {
     setStoredToken('');
     setUser(null);
     setBilling(null);
+    setSuspendedInfo(null);
     setUpgradeDetail(null);
     setEmail('');
     setPassword('');
@@ -738,6 +824,117 @@ export default function App() {
           Loading ShipCheck workspace...
         </div>
       </div>
+    );
+  }
+
+  if (suspendedInfo) {
+    return (
+      <div className="min-h-screen bg-zinc-950 text-zinc-100 flex flex-col">
+        {coldStartBanner}
+        <header className="border-b border-zinc-800 bg-zinc-900/90 backdrop-blur">
+          <div className="max-w-5xl mx-auto px-4 sm:px-6 h-14 flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2">
+              <div className="w-8 h-8 rounded-lg bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center text-emerald-400 shrink-0">
+                <Terminal className="w-4 h-4" />
+              </div>
+              <span className="font-bold text-base tracking-tight text-zinc-100">
+                Ship<span className="text-emerald-400">Check</span>
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={handleLogout}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 text-xs font-medium text-zinc-200 transition cursor-pointer"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              Sign Out
+            </button>
+          </div>
+        </header>
+
+        <main className="flex-1 flex items-center justify-center px-4 py-12">
+          <div className="max-w-md w-full bg-zinc-900 border border-amber-500/30 rounded-2xl p-6 space-y-5 shadow-2xl">
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-xl bg-amber-500/15 border border-amber-500/30 flex items-center justify-center text-amber-400 shrink-0">
+                <Ban className="w-5 h-5" />
+              </div>
+              <div className="min-w-0">
+                <span className="text-[10px] font-mono uppercase tracking-wider text-amber-400">
+                  Access Restricted
+                </span>
+                <h1 className="text-lg font-bold text-zinc-100 mt-0.5">
+                  Account Temporarily Suspended
+                </h1>
+              </div>
+            </div>
+
+            <div className="rounded-xl bg-zinc-950 border border-zinc-800 p-4 space-y-2.5 text-xs">
+              <div>
+                <div className="text-zinc-500 uppercase text-[10px] tracking-wider">Reason</div>
+                <p className="text-zinc-200 mt-0.5 break-words">
+                  {suspendedInfo.reason || 'Suspended following administrative review.'}
+                </p>
+              </div>
+              <div>
+                <div className="text-zinc-500 uppercase text-[10px] tracking-wider">Duration</div>
+                <p className="text-amber-300 mt-0.5 font-medium">
+                  {formatSuspensionDate(suspendedInfo.suspended_until)}
+                </p>
+              </div>
+            </div>
+
+            <p className="text-xs text-zinc-400 leading-relaxed">
+              Need an administrative review or believe this happened in error? Reach out via our{' '}
+              <a
+                href="/contact"
+                onClick={(e) => {
+                  e.preventDefault();
+                  setSuspendedInfo(null);
+                  navigateTo('/contact');
+                }}
+                className="text-emerald-400 hover:text-emerald-300 underline"
+              >
+                Contact page
+              </a>{' '}
+              or email{' '}
+              <a
+                href="mailto:prs3112008@gmail.com"
+                className="text-emerald-400 hover:text-emerald-300 underline font-mono"
+              >
+                prs3112008@gmail.com
+              </a>
+              .
+            </p>
+
+            <button
+              type="button"
+              onClick={handleLogout}
+              className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 text-xs font-semibold text-zinc-100 py-2.5 px-4 transition cursor-pointer"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              Sign Out
+            </button>
+          </div>
+        </main>
+        <GlobalFooter onNavigate={navigateTo} />
+      </div>
+    );
+  }
+
+  if (isPricingRoute) {
+    return (
+      <PricingPage
+        user={user}
+        billing={billing}
+        topBanner={coldStartBanner}
+        onBackHome={() => navigateTo(backHomeTarget)}
+        onOpenAuth={(mode = 'register') => {
+          setAuthError('');
+          navigateTo('/audit', { defaultAuthMode: mode });
+        }}
+        onRefreshBilling={refreshBilling}
+        footer={<GlobalFooter onNavigate={navigateTo} />}
+      />
     );
   }
 
@@ -1034,6 +1231,33 @@ export default function App() {
             </div>
           ) : (
             <>
+              {pendingReferral && (
+                <div
+                  role="status"
+                  className="rounded-xl bg-emerald-950/50 border border-emerald-500/40 px-3.5 py-2.5 flex items-start justify-between gap-2.5 text-xs text-emerald-200"
+                >
+                  <div className="flex items-start gap-2 min-w-0">
+                    <Gift className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+                    <span className="leading-relaxed break-words">
+                      Invited via referral code{' '}
+                      <strong className="font-mono text-emerald-300">{pendingReferral}</strong> —
+                      complete signup to unlock your 7-day Pro trial.
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    aria-label="Dismiss referral code banner"
+                    onClick={() => {
+                      setPendingReferral('');
+                      setStoredPendingReferral('');
+                    }}
+                    className="p-0.5 rounded text-emerald-300/80 hover:text-emerald-100 hover:bg-emerald-900/50 cursor-pointer shrink-0"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              )}
+
               {/* Auth Card */}
               <div className="bg-zinc-900 border border-zinc-800 rounded-2xl p-6 space-y-5 shadow-xl">
                 <div className="grid grid-cols-2 gap-1 p-1 rounded-lg bg-zinc-950 border border-zinc-800">

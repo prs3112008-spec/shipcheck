@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import {
   Terminal,
   ArrowLeft,
@@ -18,8 +18,15 @@ import {
   Sparkles,
   CheckCircle2,
   Mail,
+  Gift,
+  Copy,
+  MessageCircle,
+  ChevronDown,
+  ChevronUp,
+  Ticket,
 } from 'lucide-react';
 import { apiRequest } from '../lib/api';
+import { buildReferralLink, buildWhatsAppShareUrl } from '../lib/referral';
 
 function formatKeyDate(iso) {
   if (!iso) return '';
@@ -88,23 +95,49 @@ export default function AccountSettingsView({
   const [savingBranding, setSavingBranding] = useState(false);
   const [brandingFeedback, setBrandingFeedback] = useState(null);
 
+  // Referrals & Beta Invite Code state
+  const [growth, setGrowth] = useState(null);
+  const [loadingGrowth, setLoadingGrowth] = useState(true);
+  const [copiedRefLink, setCopiedRefLink] = useState(false);
+  const [friendsExpanded, setFriendsExpanded] = useState(false);
+  const [redeemCodeInput, setRedeemCodeInput] = useState('');
+  const [redeemingCode, setRedeemingCode] = useState(false);
+  const [redeemFeedback, setRedeemFeedback] = useState(null);
+
+  const refreshGrowth = useCallback(async () => {
+    try {
+      const data = await apiRequest('/api/account/growth');
+      setGrowth(data);
+    } catch {
+      // Non-fatal
+    } finally {
+      setLoadingGrowth(false);
+    }
+  }, []);
+
   useEffect(() => {
     let active = true;
 
-    apiRequest('/api/keys')
-      .then((data) => {
-        if (active) {
-          setApiKeys(Array.isArray(data?.keys) ? data.keys : []);
+    Promise.all([
+      apiRequest('/api/keys').catch((err) => {
+        if (active) setKeysError(err.message || 'Failed to load API keys.');
+        return null;
+      }),
+      apiRequest('/api/account/growth').catch(() => null),
+    ])
+      .then(([keysData, growthData]) => {
+        if (!active) return;
+        if (keysData) {
+          setApiKeys(Array.isArray(keysData?.keys) ? keysData.keys : []);
         }
-      })
-      .catch((err) => {
-        if (active) {
-          setKeysError(err.message || 'Failed to load API keys.');
+        if (growthData) {
+          setGrowth(growthData);
         }
       })
       .finally(() => {
         if (active) {
           setLoadingKeys(false);
+          setLoadingGrowth(false);
         }
       });
 
@@ -112,6 +145,52 @@ export default function AccountSettingsView({
       active = false;
     };
   }, []);
+
+  async function handleCopyReferralLink(url) {
+    if (!url) return;
+    try {
+      await navigator.clipboard.writeText(url);
+      setCopiedRefLink(true);
+      setTimeout(() => setCopiedRefLink(false), 1800);
+    } catch {
+      // Ignore clipboard failures cleanly
+    }
+  }
+
+  async function handleRedeemBetaCode(e) {
+    e.preventDefault();
+    if (redeemingCode || !redeemCodeInput.trim()) return;
+    setRedeemingCode(true);
+    setRedeemFeedback(null);
+
+    try {
+      const res = await apiRequest('/api/account/redeem-code', {
+        method: 'POST',
+        body: { code: redeemCodeInput.trim().toUpperCase() },
+      });
+      const expiryLabel = res?.preservedPermanent
+        ? 'Permanent Pro preserved'
+        : res?.pro_expires_at
+          ? `Pro active until ${formatKeyDate(res.pro_expires_at)}`
+          : 'Pro unlocked';
+      setRedeemFeedback({
+        type: 'success',
+        text: `Code ${res?.code || ''} redeemed (${res?.durationDays || 30}d) — ${expiryLabel}.`,
+      });
+      setRedeemCodeInput('');
+      await Promise.all([
+        typeof onBillingUpdated === 'function' ? onBillingUpdated() : Promise.resolve(),
+        refreshGrowth(),
+      ]);
+    } catch (err) {
+      setRedeemFeedback({
+        type: 'error',
+        text: err.message || 'Failed to redeem invite code.',
+      });
+    } finally {
+      setRedeemingCode(false);
+    }
+  }
 
   const passwordChecks = [
     { label: '8+ characters', met: newPassword.length >= 8 },
@@ -322,8 +401,12 @@ export default function AccountSettingsView({
                       <span className="font-mono text-zinc-200">
                         {billing?.planStatus || 'active'}
                       </span>
-                      {billing?.planExpiresAt
-                        ? ` · Expires ${formatKeyDate(billing.planExpiresAt)}`
+                      {isPro
+                        ? billing?.isPermanentPro || growth?.is_permanent_pro || billing?.role === 'admin'
+                          ? ' · Permanent Pro'
+                          : (billing?.proExpiresAt || billing?.planExpiresAt)
+                            ? ` · Pro active until ${formatKeyDate(billing?.proExpiresAt || billing?.planExpiresAt)}`
+                            : ''
                         : ''}
                     </p>
                   </div>
@@ -342,10 +425,10 @@ export default function AccountSettingsView({
                   {!isPro && typeof onNavigate === 'function' && (
                     <button
                       type="button"
-                      onClick={() => onNavigate('/contact')}
+                      onClick={() => onNavigate('/pricing')}
                       className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-zinc-950 text-xs font-semibold transition cursor-pointer"
                     >
-                      Upgrade to Pro
+                      Unlock Pro Free
                       <ArrowRight className="w-3.5 h-3.5" />
                     </button>
                   )}
@@ -400,6 +483,249 @@ export default function AccountSettingsView({
                     <span className="truncate">{feat.label}</span>
                   </div>
                 ))}
+              </div>
+            </section>
+          );
+        })()}
+
+        {/* Plan, Referrals & Invite Code */}
+        {(() => {
+          const isPro = (growth?.effective_plan || billing?.plan) === 'pro';
+          const isPermanentPro =
+            Boolean(growth?.is_permanent_pro) ||
+            Boolean(billing?.isPermanentPro) ||
+            billing?.role === 'admin' ||
+            user?.role === 'admin';
+          const expiresAt =
+            growth?.pro_expires_at ?? billing?.proExpiresAt ?? billing?.planExpiresAt ?? null;
+
+          const settings = growth?.settings || {
+            referral_required_count: 3,
+            referral_reward_days: 30,
+            referral_referee_trial_days: 7,
+          };
+          const requiredCount = Math.max(1, Number(settings.referral_required_count || 3));
+          const rewardDays = Number(settings.referral_reward_days || 30);
+          const trialDays = Number(settings.referral_referee_trial_days || 7);
+          const unrewardedQualified = Number(growth?.summary?.unrewarded_qualified ?? 0);
+          const progressCount = Math.min(requiredCount, unrewardedQualified);
+          const progressPct = Math.min(100, Math.round((progressCount / requiredCount) * 100));
+
+          const referralCode = growth?.referral_code || user?.referral_code || '';
+          const referralUrl = buildReferralLink(referralCode, growth?.referral_url || '');
+          const referralsList = Array.isArray(growth?.referrals) ? growth.referrals : [];
+
+          return (
+            <section className="bg-zinc-900 border border-zinc-800 rounded-2xl p-6 space-y-5">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <Gift className="w-4 h-4 text-emerald-400 shrink-0" />
+                  <div className="min-w-0">
+                    <h2 className="text-sm font-semibold text-zinc-100">
+                      Plan, Referrals &amp; Invite Code
+                    </h2>
+                    <p className="text-[11px] text-zinc-400">
+                      Refer {requiredCount} friends ({rewardDays}d Pro reward) or redeem an invite
+                      code to extend Pro access.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <span
+                    className={`text-[11px] font-mono uppercase px-2.5 py-0.5 rounded-full border font-semibold ${
+                      isPro
+                        ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                        : 'bg-zinc-800 text-zinc-300 border-zinc-700'
+                    }`}
+                  >
+                    {isPro
+                      ? isPermanentPro
+                        ? 'Permanent Pro'
+                        : expiresAt
+                          ? `Pro active until ${formatKeyDate(expiresAt)}`
+                          : 'Pro'
+                      : 'Free Plan'}
+                  </span>
+                  {typeof onNavigate === 'function' && (
+                    <button
+                      type="button"
+                      onClick={() => onNavigate('/pricing')}
+                      className="text-[11px] font-medium text-emerald-400 hover:text-emerald-300 underline cursor-pointer"
+                    >
+                      View Beta Paths
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+                {/* Referrals Column */}
+                <div className="rounded-xl bg-zinc-950 border border-zinc-800 p-4 space-y-3.5 min-w-0">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <span className="font-semibold text-zinc-200">
+                      Referral Progress ({progressCount} / {requiredCount} qualified)
+                    </span>
+                    <span className="font-mono text-[11px] text-emerald-300">
+                      {Number(growth?.summary?.total_earned_referral_days ?? 0)}d earned
+                    </span>
+                  </div>
+
+                  <div className="h-2 rounded-full bg-zinc-800 overflow-hidden">
+                    <div
+                      className="h-full rounded-full bg-emerald-500 transition-all duration-300"
+                      style={{ width: `${progressPct}%` }}
+                    />
+                  </div>
+
+                  <p className="text-[11px] text-zinc-400 leading-relaxed">
+                    Friends qualify after signing up and running 1 real audit (they get a{' '}
+                    {trialDays}-day Pro trial).
+                  </p>
+
+                  {loadingGrowth && !growth ? (
+                    <div className="flex items-center gap-2 text-xs text-zinc-400">
+                      <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-400" />
+                      Loading referral link...
+                    </div>
+                  ) : (
+                    <>
+                      <div className="rounded-lg bg-zinc-900 border border-zinc-800 px-3 py-2 text-[11px] font-mono text-emerald-300 break-all">
+                        {referralUrl || 'Generating referral link...'}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => handleCopyReferralLink(referralUrl)}
+                          disabled={!referralUrl}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-zinc-950 text-xs font-semibold transition cursor-pointer disabled:opacity-50"
+                        >
+                          {copiedRefLink ? (
+                            <Check className="w-3.5 h-3.5" />
+                          ) : (
+                            <Copy className="w-3.5 h-3.5" />
+                          )}
+                          {copiedRefLink ? 'Copied Link' : 'Copy Link'}
+                        </button>
+                        <a
+                          href={buildWhatsAppShareUrl(referralUrl, trialDays)}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 text-xs font-medium text-zinc-100 transition"
+                        >
+                          <MessageCircle className="w-3.5 h-3.5 text-emerald-400" />
+                          Share on WhatsApp
+                        </a>
+                      </div>
+                    </>
+                  )}
+
+                  {/* Expandable Referred Friends List */}
+                  <div className="pt-1 border-t border-zinc-800/80">
+                    <button
+                      type="button"
+                      onClick={() => setFriendsExpanded((prev) => !prev)}
+                      className="inline-flex items-center gap-1.5 text-xs font-medium text-zinc-300 hover:text-zinc-100 cursor-pointer"
+                    >
+                      {friendsExpanded ? (
+                        <ChevronUp className="w-3.5 h-3.5" />
+                      ) : (
+                        <ChevronDown className="w-3.5 h-3.5" />
+                      )}
+                      Referred Friends ({referralsList.length})
+                    </button>
+
+                    {friendsExpanded && (
+                      <div className="mt-2.5 space-y-1.5 max-h-48 overflow-y-auto pr-1">
+                        {referralsList.length === 0 ? (
+                          <p className="text-[11px] text-zinc-500">
+                            No friends invited yet. Share your link above to get started.
+                          </p>
+                        ) : (
+                          referralsList.map((refRow) => (
+                            <div
+                              key={refRow.id}
+                              className="flex items-center justify-between gap-2 rounded-lg bg-zinc-900 border border-zinc-800 px-2.5 py-1.5 text-[11px]"
+                            >
+                              <div className="min-w-0">
+                                <span className="font-mono text-zinc-200 truncate block">
+                                  {refRow.referee_email}
+                                </span>
+                                <span className="text-[10px] text-zinc-500">
+                                  {formatKeyDate(refRow.created_at)}
+                                </span>
+                              </div>
+                              <span
+                                className={`shrink-0 px-2 py-0.5 rounded text-[10px] font-medium capitalize ${
+                                  refRow.status === 'qualified'
+                                    ? 'bg-emerald-500/20 text-emerald-300'
+                                    : refRow.status === 'flagged'
+                                      ? 'bg-amber-500/20 text-amber-300'
+                                      : refRow.status === 'revoked'
+                                        ? 'bg-rose-500/20 text-rose-300'
+                                        : 'bg-zinc-800 text-zinc-300'
+                                }`}
+                              >
+                                {refRow.status}
+                              </span>
+                            </div>
+                          ))
+                        )}
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {/* Invite Code Redemption Column */}
+                <div className="rounded-xl bg-zinc-950 border border-zinc-800 p-4 space-y-3.5 min-w-0">
+                  <div className="flex items-center gap-2 text-xs font-semibold text-zinc-200">
+                    <Ticket className="w-4 h-4 text-emerald-400 shrink-0" />
+                    Redeem Beta Invite Code
+                  </div>
+                  <p className="text-[11px] text-zinc-400 leading-relaxed">
+                    Enter an invite code from ShipCheck to immediately activate or extend your Pro
+                    plan.
+                  </p>
+                  <form onSubmit={handleRedeemBetaCode} className="space-y-2.5">
+                    <div className="flex flex-col sm:flex-row gap-2">
+                      <input
+                        type="text"
+                        required
+                        value={redeemCodeInput}
+                        onChange={(e) => setRedeemCodeInput(e.target.value.toUpperCase())}
+                        placeholder="BETA-LAUNCH-30"
+                        className="flex-1 min-w-0 rounded-lg bg-zinc-900 border border-zinc-800 px-3 py-2 text-xs font-mono text-zinc-100 uppercase placeholder-zinc-600 focus:outline-none focus:border-emerald-500"
+                      />
+                      <button
+                        type="submit"
+                        disabled={redeemingCode || !redeemCodeInput.trim()}
+                        className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-zinc-950 text-xs font-semibold transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed shrink-0"
+                      >
+                        {redeemingCode && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                        {redeemingCode ? 'Redeeming...' : 'Redeem Code'}
+                      </button>
+                    </div>
+                    {redeemFeedback && (
+                      <div
+                        role={redeemFeedback.type === 'error' ? 'alert' : 'status'}
+                        className={`rounded-lg px-3 py-2 text-xs border ${
+                          redeemFeedback.type === 'error'
+                            ? 'bg-red-950/60 border-red-800 text-red-300'
+                            : 'bg-emerald-950/50 border-emerald-800 text-emerald-300'
+                        }`}
+                      >
+                        {redeemFeedback.text}
+                      </div>
+                    )}
+                  </form>
+                  {growth?.latest_pro_request?.status === 'pending' && (
+                    <div className="rounded-lg bg-amber-950/30 border border-amber-500/30 px-3 py-2 text-[11px] text-amber-200 flex items-center gap-2">
+                      <Clock className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                      Pro access request ({growth.latest_pro_request.reason_category}) pending admin
+                      review.
+                    </div>
+                  )}
+                </div>
               </div>
             </section>
           );

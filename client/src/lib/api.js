@@ -62,6 +62,13 @@ export async function apiRequest(path, { method = 'GET', body, isFormData = fals
         })
       );
     }
+    if (response.status === 403 && data?.code === 'ACCOUNT_SUSPENDED' && typeof window !== 'undefined') {
+      window.dispatchEvent(
+        new CustomEvent('shipcheck:account-suspended', {
+          detail: data,
+        })
+      );
+    }
     const detailMessage =
       Array.isArray(data.details) && data.details[0]?.message ? `: ${data.details[0].message}` : '';
     const err = new Error(
