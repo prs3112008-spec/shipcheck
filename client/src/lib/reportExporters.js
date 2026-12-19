@@ -53,7 +53,7 @@ export function buildReportJsonExport(scan) {
     exportedAt: new Date().toISOString(),
     tool: {
       name: 'ShipCheck',
-      version: '5.1.0',
+      version: '5.2.0',
     },
     scanId: scan?.id || null,
     projectName: scan?.project_name || 'Untitled Project',
@@ -149,7 +149,7 @@ export function buildSarifReport(scan) {
         tool: {
           driver: {
             name: 'ShipCheck',
-            semanticVersion: '5.1.0',
+            semanticVersion: '5.2.0',
             informationUri: 'https://shipcheck-sigma.vercel.app',
             rules: Array.from(rulesById.values()),
           },

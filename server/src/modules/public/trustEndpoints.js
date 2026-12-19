@@ -14,6 +14,7 @@ export function registerTrustEndpoints(app) {
     res.status(200).json({
       ok: true,
       status: 'online',
+      version: '5.2.0',
       uptime: Math.round(process.uptime()),
       timestamp: new Date().toISOString(),
     });

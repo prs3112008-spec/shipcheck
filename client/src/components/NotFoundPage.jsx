@@ -20,7 +20,7 @@ export default function NotFoundPage({ path = '', isAuthenticated = false, onNav
               Ship<span className="text-emerald-400">Check</span>
             </span>
             <span className="text-[11px] font-mono px-1.5 py-0.5 rounded bg-zinc-800 text-zinc-400 border border-zinc-700">
-              v5.1.0
+              v5.2.0
             </span>
           </a>
 

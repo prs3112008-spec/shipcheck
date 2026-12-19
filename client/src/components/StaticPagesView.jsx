@@ -25,7 +25,7 @@ export default function StaticPagesView({ activePath, onNavigate, onBackHome, fo
               Ship<span className="text-emerald-400">Check</span>
             </span>
             <span className="text-[11px] font-mono px-1.5 py-0.5 rounded bg-zinc-800 text-zinc-400 border border-zinc-700">
-              v5.1.0
+              v5.2.0
             </span>
           </button>
 
@@ -130,6 +130,39 @@ export default function StaticPagesView({ activePath, onNavigate, onBackHome, fo
                 GitHub Actions Secrets) and revoke compromised keys immediately from the CI/CD tab.
               </p>
             </section>
+
+            <section className="space-y-2">
+              <h2 className="text-sm font-semibold text-zinc-100">
+                5. Beta Pro Access, Referrals &amp; Enforcement
+              </h2>
+              <ul className="text-xs text-zinc-300 leading-relaxed list-disc list-inside space-y-1.5">
+                <li>
+                  <strong>Free during Beta:</strong> ShipCheck Pro access is currently unlocked
+                  free of charge via referral milestones or Beta invite codes (no monetary billing
+                  or card checkout is active).
+                </li>
+                <li>
+                  <strong>Referral Integrity:</strong> Self-referrals (including normalized
+                  Gmail/Googlemail dot and <code className="text-zinc-200">+tag</code> aliases),
+                  duplicate Beta invite code redemptions, and automated alias farming are strictly
+                  disallowed.
+                </li>
+                <li>
+                  <strong>Shared-IP Safeguard:</strong> Multiple referral signups sharing a hashed
+                  signup IP cluster (<code className="text-zinc-200">&gt;= 2</code> within 7 days)
+                  are flagged (<code className="text-zinc-200">shared_ip_cluster</code>) for manual
+                  admin review rather than automatically banned, keeping shared campus or office
+                  networks safe.
+                </li>
+                <li>
+                  <strong>Account Suspension &amp; Revocation:</strong> Administrators may suspend
+                  accounts (timed or indefinite until reviewed, returning{' '}
+                  <code className="text-zinc-200">ACCOUNT_SUSPENDED</code> and revoking active
+                  sessions) or revoke referral/invite perks for scanning, abuse, or policy
+                  violations.
+                </li>
+              </ul>
+            </section>
           </article>
         )}
 
@@ -141,8 +174,8 @@ export default function StaticPagesView({ activePath, onNavigate, onBackHome, fo
               </p>
               <h1 className="text-2xl font-bold text-zinc-100">Privacy Policy</h1>
               <p className="text-xs text-zinc-400">
-                How ShipCheck handles account credentials, uploaded source archives, ephemeral
-                tokens, and audit reports.
+                How ShipCheck handles account credentials, referral telemetry, audit logs, uploaded
+                source archives, and account deletion.
               </p>
             </header>
 
@@ -151,7 +184,14 @@ export default function StaticPagesView({ activePath, onNavigate, onBackHome, fo
                 1. Data Stored in PostgreSQL
               </h2>
               <ul className="text-xs text-zinc-300 leading-relaxed list-disc list-inside space-y-1.5">
-                <li>Account profile: full name, email address, and <code className="text-zinc-200">bcrypt</code> password hash.</li>
+                <li>
+                  Account profile: full name, email address, auth provider metadata (
+                  <code className="text-zinc-200">local</code>,{' '}
+                  <code className="text-zinc-200">google</code>, or{' '}
+                  <code className="text-zinc-200">hybrid</code>, optional{' '}
+                  <code className="text-zinc-200">google_id</code>), and{' '}
+                  <code className="text-zinc-200">bcrypt</code> password hash for local passwords.
+                </li>
                 <li>Saved projects: project name, repository URL, live deployment URL, verification token, and optional alert webhook URL.</li>
                 <li>Audit history &amp; blueprints: generated readiness scores, findings JSON, UI polish summaries, load metrics, and 6-doc Markdown blueprints.</li>
                 <li>Optional public sharing: a random <code className="text-zinc-200">public_slug</code> when you explicitly enable public report sharing.</li>
@@ -182,12 +222,54 @@ export default function StaticPagesView({ activePath, onNavigate, onBackHome, fo
 
             <section className="space-y-2">
               <h2 className="text-sm font-semibold text-zinc-100">
-                3. Public Reports &amp; Third-Party AI
+                3. Referral Anti-Abuse, Client Storage &amp; Audit Logs
+              </h2>
+              <ul className="text-xs text-zinc-300 leading-relaxed list-disc list-inside space-y-1.5">
+                <li>
+                  <strong>HMAC-SHA256 IP Hashing (Cluster Tag):</strong> During referral signups,
+                  ShipCheck stores only a one-way HMAC-SHA256 hash of the signup IP for cluster
+                  abuse detection. Raw IP addresses are never stored for referral tracking, and
+                  admins see only a truncated 12-character{' '}
+                  <code className="text-zinc-200">ip_cluster_tag</code> prefix.
+                </li>
+                <li>
+                  <strong>Gmail / Googlemail Normalization:</strong> For self-referral checks, dots
+                  (<code className="text-zinc-200">.</code>) and{' '}
+                  <code className="text-zinc-200">+tag</code> suffixes in Gmail and Googlemail
+                  addresses are collapsed in memory during attribution without modifying your stored
+                  account email.
+                </li>
+                <li>
+                  <strong>Browser <code className="text-zinc-200">localStorage</code>:</strong> When
+                  unauthenticated, referral codes from <code className="text-zinc-200">?ref=</code>{' '}
+                  are stored under <code className="text-zinc-200">shipcheck_pending_ref</code> until
+                  signup completes or you dismiss the notice. Referral parameters are never stored
+                  while you are already signed in.
+                </li>
+                <li>
+                  <strong>Operational Audit Trail:</strong> Administrative actions (plan changes,
+                  suspensions, session/key revocations, beta codes, referral reviews, and account
+                  deletions) are recorded in an append-only{' '}
+                  <code className="text-zinc-200">admin_audit_logs</code> table recording actor,
+                  action, reason, and timestamp.
+                </li>
+              </ul>
+            </section>
+
+            <section className="space-y-2">
+              <h2 className="text-sm font-semibold text-zinc-100">
+                4. Retention, Soft Deletion &amp; Permanent Deletion
               </h2>
               <p className="text-xs text-zinc-300 leading-relaxed">
                 Audit reports are private to your account by default. When generating blueprints,
                 copy rewrites, or AI fix prompts, only non-secret summaries and prompts are sent to
-                the configured Gemini API.
+                the configured Gemini API. Soft-deleted accounts mark{' '}
+                <code className="text-zinc-200">deleted_at</code> and immediately invalidate active
+                sessions (<code className="text-zinc-200">token_version</code>) and CI/CD API keys.
+                Permanent deletion (via Account Settings or confirmed admin deletion) removes your
+                user record, projects, scan runs, blueprints, API keys, redemptions, Pro requests,
+                and referrals inside a transaction while retaining only non-identifying{' '}
+                <code className="text-zinc-200">admin_audit_logs</code> history.
               </p>
             </section>
           </article>
@@ -324,6 +406,45 @@ export default function StaticPagesView({ activePath, onNavigate, onBackHome, fo
                 <code className="text-zinc-200">.github/workflows/shipcheck.yml</code> workflow to
                 block merges below your target score and trigger Discord/Slack alerts.
               </p>
+            </section>
+
+            <section className="space-y-2">
+              <h2 className="text-sm font-semibold text-zinc-100">
+                5. Beta Growth, Referrals &amp; Invite Codes
+              </h2>
+              <ul className="text-xs text-zinc-300 leading-relaxed list-disc list-inside space-y-1.5">
+                <li>
+                  <strong>Referral Links (<code className="text-zinc-200">?ref=CODE</code>):</strong>{' '}
+                  Share your personal referral link from{' '}
+                  <a
+                    href="/pricing"
+                    onClick={(e) => {
+                      e.preventDefault();
+                      onNavigate('/pricing');
+                    }}
+                    className="text-emerald-400 hover:text-emerald-300 underline"
+                  >
+                    /pricing
+                  </a>{' '}
+                  or Account Settings. Referred friends receive a trial on signup and count toward
+                  your unlock milestone once they complete 1 real audit.
+                </li>
+                <li>
+                  <strong>Beta Invite Codes &amp; Requests:</strong> Redeem single-use invite codes
+                  immediately on <code className="text-zinc-200">/pricing</code> or in Settings, or
+                  submit a categorized <strong>Pro Access Request</strong> (
+                  <code className="text-zinc-200">Beta Tester</code>,{' '}
+                  <code className="text-zinc-200">Recruiter Review</code>,{' '}
+                  <code className="text-zinc-200">Open-Source Project</code>, or{' '}
+                  <code className="text-zinc-200">Commercial Inquiry</code>) for admin review.
+                </li>
+                <li>
+                  <strong>Private GitHub OAuth Pro Gate:</strong> Public GitHub repository URL
+                  audits work on Free accounts without OAuth. Connecting GitHub OAuth via{' '}
+                  <code className="text-zinc-200">GET /api/github/connect</code> for private
+                  repositories requires active Pro access.
+                </li>
+              </ul>
             </section>
           </article>
         )}

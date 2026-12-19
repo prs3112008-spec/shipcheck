@@ -1,9 +1,21 @@
-import { Terminal, ArrowLeft, Sparkles, ShieldCheck, Layers, Rocket } from 'lucide-react';
+import { Terminal, ArrowLeft, Sparkles, ShieldCheck, Layers, Rocket, Shield } from 'lucide-react';
 
 const RELEASES = [
   {
+    version: 'v5.2.0',
+    tag: 'Latest · Dec 2026',
+    title: 'RBAC Admin Console, Referral-to-Unlock Engine, Invite Codes & Hardened Gates',
+    Icon: Shield,
+    highlights: [
+      'Upgraded the RBAC Admin Console (/admin) across 5 focused tabs (Users, Codes & Requests, Referrals & Knobs, Audit Log, System & Abuse) with 5 explicit Pro entitlement modes, live expiry preview, referral_code search, self-protection guardrails, and an immutable admin_audit_logs trail.',
+      'Launched the Referral-to-Unlock engine (?ref=CODE capture across Email and Google OAuth, 1-audit referee qualification, normalized Gmail alias checks, and shared-IP cluster review flags), atomic Beta Invite Codes, Pro Access Requests, the /pricing page, and the Settings referral card.',
+      'Enforced PRO feature gates cleanly across UpgradeModal -> /pricing, clickable Load Test gating for Free users, and active-Pro verification on GET /api/github/connect (403 PRO_REQUIRED) with retryable GitHub connection error recovery.',
+      'Hardened production reliability with user-keyed express-rate-limit v8 buckets, strict PostgreSQL TLS verification (rejectUnauthorized: true), and a dedicated Account Temporarily Suspended (ACCOUNT_SUSPENDED) UX screen.',
+    ],
+  },
+  {
     version: 'v5.1.0',
-    tag: 'Latest',
+    tag: 'APK & Trust',
     title: 'Android APK Scanner, Cold-Start Gate, Config Generators & Trust Routes',
     Icon: Rocket,
     highlights: [
@@ -65,7 +77,7 @@ export default function ChangelogPage({ onNavigate, onBackHome, footer = null })
               Ship<span className="text-emerald-400">Check</span>
             </span>
             <span className="text-[11px] font-mono px-1.5 py-0.5 rounded bg-zinc-800 text-zinc-400 border border-zinc-700">
-              v5.1.0
+              v5.2.0
             </span>
           </button>
 
