@@ -43,14 +43,16 @@ async function loadFreshUserPlanRow(pool, userId) {
   await ensureBillingAndAdminTables(pool);
 
   const { rows } = await pool.query(
-    `SELECT id, email, role, plan, plan_status, plan_expires_at
+    `SELECT id, email, role, plan, plan_status, plan_expires_at, pro_expires_at, deleted_at, suspended_at, suspended_until
      FROM users
      WHERE id = $1
      LIMIT 1`,
     [userId]
   );
 
-  return rows[0] || null;
+  const row = rows[0] || null;
+  if (!row || row.deleted_at) return null;
+  return row;
 }
 
 /**

@@ -70,15 +70,32 @@ export function getCurrentPeriodKey(date = new Date()) {
 }
 
 /**
- * Determines whether a user's Pro plan is currently active (including 3-day past_due grace).
+ * Returns true if the user holds a permanent (non-expiring) Pro plan.
+ */
+export function isPermanentPro(user) {
+  if (!user || typeof user !== 'object') return false;
+  if (String(user.plan || 'free').toLowerCase() !== 'pro') return false;
+  return (
+    (user.pro_expires_at === null || user.pro_expires_at === undefined) &&
+    (user.plan_expires_at === null || user.plan_expires_at === undefined)
+  );
+}
+
+/**
+ * Determines whether a user's Pro plan is currently active (including admin override and 3-day past_due grace).
  */
 export function isPlanActive(user, now = new Date()) {
   if (!user || typeof user !== 'object') return false;
+  if (String(user.role || '').toLowerCase() === 'admin') return true;
   if (String(user.plan || 'free').toLowerCase() !== 'pro') return false;
 
   const status = String(user.plan_status || 'active').toLowerCase();
   const nowMs = (now instanceof Date ? now : new Date(now)).getTime();
-  const expiresAt = user.plan_expires_at ? new Date(user.plan_expires_at) : null;
+  const rawExpiry =
+    user.pro_expires_at !== undefined && user.pro_expires_at !== null
+      ? user.pro_expires_at
+      : user.plan_expires_at;
+  const expiresAt = rawExpiry ? new Date(rawExpiry) : null;
   const hasValidExpiry = Boolean(expiresAt && !Number.isNaN(expiresAt.getTime()));
 
   if (status === 'active' || status === 'trialing') {
@@ -124,11 +141,19 @@ export async function ensureBillingAndAdminTables(pool) {
         ADD COLUMN IF NOT EXISTS plan TEXT NOT NULL DEFAULT 'free',
         ADD COLUMN IF NOT EXISTS plan_status TEXT NOT NULL DEFAULT 'active',
         ADD COLUMN IF NOT EXISTS plan_expires_at TIMESTAMPTZ,
+        ADD COLUMN IF NOT EXISTS pro_expires_at TIMESTAMPTZ,
         ADD COLUMN IF NOT EXISTS provider_customer_id TEXT,
         ADD COLUMN IF NOT EXISTS provider_subscription_id TEXT,
         ADD COLUMN IF NOT EXISTS weekly_digest_enabled BOOLEAN NOT NULL DEFAULT false,
         ADD COLUMN IF NOT EXISTS last_weekly_digest_at TIMESTAMPTZ,
-        ADD COLUMN IF NOT EXISTS hide_promo_attribution BOOLEAN NOT NULL DEFAULT false;
+        ADD COLUMN IF NOT EXISTS hide_promo_attribution BOOLEAN NOT NULL DEFAULT false,
+        ADD COLUMN IF NOT EXISTS referral_code TEXT UNIQUE,
+        ADD COLUMN IF NOT EXISTS referred_by_user_id UUID REFERENCES users(id) ON DELETE SET NULL,
+        ADD COLUMN IF NOT EXISTS suspended_at TIMESTAMPTZ,
+        ADD COLUMN IF NOT EXISTS suspended_until TIMESTAMPTZ,
+        ADD COLUMN IF NOT EXISTS suspended_reason TEXT,
+        ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ,
+        ADD COLUMN IF NOT EXISTS token_version INTEGER NOT NULL DEFAULT 1;
     `);
 
     const adminEmail = String(process.env.ADMIN_EMAIL || 'prs3112008@gmail.com')
@@ -139,7 +164,9 @@ export async function ensureBillingAndAdminTables(pool) {
         `UPDATE users
          SET role = 'admin',
              plan = 'pro',
-             plan_status = 'active'
+             plan_status = 'active',
+             pro_expires_at = NULL,
+             plan_expires_at = NULL
          WHERE LOWER(email) = $1
            AND role <> 'admin'`,
         [adminEmail]
@@ -171,11 +198,92 @@ export async function ensureBillingAndAdminTables(pool) {
       CREATE TABLE IF NOT EXISTS admin_audit_logs (
         id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
         admin_user_id UUID REFERENCES users(id) ON DELETE SET NULL,
-        action TEXT NOT NULL,
+        admin_id UUID REFERENCES users(id) ON DELETE SET NULL,
         target_user_id UUID REFERENCES users(id) ON DELETE SET NULL,
+        action TEXT NOT NULL,
+        reason TEXT,
         metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       );
+    `);
+
+    await pool.query(`
+      ALTER TABLE admin_audit_logs
+        ADD COLUMN IF NOT EXISTS admin_id UUID REFERENCES users(id) ON DELETE SET NULL,
+        ADD COLUMN IF NOT EXISTS reason TEXT;
+    `);
+
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS beta_invite_codes (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        code TEXT UNIQUE NOT NULL,
+        duration_days INTEGER NOT NULL DEFAULT 30,
+        max_uses INTEGER,
+        used_count INTEGER NOT NULL DEFAULT 0,
+        expires_at TIMESTAMPTZ,
+        is_active BOOLEAN NOT NULL DEFAULT true,
+        note TEXT,
+        created_by UUID REFERENCES users(id) ON DELETE SET NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+    `);
+
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS beta_code_redemptions (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        code_id UUID NOT NULL REFERENCES beta_invite_codes(id) ON DELETE CASCADE,
+        user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        redeemed_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        UNIQUE (code_id, user_id)
+      );
+    `);
+
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS pro_access_requests (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        email TEXT NOT NULL,
+        reason_category TEXT NOT NULL,
+        message TEXT,
+        status TEXT NOT NULL DEFAULT 'pending',
+        admin_note TEXT,
+        resolved_by UUID REFERENCES users(id) ON DELETE SET NULL,
+        resolved_at TIMESTAMPTZ,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+    `);
+
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS referrals (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        referrer_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        referee_id UUID UNIQUE NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        referral_code_used TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'pending',
+        flag_reason TEXT,
+        signup_ip_hash TEXT,
+        qualified_at TIMESTAMPTZ,
+        rewarded_at TIMESTAMPTZ,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+    `);
+
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS app_settings (
+        key TEXT PRIMARY KEY,
+        value JSONB NOT NULL,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+    `);
+
+    await pool.query(`
+      INSERT INTO app_settings (key, value)
+      VALUES
+        ('referral_required_count', '3'::jsonb),
+        ('referral_reward_days', '30'::jsonb),
+        ('referral_referee_trial_days', '7'::jsonb),
+        ('referral_max_stacked_days', '180'::jsonb)
+      ON CONFLICT (key) DO NOTHING;
     `);
 
     await pool.query(`
@@ -336,6 +444,98 @@ export async function logAbuseEvent(
   } catch {
     return false;
   }
+}
+
+/**
+ * Grants timed Pro access for `days` while preserving permanent Pro / admin accounts
+ * and honoring `maxStackedDays` cap from now.
+ */
+export async function grantTimedPro(
+  client,
+  userId,
+  days,
+  { maxStackedDays = null, now = new Date() } = {}
+) {
+  const safeDays = Math.max(1, Math.round(Number(days) || 0));
+  const nowDate = now instanceof Date && !Number.isNaN(now.getTime()) ? now : new Date();
+  const nowMs = nowDate.getTime();
+
+  const userRes = await client.query(
+    `SELECT id, email, role, plan, plan_status, plan_expires_at, pro_expires_at
+     FROM users
+     WHERE id = $1
+     FOR UPDATE`,
+    [userId]
+  );
+
+  const user = userRes.rows[0];
+  if (!user) {
+    const err = new Error('User not found');
+    err.statusCode = 404;
+    throw err;
+  }
+
+  if (String(user.role || '').toLowerCase() === 'admin' || isPermanentPro(user)) {
+    return {
+      updated: false,
+      preservedPermanent: true,
+      pro_expires_at: null,
+      user,
+    };
+  }
+
+  const rawExisting = user.pro_expires_at ?? user.plan_expires_at ?? null;
+  const existingMs = rawExisting ? new Date(rawExisting).getTime() : 0;
+  const baseMs = Number.isFinite(existingMs) && existingMs > nowMs ? existingMs : nowMs;
+  let nextExpiryMs = baseMs + safeDays * 86_400_000;
+
+  if (maxStackedDays !== null && maxStackedDays !== undefined) {
+    const maxDays = Number(maxStackedDays);
+    if (Number.isFinite(maxDays) && maxDays > 0) {
+      const capMs = nowMs + maxDays * 86_400_000;
+      if (nextExpiryMs > capMs) {
+        nextExpiryMs = capMs;
+      }
+    }
+  }
+
+  const nextExpiryIso = new Date(nextExpiryMs).toISOString();
+  const updateRes = await client.query(
+    `UPDATE users
+     SET plan = 'pro',
+         plan_status = 'active',
+         pro_expires_at = $1::timestamptz,
+         plan_expires_at = $1::timestamptz
+     WHERE id = $2
+     RETURNING id, email, role, plan, plan_status, plan_expires_at, pro_expires_at`,
+    [nextExpiryIso, userId]
+  );
+
+  return {
+    updated: true,
+    preservedPermanent: false,
+    pro_expires_at: nextExpiryIso,
+    user: updateRes.rows[0] || user,
+  };
+}
+
+/**
+ * Appends an immutable entry to admin_audit_logs.
+ */
+export async function recordAdminAuditLog(
+  db,
+  { adminId = null, targetUserId = null, action, reason = null, metadata = {} }
+) {
+  if (!db || !action) return null;
+  const cleanReason =
+    typeof reason === 'string' && reason.trim() ? reason.trim().slice(0, 500) : null;
+  const { rows } = await db.query(
+    `INSERT INTO admin_audit_logs (admin_user_id, admin_id, target_user_id, action, reason, metadata)
+     VALUES ($1, $1, $2, $3, $4, $5::jsonb)
+     RETURNING id, admin_id, target_user_id, action, reason, metadata, created_at`,
+    [adminId || null, targetUserId || null, String(action).slice(0, 120), cleanReason, JSON.stringify(metadata || {})]
+  );
+  return rows[0] || null;
 }
 
 /**

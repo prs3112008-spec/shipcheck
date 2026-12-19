@@ -1,5 +1,7 @@
 import { OAuth2Client } from 'google-auth-library';
-import { ensureBillingAndAdminTables } from '../billing/planService.js';
+import { ensureBillingAndAdminTables, isPermanentPro } from '../billing/planService.js';
+import { isUserSuspended } from './sessionGuard.js';
+import { attachReferralOnSignup } from '../growth/growthService.js';
 
 let googleColumnsEnsured = false;
 let ensureGoogleColumnsPromise = null;
@@ -39,6 +41,7 @@ export function sanitizeAuthUser(row) {
   const authProvider =
     row.auth_provider ||
     (row.google_id ? (hasPassword ? 'hybrid' : 'google') : 'local');
+  const proExpiresAt = row.pro_expires_at ?? row.plan_expires_at ?? null;
 
   return {
     id: row.id,
@@ -46,6 +49,11 @@ export function sanitizeAuthUser(row) {
     email: row.email,
     has_password: hasPassword,
     auth_provider: authProvider,
+    role: row.role || 'user',
+    plan: row.plan || 'free',
+    pro_expires_at: proExpiresAt,
+    is_permanent_pro: isPermanentPro(row),
+    referral_code: row.referral_code || null,
     created_at: row.created_at,
   };
 }
@@ -122,10 +130,13 @@ export async function verifyGoogleIdToken({
 export async function authenticateWithGoogle({
   pool,
   credential,
+  referralCode = null,
+  ipHash = null,
   clientId = process.env.GOOGLE_CLIENT_ID,
   oauthClient = null,
   ensureColumnsFn = ensureGoogleAuthColumns,
   ensureBillingFn = ensureBillingAndAdminTables,
+  attachReferralFn = attachReferralOnSignup,
 }) {
   const googleProfile = await verifyGoogleIdToken({
     credential,
@@ -142,7 +153,9 @@ export async function authenticateWithGoogle({
 
     // 1. Lookup by google_id first
     const byGoogleRes = await client.query(
-      `SELECT id, full_name, email, password_hash, google_id, auth_provider, email_verified, role, plan, created_at
+      `SELECT id, full_name, email, password_hash, google_id, auth_provider, email_verified,
+              role, plan, plan_expires_at, pro_expires_at, referral_code,
+              deleted_at, suspended_at, suspended_until, suspended_reason, token_version, created_at
        FROM users
        WHERE google_id = $1
        LIMIT 1`,
@@ -151,12 +164,32 @@ export async function authenticateWithGoogle({
 
     if (byGoogleRes.rows[0]) {
       let userRow = byGoogleRes.rows[0];
+      if (userRow.deleted_at) {
+        const err = new Error('This account has been deleted.');
+        err.statusCode = 401;
+        err.code = 'ACCOUNT_DELETED';
+        throw err;
+      }
+      if (isUserSuspended(userRow)) {
+        const err = new Error(
+          userRow.suspended_reason
+            ? `Account suspended: ${userRow.suspended_reason}`
+            : 'Your account has been suspended.'
+        );
+        err.statusCode = 403;
+        err.code = 'ACCOUNT_SUSPENDED';
+        err.reason = userRow.suspended_reason || null;
+        err.suspended_until = userRow.suspended_until || null;
+        throw err;
+      }
       if (!userRow.email_verified) {
         const updated = await client.query(
           `UPDATE users
            SET email_verified = TRUE
            WHERE id = $1
-           RETURNING id, full_name, email, password_hash, google_id, auth_provider, email_verified, role, plan, created_at`,
+           RETURNING id, full_name, email, password_hash, google_id, auth_provider, email_verified,
+                     role, plan, plan_expires_at, pro_expires_at, referral_code,
+                     deleted_at, suspended_at, suspended_until, suspended_reason, token_version, created_at`,
           [userRow.id]
         );
         userRow = updated.rows[0] || userRow;
@@ -167,7 +200,9 @@ export async function authenticateWithGoogle({
 
     // 2. Lookup case-insensitively by email and link without overwriting role, plan, or password_hash
     const byEmailRes = await client.query(
-      `SELECT id, full_name, email, password_hash, google_id, auth_provider, email_verified, role, plan, created_at
+      `SELECT id, full_name, email, password_hash, google_id, auth_provider, email_verified,
+              role, plan, plan_expires_at, pro_expires_at, referral_code,
+              deleted_at, suspended_at, suspended_until, suspended_reason, token_version, created_at
        FROM users
        WHERE LOWER(email) = LOWER($1)
        LIMIT 1`,
@@ -176,6 +211,24 @@ export async function authenticateWithGoogle({
 
     if (byEmailRes.rows[0]) {
       const existing = byEmailRes.rows[0];
+      if (existing.deleted_at) {
+        const err = new Error('This account has been deleted.');
+        err.statusCode = 401;
+        err.code = 'ACCOUNT_DELETED';
+        throw err;
+      }
+      if (isUserSuspended(existing)) {
+        const err = new Error(
+          existing.suspended_reason
+            ? `Account suspended: ${existing.suspended_reason}`
+            : 'Your account has been suspended.'
+        );
+        err.statusCode = 403;
+        err.code = 'ACCOUNT_SUSPENDED';
+        err.reason = existing.suspended_reason || null;
+        err.suspended_until = existing.suspended_until || null;
+        throw err;
+      }
       if (existing.google_id && existing.google_id !== googleProfile.sub) {
         const err = new Error('This email is already linked to a different Google account.');
         err.statusCode = 409;
@@ -191,7 +244,9 @@ export async function authenticateWithGoogle({
              auth_provider = $2,
              full_name = COALESCE(NULLIF(TRIM(full_name), ''), $3)
          WHERE id = $4
-         RETURNING id, full_name, email, password_hash, google_id, auth_provider, email_verified, role, plan, created_at`,
+         RETURNING id, full_name, email, password_hash, google_id, auth_provider, email_verified,
+                   role, plan, plan_expires_at, pro_expires_at, referral_code,
+                   deleted_at, suspended_at, suspended_until, suspended_reason, token_version, created_at`,
         [googleProfile.sub, nextProvider, googleProfile.name, existing.id]
       );
       const linkedRow = linkedRes.rows[0];
@@ -203,10 +258,29 @@ export async function authenticateWithGoogle({
     const insertedRes = await client.query(
       `INSERT INTO users (full_name, email, password_hash, google_id, auth_provider, email_verified)
        VALUES ($1, $2, NULL, $3, 'google', TRUE)
-       RETURNING id, full_name, email, password_hash, google_id, auth_provider, email_verified, role, plan, created_at`,
+       RETURNING id, full_name, email, password_hash, google_id, auth_provider, email_verified,
+                 role, plan, plan_expires_at, pro_expires_at, referral_code,
+                 deleted_at, suspended_at, suspended_until, suspended_reason, token_version, created_at`,
       [googleProfile.name, googleProfile.email, googleProfile.sub]
     );
-    const createdRow = insertedRes.rows[0];
+    let createdRow = insertedRes.rows[0];
+
+    if (referralCode && typeof attachReferralFn === 'function') {
+      const refResult = await attachReferralFn(client, {
+        newUser: createdRow,
+        referralCode,
+        ipHash,
+      });
+      if (refResult?.trialGranted && refResult.pro_expires_at) {
+        createdRow = {
+          ...createdRow,
+          plan: 'pro',
+          pro_expires_at: refResult.pro_expires_at,
+          plan_expires_at: refResult.pro_expires_at,
+        };
+      }
+    }
+
     await client.query('COMMIT');
     return { user: sanitizeAuthUser(createdRow), rawUser: createdRow, created: true, linked: false };
   } catch (err) {

@@ -4,7 +4,7 @@ import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import { z } from 'zod';
 import pool from '../config/db.js';
-import { authenticate } from '../middleware/auth.js';
+import { authenticate, isUserSuspended } from '../middleware/auth.js';
 import { authLimiter } from '../middleware/rateLimiter.js';
 import {
   validateProfileUpdate,
@@ -16,6 +16,12 @@ import {
   ensureGoogleAuthColumns,
   sanitizeAuthUser,
 } from '../modules/auth/googleAuthService.js';
+import { ensureBillingAndAdminTables, getEffectivePlan } from '../modules/billing/planService.js';
+import {
+  attachReferralOnSignup,
+  ensureUserReferralCode,
+  getRequestIpHash,
+} from '../modules/growth/growthService.js';
 import { sendPasswordResetEmail } from '../modules/notifications/emailNotifier.js';
 
 const router = Router();
@@ -31,6 +37,7 @@ const registerSchema = z
       .string()
       .min(8, 'Password must be at least 8 characters')
       .max(72, 'Password cannot exceed 72 characters'),
+    referral_code: z.string().trim().max(32).optional(),
   })
   .strict();
 
@@ -44,6 +51,7 @@ const loginSchema = z
 const googleAuthSchema = z
   .object({
     credential: z.string().trim().min(10, 'Google credential token is required').max(8192),
+    referral_code: z.string().trim().max(32).optional(),
   })
   .strict();
 
@@ -81,7 +89,8 @@ function signToken(user) {
   if (!secret) {
     throw new Error('JWT_SECRET is not configured');
   }
-  return jwt.sign({ sub: user.id, email: user.email }, secret, {
+  const tokenVersion = Number(user?.token_version ?? 1);
+  return jwt.sign({ sub: user.id, email: user.email, tv: tokenVersion }, secret, {
     algorithm: 'HS256',
     expiresIn: '7d',
   });
@@ -89,7 +98,11 @@ function signToken(user) {
 
 // POST /api/auth/register
 router.post('/register', authLimiter, async (req, res, next) => {
-  const parsed = registerSchema.safeParse(req.body);
+  const rawBody =
+    req.body && typeof req.body === 'object' && req.body.referralCode && !req.body.referral_code
+      ? { ...req.body, referral_code: req.body.referralCode }
+      : req.body;
+  const parsed = registerSchema.safeParse(rawBody);
   if (!parsed.success) {
     return res.status(400).json({
       error: 'Validation failed',
@@ -97,20 +110,44 @@ router.post('/register', authLimiter, async (req, res, next) => {
     });
   }
 
-  const { full_name, email, password } = parsed.data;
+  const { full_name, email, password, referral_code: referralCode } = parsed.data;
 
+  let client;
   try {
     await ensureGoogleAuthColumns(pool);
+    await ensureBillingAndAdminTables(pool);
     const passwordHash = await bcrypt.hash(password, 12);
+    const ipHash = getRequestIpHash(req);
 
-    const { rows } = await pool.query(
+    client = await pool.connect();
+    await client.query('BEGIN');
+
+    const { rows } = await client.query(
       `INSERT INTO users (full_name, email, password_hash, auth_provider)
        VALUES ($1, $2, $3, 'local')
-       RETURNING id, full_name, email, password_hash, google_id, auth_provider, created_at`,
+       RETURNING id, full_name, email, password_hash, google_id, auth_provider,
+                 role, plan, plan_expires_at, pro_expires_at, referral_code, token_version, created_at`,
       [full_name, email, passwordHash]
     );
 
-    const user = rows[0];
+    let user = rows[0];
+    if (referralCode) {
+      const refRes = await attachReferralOnSignup(client, {
+        newUser: user,
+        referralCode,
+        ipHash,
+      });
+      if (refRes?.trialGranted && refRes.pro_expires_at) {
+        user = {
+          ...user,
+          plan: 'pro',
+          pro_expires_at: refRes.pro_expires_at,
+          plan_expires_at: refRes.pro_expires_at,
+        };
+      }
+    }
+
+    await client.query('COMMIT');
     const token = signToken(user);
 
     return res.status(201).json({
@@ -118,10 +155,13 @@ router.post('/register', authLimiter, async (req, res, next) => {
       user: sanitizeAuthUser(user),
     });
   } catch (err) {
+    if (client) await client.query('ROLLBACK').catch(() => {});
     if (err.code === '23505') {
       return res.status(409).json({ error: 'An account with this email already exists' });
     }
     return next(err);
+  } finally {
+    if (client) client.release();
   }
 });
 
@@ -139,8 +179,11 @@ router.post('/login', authLimiter, async (req, res, next) => {
 
   try {
     await ensureGoogleAuthColumns(pool);
+    await ensureBillingAndAdminTables(pool);
     const { rows } = await pool.query(
-      `SELECT id, full_name, email, password_hash, google_id, auth_provider, created_at
+      `SELECT id, full_name, email, password_hash, google_id, auth_provider,
+              role, plan, plan_expires_at, pro_expires_at, referral_code,
+              deleted_at, suspended_at, suspended_until, suspended_reason, token_version, created_at
        FROM users
        WHERE LOWER(email) = LOWER($1)
        LIMIT 1`,
@@ -148,6 +191,10 @@ router.post('/login', authLimiter, async (req, res, next) => {
     );
 
     const user = rows[0];
+    if (user?.deleted_at) {
+      return res.status(401).json({ error: 'Invalid email or password' });
+    }
+
     if (user && !user.password_hash) {
       return res.status(401).json({
         error: 'This account uses Google Sign-In. Click Continue with Google.',
@@ -160,6 +207,17 @@ router.post('/login', authLimiter, async (req, res, next) => {
 
     if (!user || !isMatch) {
       return res.status(401).json({ error: 'Invalid email or password' });
+    }
+
+    if (isUserSuspended(user)) {
+      return res.status(403).json({
+        error: user.suspended_reason
+          ? `Account suspended: ${user.suspended_reason}`
+          : 'Your account has been suspended.',
+        code: 'ACCOUNT_SUSPENDED',
+        reason: user.suspended_reason || null,
+        suspended_until: user.suspended_until || null,
+      });
     }
 
     const token = signToken(user);
@@ -182,7 +240,11 @@ router.post('/google', authLimiter, async (req, res, next) => {
     });
   }
 
-  const parsed = googleAuthSchema.safeParse(req.body || {});
+  const rawBody =
+    req.body && typeof req.body === 'object' && req.body.referralCode && !req.body.referral_code
+      ? { ...req.body, referral_code: req.body.referralCode }
+      : req.body;
+  const parsed = googleAuthSchema.safeParse(rawBody || {});
   if (!parsed.success) {
     return res.status(400).json({
       error: 'Validation failed',
@@ -191,11 +253,13 @@ router.post('/google', authLimiter, async (req, res, next) => {
   }
 
   try {
-    const { user, created } = await authenticateWithGoogle({
+    const { user, rawUser, created } = await authenticateWithGoogle({
       pool,
       credential: parsed.data.credential,
+      referralCode: parsed.data.referral_code || null,
+      ipHash: getRequestIpHash(req),
     });
-    const token = signToken(user);
+    const token = signToken(rawUser || user);
 
     return res.status(created ? 201 : 200).json({
       token,
@@ -206,6 +270,8 @@ router.post('/google', authLimiter, async (req, res, next) => {
       return res.status(err.statusCode).json({
         error: err.message,
         ...(err.code ? { code: err.code } : {}),
+        ...(err.reason ? { reason: err.reason } : {}),
+        ...(err.suspended_until ? { suspended_until: err.suspended_until } : {}),
       });
     }
     return next(err);
@@ -311,8 +377,10 @@ router.post('/reset-password', authLimiter, async (req, res, next) => {
 router.get('/me', authenticate, async (req, res, next) => {
   try {
     await ensureGoogleAuthColumns(pool);
+    await ensureBillingAndAdminTables(pool);
     const { rows } = await pool.query(
-      `SELECT id, full_name, email, password_hash, google_id, auth_provider, created_at
+      `SELECT id, full_name, email, password_hash, google_id, auth_provider,
+              role, plan, plan_status, plan_expires_at, pro_expires_at, referral_code, created_at
        FROM users
        WHERE id = $1`,
       [req.user.id]
@@ -322,7 +390,17 @@ router.get('/me', authenticate, async (req, res, next) => {
       return res.status(404).json({ error: 'User not found' });
     }
 
-    return res.status(200).json({ user: sanitizeAuthUser(rows[0]) });
+    const row = rows[0];
+    if (!row.referral_code) {
+      row.referral_code = await ensureUserReferralCode(pool, row.id).catch(() => null);
+    }
+
+    return res.status(200).json({
+      user: {
+        ...sanitizeAuthUser(row),
+        effective_plan: getEffectivePlan(row),
+      },
+    });
   } catch (err) {
     return next(err);
   }

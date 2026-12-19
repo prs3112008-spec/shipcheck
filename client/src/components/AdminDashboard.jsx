@@ -11,13 +11,29 @@ import {
   Loader2,
   Lock,
   Sparkles,
+  Ticket,
+  UserPlus,
+  ClipboardList,
+  Copy,
+  Check,
+  Ban,
+  CheckCircle2,
+  KeyRound,
+  LogOut,
+  Mail,
+  Trash2,
+  X,
+  Sliders,
+  AlertTriangle,
 } from 'lucide-react';
 import { apiRequest } from '../lib/api';
 
 const ADMIN_TABS = [
-  { key: 'users', label: 'Users & Plans', Icon: Users },
-  { key: 'abuse', label: 'Abuse / Blocked Targets', Icon: ShieldAlert },
-  { key: 'system', label: 'System & Usage Health', Icon: Activity },
+  { key: 'users', label: 'Users', Icon: Users },
+  { key: 'growth', label: 'Codes & Requests', Icon: Ticket },
+  { key: 'referrals', label: 'Referrals & Knobs', Icon: UserPlus },
+  { key: 'audit', label: 'Audit Log', Icon: ClipboardList },
+  { key: 'system', label: 'System & Abuse', Icon: Activity },
 ];
 
 function formatDate(iso) {
@@ -31,6 +47,17 @@ function formatDate(iso) {
     hour: '2-digit',
     minute: '2-digit',
     hour12: false,
+  });
+}
+
+function formatShortDate(iso) {
+  if (!iso) return 'Permanent';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '—';
+  return d.toLocaleDateString('en-GB', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
   });
 }
 
@@ -57,32 +84,124 @@ export default function AdminDashboard({
   const [overview, setOverview] = useState(null);
   const [users, setUsers] = useState([]);
   const [searchTerm, setSearchTerm] = useState('');
+  const [planFilter, setPlanFilter] = useState('all');
+  const [statusFilter, setStatusFilter] = useState('all');
+
+  const [betaCodes, setBetaCodes] = useState([]);
+  const [proRequests, setProRequests] = useState([]);
+  const [requestFilter, setRequestFilter] = useState('all');
+  const [referrals, setReferrals] = useState([]);
+  const [referralFilter, setReferralFilter] = useState('all');
+  const [settingsForm, setSettingsForm] = useState({
+    referral_required_count: 3,
+    referral_reward_days: 30,
+    referral_referee_trial_days: 7,
+    referral_max_stacked_days: 180,
+  });
+
   const [abuseEvents, setAbuseEvents] = useState([]);
   const [auditLogs, setAuditLogs] = useState([]);
-  const [busyUserId, setBusyUserId] = useState('');
+  const [auditPage, setAuditPage] = useState(1);
+  const [auditTotal, setAuditTotal] = useState(0);
 
-  const loadAdminData = useCallback(async (query = '') => {
-    if (!isAdmin) return;
-    setLoading(true);
-    setError('');
-    try {
-      const encoded = encodeURIComponent(query.trim());
-      const [overviewData, usersData, abuseData, logsData] = await Promise.all([
-        apiRequest('/api/admin/overview'),
-        apiRequest(`/api/admin/users?search=${encoded}`),
-        apiRequest('/api/admin/abuse'),
-        apiRequest('/api/admin/audit-logs'),
-      ]);
-      setOverview(overviewData);
-      setUsers(Array.isArray(usersData?.users) ? usersData.users : []);
-      setAbuseEvents(Array.isArray(abuseData?.events) ? abuseData.events : []);
-      setAuditLogs(Array.isArray(logsData?.logs) ? logsData.logs : []);
-    } catch (err) {
-      setError(err.message || 'Failed to load admin telemetry.');
-    } finally {
-      setLoading(false);
-    }
-  }, [isAdmin]);
+  // User Actions Modal state
+  const [selectedUser, setSelectedUser] = useState(null);
+  const [modalBusy, setModalBusy] = useState(false);
+  const [planMode, setPlanMode] = useState('timed');
+  const [planDays, setPlanDays] = useState('30');
+  const [planReason, setPlanReason] = useState('');
+  const [suspendReason, setSuspendReason] = useState('');
+  const [suspendUntil, setSuspendUntil] = useState('');
+  const [actionReason, setActionReason] = useState('');
+  const [deleteConfirmText, setDeleteConfirmText] = useState('');
+
+  // Create Beta Code form state
+  const [newCode, setNewCode] = useState('');
+  const [newCodeDays, setNewCodeDays] = useState('30');
+  const [newCodeMaxUses, setNewCodeMaxUses] = useState('');
+  const [newCodeExpiresAt, setNewCodeExpiresAt] = useState('');
+  const [newCodeNote, setNewCodeNote] = useState('');
+  const [creatingCode, setCreatingCode] = useState(false);
+  const [copiedCodeId, setCopiedCodeId] = useState('');
+
+  // Pro request resolve inputs keyed by request id
+  const [resolveDaysById, setResolveDaysById] = useState({});
+  const [resolveNoteById, setResolveNoteById] = useState({});
+  const [savingSettings, setSavingSettings] = useState(false);
+  const [busyRowId, setBusyRowId] = useState('');
+
+  const fetchAllAdminData = useCallback(
+    async ({
+      query = searchTerm,
+      plan = planFilter,
+      status = statusFilter,
+      reqStatus = requestFilter,
+      refStatus = referralFilter,
+      logPage = auditPage,
+    } = {}) => {
+      if (!isAdmin) return;
+      setLoading(true);
+      setError('');
+      try {
+        const params = new URLSearchParams({
+          search: query.trim(),
+          plan,
+          status,
+        });
+        const [
+          overviewData,
+          usersData,
+          codesData,
+          requestsData,
+          referralsData,
+          settingsData,
+          abuseData,
+          logsData,
+        ] = await Promise.all([
+          apiRequest('/api/admin/overview'),
+          apiRequest(`/api/admin/users?${params.toString()}`),
+          apiRequest('/api/admin/beta-codes'),
+          apiRequest(`/api/admin/pro-requests?status=${encodeURIComponent(reqStatus)}`),
+          apiRequest(`/api/admin/referrals?status=${encodeURIComponent(refStatus)}`),
+          apiRequest('/api/admin/settings'),
+          apiRequest('/api/admin/abuse'),
+          apiRequest(`/api/admin/audit-logs?page=${logPage}&limit=50`),
+        ]);
+
+        setOverview(overviewData);
+        const loadedUsers = Array.isArray(usersData?.users) ? usersData.users : [];
+        setUsers(loadedUsers);
+        setBetaCodes(Array.isArray(codesData?.codes) ? codesData.codes : []);
+        setProRequests(Array.isArray(requestsData?.requests) ? requestsData.requests : []);
+        setReferrals(Array.isArray(referralsData?.referrals) ? referralsData.referrals : []);
+        if (settingsData?.settings) {
+          setSettingsForm({
+            referral_required_count: Number(settingsData.settings.referral_required_count ?? 3),
+            referral_reward_days: Number(settingsData.settings.referral_reward_days ?? 30),
+            referral_referee_trial_days: Number(
+              settingsData.settings.referral_referee_trial_days ?? 7
+            ),
+            referral_max_stacked_days: Number(
+              settingsData.settings.referral_max_stacked_days ?? 180
+            ),
+          });
+        }
+        setAbuseEvents(Array.isArray(abuseData?.events) ? abuseData.events : []);
+        setAuditLogs(Array.isArray(logsData?.logs) ? logsData.logs : []);
+        setAuditTotal(Number(logsData?.total ?? 0));
+
+        setSelectedUser((prev) => {
+          if (!prev) return null;
+          return loadedUsers.find((u) => u.id === prev.id) || null;
+        });
+      } catch (err) {
+        setError(err.message || 'Failed to load admin console data.');
+      } finally {
+        setLoading(false);
+      }
+    },
+    [isAdmin, searchTerm, planFilter, statusFilter, requestFilter, referralFilter, auditPage]
+  );
 
   useEffect(() => {
     if (!isAdmin) return undefined;
@@ -90,17 +209,48 @@ export default function AdminDashboard({
 
     Promise.all([
       apiRequest('/api/admin/overview'),
-      apiRequest('/api/admin/users?search='),
+      apiRequest('/api/admin/users?search=&plan=all&status=all'),
+      apiRequest('/api/admin/beta-codes'),
+      apiRequest('/api/admin/pro-requests?status=all'),
+      apiRequest('/api/admin/referrals?status=all'),
+      apiRequest('/api/admin/settings'),
       apiRequest('/api/admin/abuse'),
-      apiRequest('/api/admin/audit-logs'),
+      apiRequest('/api/admin/audit-logs?page=1&limit=50'),
     ])
-      .then(([overviewData, usersData, abuseData, logsData]) => {
-        if (!active) return;
-        setOverview(overviewData);
-        setUsers(Array.isArray(usersData?.users) ? usersData.users : []);
-        setAbuseEvents(Array.isArray(abuseData?.events) ? abuseData.events : []);
-        setAuditLogs(Array.isArray(logsData?.logs) ? logsData.logs : []);
-      })
+      .then(
+        ([
+          overviewData,
+          usersData,
+          codesData,
+          requestsData,
+          referralsData,
+          settingsData,
+          abuseData,
+          logsData,
+        ]) => {
+          if (!active) return;
+          setOverview(overviewData);
+          setUsers(Array.isArray(usersData?.users) ? usersData.users : []);
+          setBetaCodes(Array.isArray(codesData?.codes) ? codesData.codes : []);
+          setProRequests(Array.isArray(requestsData?.requests) ? requestsData.requests : []);
+          setReferrals(Array.isArray(referralsData?.referrals) ? referralsData.referrals : []);
+          if (settingsData?.settings) {
+            setSettingsForm({
+              referral_required_count: Number(settingsData.settings.referral_required_count ?? 3),
+              referral_reward_days: Number(settingsData.settings.referral_reward_days ?? 30),
+              referral_referee_trial_days: Number(
+                settingsData.settings.referral_referee_trial_days ?? 7
+              ),
+              referral_max_stacked_days: Number(
+                settingsData.settings.referral_max_stacked_days ?? 180
+              ),
+            });
+          }
+          setAbuseEvents(Array.isArray(abuseData?.events) ? abuseData.events : []);
+          setAuditLogs(Array.isArray(logsData?.logs) ? logsData.logs : []);
+          setAuditTotal(Number(logsData?.total ?? 0));
+        }
+      )
       .catch((err) => {
         if (active) setError(err.message || 'Failed to load admin telemetry.');
       })
@@ -113,55 +263,213 @@ export default function AdminDashboard({
     };
   }, [isAdmin]);
 
-  async function handleToggleUserPlan(targetUser) {
-    if (!targetUser?.id || busyUserId) return;
-    const nextPlan = targetUser.effectivePlan === 'pro' ? 'free' : 'pro';
-    setBusyUserId(targetUser.id);
+  function openUserActions(userRow) {
+    setSelectedUser(userRow);
+    setPlanMode(userRow.isPermanentPro ? 'permanent' : userRow.effectivePlan === 'pro' ? 'timed' : 'timed');
+    setPlanDays('30');
+    setPlanReason('');
+    setSuspendReason(userRow.suspendedReason || '');
+    setSuspendUntil('');
+    setActionReason('');
+    setDeleteConfirmText('');
+    setError('');
+  }
+
+  async function runUserModalAction(fn, successMessage) {
+    if (!selectedUser || modalBusy) return;
+    setModalBusy(true);
     setError('');
     setActionStatus('');
-
     try {
-      await apiRequest(`/api/admin/users/${targetUser.id}/plan`, {
-        method: 'PATCH',
-        body: { plan: nextPlan, planStatus: 'active', expiresAt: null },
-      });
-      setActionStatus(`Updated ${targetUser.email} to ${nextPlan.toUpperCase()}.`);
-      await loadAdminData(searchTerm);
+      await fn();
+      setActionStatus(successMessage);
+      await fetchAllAdminData();
       if (typeof onBillingChanged === 'function') {
         await onBillingChanged();
       }
     } catch (err) {
-      setError(err.message || 'Failed to update user plan.');
+      setError(err.message || 'Admin action failed.');
     } finally {
-      setBusyUserId('');
+      setModalBusy(false);
     }
   }
 
-  async function handleResetQuota(targetUser) {
-    if (!targetUser?.id || busyUserId) return;
-    setBusyUserId(targetUser.id);
+  async function handlePlanSubmit(e) {
+    e.preventDefault();
+    if (!selectedUser) return;
+    await runUserModalAction(
+      () =>
+        apiRequest(`/api/admin/users/${selectedUser.id}/plan`, {
+          method: 'POST',
+          body: {
+            mode: planMode,
+            ...(planMode === 'timed' ? { days: Number(planDays || 30) } : {}),
+            reason: planReason.trim(),
+          },
+        }),
+      `Updated plan for ${selectedUser.email} (${planMode}).`
+    );
+  }
+
+  async function handleSuspendSubmit(e) {
+    e.preventDefault();
+    if (!selectedUser) return;
+    const untilIso = suspendUntil ? new Date(suspendUntil).toISOString() : null;
+    await runUserModalAction(
+      () =>
+        apiRequest(`/api/admin/users/${selectedUser.id}/suspend`, {
+          method: 'POST',
+          body: {
+            reason: suspendReason.trim(),
+            suspended_until: untilIso,
+          },
+        }),
+      `Suspended ${selectedUser.email} and revoked active sessions.`
+    );
+  }
+
+  async function handleCreateBetaCode(e) {
+    e.preventDefault();
+    if (creatingCode) return;
+    setCreatingCode(true);
     setError('');
     setActionStatus('');
-
     try {
-      await apiRequest(`/api/admin/users/${targetUser.id}/reset-quota`, {
+      const expiresIso = newCodeExpiresAt ? new Date(newCodeExpiresAt).toISOString() : null;
+      await apiRequest('/api/admin/beta-codes', {
         method: 'POST',
+        body: {
+          code: newCode.trim().toUpperCase(),
+          duration_days: Number(newCodeDays || 30),
+          max_uses: newCodeMaxUses ? Number(newCodeMaxUses) : null,
+          expires_at: expiresIso,
+          note: newCodeNote.trim() || undefined,
+        },
       });
-      setActionStatus(`Reset monthly quota counters for ${targetUser.email}.`);
-      await loadAdminData(searchTerm);
-      if (typeof onBillingChanged === 'function') {
-        await onBillingChanged();
-      }
+      setActionStatus(`Created invite code ${newCode.trim().toUpperCase()}.`);
+      setNewCode('');
+      setNewCodeDays('30');
+      setNewCodeMaxUses('');
+      setNewCodeExpiresAt('');
+      setNewCodeNote('');
+      await fetchAllAdminData();
     } catch (err) {
-      setError(err.message || 'Failed to reset quota.');
+      setError(err.message || 'Failed to create beta code.');
     } finally {
-      setBusyUserId('');
+      setCreatingCode(false);
+    }
+  }
+
+  async function handleToggleBetaCode(codeRow) {
+    if (busyRowId) return;
+    setBusyRowId(codeRow.id);
+    setError('');
+    try {
+      await apiRequest(`/api/admin/beta-codes/${codeRow.id}`, {
+        method: 'PATCH',
+        body: { is_active: !codeRow.is_active },
+      });
+      setActionStatus(
+        `${codeRow.code} marked ${!codeRow.is_active ? 'active' : 'inactive'}.`
+      );
+      await fetchAllAdminData();
+    } catch (err) {
+      setError(err.message || 'Failed to update beta code.');
+    } finally {
+      setBusyRowId('');
+    }
+  }
+
+  async function handleResolveProRequest(reqRow, decision) {
+    if (busyRowId) return;
+    setBusyRowId(reqRow.id);
+    setError('');
+    setActionStatus('');
+    try {
+      const days = Number(resolveDaysById[reqRow.id] || 30);
+      const adminNote = (resolveNoteById[reqRow.id] || '').trim();
+      await apiRequest(`/api/admin/pro-requests/${reqRow.id}/resolve`, {
+        method: 'POST',
+        body: {
+          decision,
+          days,
+          admin_note: adminNote || undefined,
+        },
+      });
+      setActionStatus(
+        decision === 'approved'
+          ? `Approved ${reqRow.email} for ${days}d Pro.`
+          : `Rejected Pro request from ${reqRow.email}.`
+      );
+      await fetchAllAdminData();
+    } catch (err) {
+      setError(err.message || 'Failed to resolve Pro access request.');
+    } finally {
+      setBusyRowId('');
+    }
+  }
+
+  async function handleReferralAction(refRow, action) {
+    if (busyRowId) return;
+    setBusyRowId(refRow.id);
+    setError('');
+    setActionStatus('');
+    try {
+      await apiRequest(`/api/admin/referrals/${refRow.id}/${action}`, {
+        method: 'POST',
+        body: { reason: action === 'approve' ? 'Approved via Admin Console' : 'Revoked via Admin Console' },
+      });
+      setActionStatus(
+        action === 'approve'
+          ? `Approved referral for ${refRow.referee_email}.`
+          : `Revoked referral for ${refRow.referee_email}.`
+      );
+      await fetchAllAdminData();
+    } catch (err) {
+      setError(err.message || 'Failed to update referral.');
+    } finally {
+      setBusyRowId('');
+    }
+  }
+
+  async function handleSaveSettings(e) {
+    e.preventDefault();
+    if (savingSettings) return;
+    setSavingSettings(true);
+    setError('');
+    setActionStatus('');
+    try {
+      await apiRequest('/api/admin/settings', {
+        method: 'PATCH',
+        body: {
+          referral_required_count: Number(settingsForm.referral_required_count),
+          referral_reward_days: Number(settingsForm.referral_reward_days),
+          referral_referee_trial_days: Number(settingsForm.referral_referee_trial_days),
+          referral_max_stacked_days: Number(settingsForm.referral_max_stacked_days),
+        },
+      });
+      setActionStatus('Saved live referral program thresholds.');
+      await fetchAllAdminData();
+    } catch (err) {
+      setError(err.message || 'Failed to save referral settings.');
+    } finally {
+      setSavingSettings(false);
+    }
+  }
+
+  async function handleCopyCode(codeRow) {
+    try {
+      await navigator.clipboard.writeText(codeRow.code);
+      setCopiedCodeId(codeRow.id);
+      setTimeout(() => setCopiedCodeId(''), 1600);
+    } catch {
+      // Clipboard blocked in non-HTTPS contexts
     }
   }
 
   function handleSearchSubmit(e) {
     e.preventDefault();
-    loadAdminData(searchTerm);
+    fetchAllAdminData({ query: searchTerm, plan: planFilter, status: statusFilter });
   }
 
   if (!isAdmin) {
@@ -187,25 +495,13 @@ export default function AdminDashboard({
             </button>
           </div>
         </header>
-
-        <main className="flex-1 flex items-center justify-center px-4 py-12">
-          <div className="max-w-md w-full bg-zinc-900 border border-zinc-800 rounded-2xl p-6 text-center space-y-4">
-            <div className="w-11 h-11 rounded-xl bg-red-500/10 border border-red-500/30 text-red-400 flex items-center justify-center mx-auto">
-              <Lock className="w-5 h-5" />
-            </div>
-            <h1 className="text-lg font-bold text-zinc-100">Access Denied</h1>
-            <p className="text-xs text-zinc-400 leading-relaxed">
-              The ShipCheck Admin panel requires administrator privileges. Your account does not
-              have permission to view internal billing or abuse telemetry.
+        <main className="flex-1 flex items-center justify-center p-6">
+          <div className="max-w-md w-full bg-zinc-900 border border-zinc-800 rounded-2xl p-6 text-center space-y-3">
+            <Lock className="w-8 h-8 text-amber-400 mx-auto" />
+            <h1 className="text-lg font-semibold text-zinc-100">Admin Access Required</h1>
+            <p className="text-xs text-zinc-400">
+              This console is restricted to accounts with <code className="text-zinc-200">role = admin</code>.
             </p>
-            <button
-              type="button"
-              onClick={onBackWorkspace}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-zinc-950 text-xs font-semibold cursor-pointer"
-            >
-              <ArrowLeft className="w-3.5 h-3.5" />
-              Return to Audit Workspace
-            </button>
           </div>
         </main>
         {footer}
@@ -213,365 +509,1193 @@ export default function AdminDashboard({
     );
   }
 
+  const totalAuditPages = Math.max(1, Math.ceil(auditTotal / 50));
+
   return (
     <div className="min-h-screen bg-zinc-950 text-zinc-100 flex flex-col">
       <header className="border-b border-zinc-800 bg-zinc-900/90 backdrop-blur sticky top-0 z-20">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 min-h-14 py-2 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-lg bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center text-emerald-400">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 h-14 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-8 h-8 rounded-lg bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center text-emerald-400 shrink-0">
               <Terminal className="w-4 h-4" />
             </div>
-            <span className="font-bold text-base tracking-tight">
-              Ship<span className="text-emerald-400">Check</span>
-            </span>
-            <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
-              ADMIN PANEL
-            </span>
+            <div className="flex items-center gap-2 truncate">
+              <span className="font-bold text-base tracking-tight">
+                Ship<span className="text-emerald-400">Check</span>
+              </span>
+              <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                ADMIN CONSOLE
+              </span>
+            </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
-              onClick={() => loadAdminData(searchTerm)}
+              onClick={() => fetchAllAdminData()}
               disabled={loading}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-xs font-medium text-zinc-200 transition cursor-pointer disabled:opacity-60"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-xs font-medium text-zinc-200 cursor-pointer disabled:opacity-60"
             >
-              <RefreshCw className={`w-3.5 h-3.5 text-emerald-400 ${loading ? 'animate-spin' : ''}`} />
-              Refresh
+              <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+              <span className="hidden sm:inline">Refresh</span>
             </button>
             <button
               type="button"
               onClick={onBackWorkspace}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-xs font-medium text-zinc-200 transition cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-xs font-medium text-zinc-200 cursor-pointer"
             >
               <ArrowLeft className="w-3.5 h-3.5" />
-              Back to Workspace
+              <span className="hidden sm:inline">Workspace</span>
             </button>
           </div>
         </div>
       </header>
 
-      <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-8 space-y-6">
-        <div className="flex flex-wrap items-center justify-between gap-4">
-          <div>
-            <h1 className="text-xl font-bold text-zinc-100">Operations &amp; Entitlements</h1>
-            <p className="text-xs text-zinc-400 mt-1">
-              Manage Free/Pro plans, monthly quotas, blocked abuse targets, and audit logs.
-            </p>
+      <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-6 space-y-6">
+        {/* KPI Summary */}
+        <section className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+          <div className="bg-zinc-900 border border-zinc-800 rounded-xl p-3.5">
+            <div className="text-[11px] text-zinc-500 uppercase tracking-wider">Users</div>
+            <div className="mt-1 text-xl font-bold text-zinc-100">{overview?.users?.total ?? '—'}</div>
+            <div className="text-[11px] text-zinc-400">
+              {overview?.users?.suspended ?? 0} suspended
+            </div>
           </div>
-
-          <div
-            role="tablist"
-            aria-label="Admin sections"
-            className="bg-zinc-900 border border-zinc-800 rounded-xl p-1 flex flex-wrap gap-1"
-          >
-            {ADMIN_TABS.map(({ key, label, Icon }) => {
-              const isActive = activeTab === key;
-              return (
-                <button
-                  key={key}
-                  type="button"
-                  role="tab"
-                  aria-selected={isActive}
-                  onClick={() => setActiveTab(key)}
-                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition cursor-pointer ${
-                    isActive
-                      ? 'bg-emerald-500 text-zinc-950 font-semibold'
-                      : 'text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800'
-                  }`}
-                >
-                  <Icon className="w-3.5 h-3.5" />
-                  {label}
-                </button>
-              );
-            })}
+          <div className="bg-zinc-900 border border-zinc-800 rounded-xl p-3.5">
+            <div className="text-[11px] text-zinc-500 uppercase tracking-wider">Pro Accounts</div>
+            <div className="mt-1 text-xl font-bold text-emerald-400">{overview?.users?.pro ?? '—'}</div>
+            <div className="text-[11px] text-zinc-400">{overview?.users?.free ?? 0} free</div>
           </div>
-        </div>
+          <div className="bg-zinc-900 border border-zinc-800 rounded-xl p-3.5">
+            <div className="text-[11px] text-zinc-500 uppercase tracking-wider">Pro Requests</div>
+            <div className="mt-1 text-xl font-bold text-amber-300">
+              {overview?.growth?.pendingProRequests ?? 0}
+            </div>
+            <div className="text-[11px] text-zinc-400">pending review</div>
+          </div>
+          <div className="bg-zinc-900 border border-zinc-800 rounded-xl p-3.5">
+            <div className="text-[11px] text-zinc-500 uppercase tracking-wider">Active Codes</div>
+            <div className="mt-1 text-xl font-bold text-sky-300">
+              {overview?.growth?.activeBetaCodes ?? 0}
+            </div>
+            <div className="text-[11px] text-zinc-400">beta invite codes</div>
+          </div>
+          <div className="bg-zinc-900 border border-zinc-800 rounded-xl p-3.5">
+            <div className="text-[11px] text-zinc-500 uppercase tracking-wider">Flagged Refs</div>
+            <div className="mt-1 text-xl font-bold text-rose-300">
+              {overview?.growth?.flaggedReferrals ?? 0}
+            </div>
+            <div className="text-[11px] text-zinc-400">need review</div>
+          </div>
+          <div className="bg-zinc-900 border border-zinc-800 rounded-xl p-3.5">
+            <div className="text-[11px] text-zinc-500 uppercase tracking-wider">Scans (Month)</div>
+            <div className="mt-1 text-xl font-bold text-zinc-100">
+              {overview?.monthlyUsage?.scans ?? 0}
+            </div>
+            <div className="text-[11px] text-zinc-400">
+              {overview?.monthlyUsage?.apkScans ?? 0} APK · {overview?.monthlyUsage?.loadTests ?? 0} load
+            </div>
+          </div>
+        </section>
 
         {error && (
-          <div
-            role="alert"
-            className="rounded-xl bg-red-950/60 border border-red-800 p-3 text-xs text-red-200"
-          >
-            {error}
+          <div className="bg-rose-500/10 border border-rose-500/30 text-rose-200 text-xs px-4 py-3 rounded-xl flex items-center justify-between gap-3">
+            <span>{error}</span>
+            <button type="button" onClick={() => setError('')} className="text-rose-300 hover:text-white cursor-pointer">
+              <X className="w-4 h-4" />
+            </button>
           </div>
         )}
-
         {actionStatus && (
-          <div
-            role="status"
-            className="rounded-xl bg-emerald-950/50 border border-emerald-800 p-3 text-xs text-emerald-200"
-          >
-            {actionStatus}
+          <div className="bg-emerald-500/10 border border-emerald-500/30 text-emerald-200 text-xs px-4 py-3 rounded-xl flex items-center justify-between gap-3">
+            <span>{actionStatus}</span>
+            <button type="button" onClick={() => setActionStatus('')} className="text-emerald-300 hover:text-white cursor-pointer">
+              <X className="w-4 h-4" />
+            </button>
           </div>
         )}
 
+        {/* Sub-Navigation Tabs */}
+        <div className="flex items-center gap-1.5 overflow-x-auto pb-1 border-b border-zinc-800">
+          {ADMIN_TABS.map(({ key, label, Icon }) => {
+            const active = activeTab === key;
+            return (
+              <button
+                key={key}
+                type="button"
+                onClick={() => setActiveTab(key)}
+                className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-t-lg text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer border-b-2 transition ${
+                  active
+                    ? 'border-emerald-400 text-emerald-300 bg-zinc-900'
+                    : 'border-transparent text-zinc-400 hover:text-zinc-200 hover:bg-zinc-900/50'
+                }`}
+              >
+                <Icon className="w-3.5 h-3.5" />
+                {label}
+              </button>
+            );
+          })}
+        </div>
+
+        {/* TAB 1: USERS */}
         {activeTab === 'users' && (
-          <section className="bg-zinc-900 border border-zinc-800 rounded-2xl p-5 space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <h2 className="text-sm font-semibold text-zinc-100">
-                Users &amp; Plans ({users.length})
-              </h2>
-              <form onSubmit={handleSearchSubmit} className="flex items-center gap-2">
-                <div className="relative">
-                  <Search className="w-3.5 h-3.5 text-zinc-500 absolute left-3 top-2.5" />
-                  <input
-                    type="text"
-                    value={searchTerm}
-                    onChange={(e) => setSearchTerm(e.target.value)}
-                    placeholder="Filter by email or name..."
-                    className="rounded-lg bg-zinc-950 border border-zinc-800 pl-8 pr-3 py-1.5 text-xs text-zinc-100 focus:outline-none focus:border-emerald-500"
-                  />
-                </div>
-                <button
-                  type="submit"
-                  className="px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-xs font-medium text-zinc-200 cursor-pointer"
-                >
-                  Search
-                </button>
-              </form>
-            </div>
-
-            <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse text-xs">
-                <thead>
-                  <tr className="border-b border-zinc-800 text-[11px] font-mono uppercase text-zinc-400">
-                    <th className="py-2.5 pr-4">Email</th>
-                    <th className="py-2.5 pr-4">Role</th>
-                    <th className="py-2.5 pr-4">Plan</th>
-                    <th className="py-2.5 pr-4">Monthly Usage</th>
-                    <th className="py-2.5 pr-4">Expires</th>
-                    <th className="py-2.5 text-right">Actions</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-zinc-800/70">
-                  {users.map((u) => {
-                    const isPro = u.effectivePlan === 'pro';
-                    const isBusy = busyUserId === u.id;
-                    return (
-                      <tr key={u.id} className="hover:bg-zinc-950/50">
-                        <td className="py-3 pr-4">
-                          <div className="font-medium text-zinc-100">{u.email}</div>
-                          <div className="text-[11px] text-zinc-500">
-                            {u.fullName} · {u.projectCount} projects · {u.scanCount} scans
-                          </div>
-                        </td>
-                        <td className="py-3 pr-4">
-                          <span
-                            className={`text-[10px] font-mono uppercase px-2 py-0.5 rounded border ${
-                              u.role === 'admin'
-                                ? 'bg-amber-500/15 text-amber-300 border-amber-500/30'
-                                : 'bg-zinc-950 text-zinc-400 border-zinc-800'
-                            }`}
-                          >
-                            {u.role}
-                          </span>
-                        </td>
-                        <td className="py-3 pr-4">
-                          <span
-                            className={`inline-flex items-center gap-1 text-[10px] font-mono uppercase px-2 py-0.5 rounded border font-semibold ${
-                              isPro
-                                ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
-                                : 'bg-zinc-800 text-zinc-300 border-zinc-700'
-                            }`}
-                          >
-                            {isPro && <Sparkles className="w-2.5 h-2.5" />}
-                            {u.effectivePlan}
-                          </span>
-                        </td>
-                        <td className="py-3 pr-4 font-mono tabular-nums text-[11px] text-zinc-300">
-                          S:{u.usage.scans_used} · APK:{u.usage.apk_scans_used} · BP:
-                          {u.usage.blueprints_used} · LT:{u.usage.load_tests_used}
-                        </td>
-                        <td className="py-3 pr-4 text-[11px] text-zinc-400 tabular-nums">
-                          {u.planExpiresAt ? formatDate(u.planExpiresAt) : 'None'}
-                        </td>
-                        <td className="py-3 text-right space-x-2 whitespace-nowrap">
-                          <button
-                            type="button"
-                            disabled={isBusy}
-                            onClick={() => handleToggleUserPlan(u)}
-                            className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition cursor-pointer disabled:opacity-50 ${
-                              isPro
-                                ? 'bg-zinc-800 hover:bg-zinc-700 text-zinc-200 border border-zinc-700'
-                                : 'bg-emerald-500 hover:bg-emerald-400 text-zinc-950'
-                            }`}
-                          >
-                            {isBusy ? (
-                              <Loader2 className="w-3 h-3 animate-spin inline" />
-                            ) : isPro ? (
-                              'Set Free'
-                            ) : (
-                              'Upgrade to Pro'
-                            )}
-                          </button>
-                          <button
-                            type="button"
-                            disabled={isBusy}
-                            onClick={() => handleResetQuota(u)}
-                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-zinc-950 hover:bg-zinc-800 border border-zinc-800 text-[11px] text-zinc-300 transition cursor-pointer disabled:opacity-50"
-                          >
-                            <RotateCcw className="w-3 h-3 text-emerald-400" />
-                            Reset Quota
-                          </button>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                  {users.length === 0 && !loading && (
-                    <tr>
-                      <td colSpan={6} className="py-6 text-center text-zinc-500">
-                        No matching users found.
-                      </td>
-                    </tr>
-                  )}
-                </tbody>
-              </table>
-            </div>
-          </section>
-        )}
-
-        {activeTab === 'abuse' && (
-          <section className="bg-zinc-900 border border-zinc-800 rounded-2xl p-5 space-y-4">
-            <h2 className="text-sm font-semibold text-zinc-100">
-              Recent Abuse &amp; Blocked Targets ({abuseEvents.length})
-            </h2>
-            <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse text-xs">
-                <thead>
-                  <tr className="border-b border-zinc-800 text-[11px] font-mono uppercase text-zinc-400">
-                    <th className="py-2.5 pr-4">Time</th>
-                    <th className="py-2.5 pr-4">Category</th>
-                    <th className="py-2.5 pr-4">Target</th>
-                    <th className="py-2.5 pr-4">IP / User</th>
-                    <th className="py-2.5">Detail</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-zinc-800/70">
-                  {abuseEvents.map((ev) => (
-                    <tr key={ev.id} className="hover:bg-zinc-950/50">
-                      <td className="py-2.5 pr-4 font-mono text-[11px] text-zinc-400 whitespace-nowrap tabular-nums">
-                        {formatDate(ev.created_at)}
-                      </td>
-                      <td className="py-2.5 pr-4">
-                        <span className="text-[10px] font-mono uppercase px-2 py-0.5 rounded bg-red-500/10 text-red-300 border border-red-500/30">
-                          {ev.category}
-                        </span>
-                      </td>
-                      <td className="py-2.5 pr-4 font-mono text-[11px] text-zinc-200 max-w-[240px] truncate">
-                        {ev.target || '—'}
-                      </td>
-                      <td className="py-2.5 pr-4 font-mono text-[11px] text-zinc-400">
-                        {ev.user_email || ev.ip || 'anonymous'}
-                      </td>
-                      <td className="py-2.5 text-zinc-300 max-w-[320px] truncate">
-                        {ev.detail || '—'}
-                      </td>
-                    </tr>
-                  ))}
-                  {abuseEvents.length === 0 && !loading && (
-                    <tr>
-                      <td colSpan={5} className="py-6 text-center text-zinc-500">
-                        No SSRF blocks or rate-limit abuse events recorded yet.
-                      </td>
-                    </tr>
-                  )}
-                </tbody>
-              </table>
-            </div>
-          </section>
-        )}
-
-        {activeTab === 'system' && (
-          <div className="space-y-6">
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
-              <div className="bg-zinc-900 border border-zinc-800 rounded-xl p-4">
-                <p className="text-[11px] text-zinc-400">Total Users</p>
-                <p className="text-2xl font-bold font-mono tabular-nums text-zinc-100 mt-1">
-                  {overview?.users?.total ?? 0}
-                </p>
-                <p className="text-[11px] text-zinc-500 mt-1">
-                  Pro: {overview?.users?.pro ?? 0} · Free: {overview?.users?.free ?? 0}
-                </p>
+          <section className="space-y-4">
+            <form
+              onSubmit={handleSearchSubmit}
+              className="flex flex-wrap items-center gap-2 bg-zinc-900 border border-zinc-800 rounded-xl p-3"
+            >
+              <div className="relative flex-1 min-w-[200px]">
+                <Search className="w-4 h-4 text-zinc-500 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={searchTerm}
+                  onChange={(e) => setSearchTerm(e.target.value)}
+                  placeholder="Search email or name..."
+                  className="w-full pl-9 pr-3 py-1.5 rounded-lg bg-zinc-950 border border-zinc-800 text-xs text-zinc-100 focus:outline-none focus:border-emerald-500"
+                />
               </div>
+              <select
+                value={planFilter}
+                onChange={(e) => {
+                  const next = e.target.value;
+                  setPlanFilter(next);
+                  fetchAllAdminData({ plan: next });
+                }}
+                className="px-3 py-1.5 rounded-lg bg-zinc-950 border border-zinc-800 text-xs text-zinc-200"
+              >
+                <option value="all">All Plans</option>
+                <option value="pro">Pro</option>
+                <option value="free">Free</option>
+                <option value="admin">Admins</option>
+              </select>
+              <select
+                value={statusFilter}
+                onChange={(e) => {
+                  const next = e.target.value;
+                  setStatusFilter(next);
+                  fetchAllAdminData({ status: next });
+                }}
+                className="px-3 py-1.5 rounded-lg bg-zinc-950 border border-zinc-800 text-xs text-zinc-200"
+              >
+                <option value="all">All Statuses</option>
+                <option value="active">Active</option>
+                <option value="suspended">Suspended</option>
+                <option value="deleted">Soft-Deleted</option>
+              </select>
+              <button
+                type="submit"
+                className="px-3.5 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-zinc-950 text-xs font-semibold cursor-pointer"
+              >
+                Filter
+              </button>
+            </form>
 
-              <div className="bg-zinc-900 border border-zinc-800 rounded-xl p-4">
-                <p className="text-[11px] text-zinc-400">
-                  Monthly Scans ({overview?.periodKey || 'UTC'})
-                </p>
-                <p className="text-2xl font-bold font-mono tabular-nums text-emerald-400 mt-1">
-                  {overview?.monthlyUsage?.scans ?? 0}
-                </p>
-                <p className="text-[11px] text-zinc-500 mt-1">
-                  APKs: {overview?.monthlyUsage?.apkScans ?? 0} · Load:{' '}
-                  {overview?.monthlyUsage?.loadTests ?? 0}
-                </p>
-              </div>
-
-              <div className="bg-zinc-900 border border-zinc-800 rounded-xl p-4">
-                <p className="text-[11px] text-zinc-400">Monthly Blueprints</p>
-                <p className="text-2xl font-bold font-mono tabular-nums text-zinc-100 mt-1">
-                  {overview?.monthlyUsage?.blueprints ?? 0}
-                </p>
-                <p className="text-[11px] text-zinc-500 mt-1">
-                  24h Abuse Events: {overview?.abuse?.last24h ?? 0}
-                </p>
-              </div>
-
-              <div className="bg-zinc-900 border border-zinc-800 rounded-xl p-4">
-                <p className="text-[11px] text-zinc-400">Node Uptime &amp; Heap</p>
-                <p className="text-lg font-bold font-mono tabular-nums text-zinc-100 mt-1">
-                  {formatUptime(overview?.system?.uptimeSeconds)}
-                </p>
-                <p className="text-[11px] text-zinc-500 mt-1">
-                  Heap: {overview?.system?.heapUsedMb ?? 0} MB · RSS: {overview?.system?.rssMb ?? 0} MB
-                </p>
-              </div>
-            </div>
-
-            <section className="bg-zinc-900 border border-zinc-800 rounded-2xl p-5 space-y-4">
-              <h2 className="text-sm font-semibold text-zinc-100">
-                Recent Admin Audit Logs ({auditLogs.length})
-              </h2>
+            <div className="bg-zinc-900 border border-zinc-800 rounded-xl overflow-hidden">
               <div className="overflow-x-auto">
                 <table className="w-full text-left border-collapse text-xs">
                   <thead>
-                    <tr className="border-b border-zinc-800 text-[11px] font-mono uppercase text-zinc-400">
-                      <th className="py-2.5 pr-4">Time</th>
-                      <th className="py-2.5 pr-4">Admin</th>
-                      <th className="py-2.5 pr-4">Action</th>
-                      <th className="py-2.5 pr-4">Target User</th>
-                      <th className="py-2.5">Details</th>
+                    <tr className="border-b border-zinc-800 text-zinc-400 bg-zinc-950/60">
+                      <th className="py-3 px-4 font-medium">User</th>
+                      <th className="py-3 px-4 font-medium">Auth & Status</th>
+                      <th className="py-3 px-4 font-medium">Plan & Expiry</th>
+                      <th className="py-3 px-4 font-medium">Usage & Activity</th>
+                      <th className="py-3 px-4 font-medium text-right">Actions</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-zinc-800/70">
-                    {auditLogs.map((log) => (
-                      <tr key={log.id} className="hover:bg-zinc-950/50">
-                        <td className="py-2.5 pr-4 font-mono text-[11px] text-zinc-400 whitespace-nowrap tabular-nums">
-                          {formatDate(log.created_at)}
-                        </td>
-                        <td className="py-2.5 pr-4 text-zinc-200">{log.admin_email || 'system'}</td>
-                        <td className="py-2.5 pr-4 font-mono text-emerald-300">{log.action}</td>
-                        <td className="py-2.5 pr-4 text-zinc-300">{log.target_email || '—'}</td>
-                        <td className="py-2.5 font-mono text-[11px] text-zinc-400">
-                          {JSON.stringify(log.metadata || {})}
-                        </td>
-                      </tr>
-                    ))}
-                    {auditLogs.length === 0 && !loading && (
+                    {users.length === 0 ? (
                       <tr>
-                        <td colSpan={5} className="py-6 text-center text-zinc-500">
-                          No admin actions logged yet.
+                        <td colSpan={5} className="py-8 text-center text-zinc-500">
+                          {loading ? 'Loading users...' : 'No matching users found.'}
                         </td>
                       </tr>
+                    ) : (
+                      users.map((u) => (
+                        <tr key={u.id} className="hover:bg-zinc-800/30">
+                          <td className="py-3 px-4 align-top">
+                            <div className="font-medium text-zinc-100 flex items-center gap-1.5">
+                              <span>{u.fullName || 'Unnamed User'}</span>
+                              {u.role === 'admin' && (
+                                <span className="px-1.5 py-0.5 text-[10px] rounded bg-purple-500/20 text-purple-300 border border-purple-500/30">
+                                  ADMIN
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-zinc-400 font-mono text-[11px]">{u.email}</div>
+                            {u.referralCode && (
+                              <div className="text-[10px] text-zinc-500 font-mono mt-0.5">
+                                Ref: {u.referralCode}
+                              </div>
+                            )}
+                          </td>
+                          <td className="py-3 px-4 align-top space-y-1">
+                            <span className="inline-block px-2 py-0.5 rounded bg-zinc-800 text-zinc-300 text-[10px] uppercase">
+                              {u.authProvider || 'local'}
+                            </span>
+                            <div>
+                              {u.deletedAt ? (
+                                <span className="inline-block px-2 py-0.5 rounded bg-rose-500/20 text-rose-300 border border-rose-500/30 text-[10px]">
+                                  Deleted
+                                </span>
+                              ) : u.isSuspended ? (
+                                <span className="inline-block px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/30 text-[10px]">
+                                  Suspended
+                                </span>
+                              ) : (
+                                <span className="inline-block px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 text-[10px]">
+                                  Active
+                                </span>
+                              )}
+                            </div>
+                          </td>
+                          <td className="py-3 px-4 align-top">
+                            {u.effectivePlan === 'pro' ? (
+                              <div className="space-y-0.5">
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 text-[10px] font-semibold">
+                                  <Sparkles className="w-3 h-3" />
+                                  PRO {u.isPermanentPro || u.role === 'admin' ? '(Permanent)' : '(Timed)'}
+                                </span>
+                                <div className="text-[11px] text-zinc-400">
+                                  {u.role === 'admin' || u.isPermanentPro
+                                    ? 'No expiry'
+                                    : `Expires ${formatShortDate(u.proExpiresAt)}`}
+                                </div>
+                              </div>
+                            ) : (
+                              <span className="inline-block px-2 py-0.5 rounded bg-zinc-800 text-zinc-400 text-[10px]">
+                                FREE
+                              </span>
+                            )}
+                          </td>
+                          <td className="py-3 px-4 align-top text-[11px] text-zinc-400">
+                            <div>
+                              {u.scanCount} scans · {u.projectCount} projects
+                            </div>
+                            <div className="text-zinc-500">
+                              Month: {u.usage?.scans_used ?? 0} scans, {u.usage?.load_tests_used ?? 0} load
+                            </div>
+                            <div className="text-zinc-500">Last: {formatDate(u.lastActivityAt)}</div>
+                          </td>
+                          <td className="py-3 px-4 align-top text-right">
+                            <button
+                              type="button"
+                              onClick={() => openUserActions(u)}
+                              className="px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-100 font-medium cursor-pointer"
+                            >
+                              Actions
+                            </button>
+                          </td>
+                        </tr>
+                      ))
                     )}
                   </tbody>
                 </table>
               </div>
-            </section>
-          </div>
+            </div>
+          </section>
+        )}
+
+        {/* TAB 2: CODES & PRO REQUESTS */}
+        {activeTab === 'growth' && (
+          <section className="space-y-6">
+            <div className="bg-zinc-900 border border-zinc-800 rounded-xl p-4 sm:p-5 space-y-4">
+              <div>
+                <h2 className="text-sm font-semibold text-zinc-100">Create Beta Invite Code</h2>
+                <p className="text-xs text-zinc-400">
+                  Codes grant timed Pro access atomically when redeemed in user Settings.
+                </p>
+              </div>
+              <form onSubmit={handleCreateBetaCode} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3">
+                <input
+                  type="text"
+                  required
+                  value={newCode}
+                  onChange={(e) => setNewCode(e.target.value.toUpperCase())}
+                  placeholder="BETA-LAUNCH-30"
+                  className="px-3 py-2 rounded-lg bg-zinc-950 border border-zinc-800 text-xs font-mono text-zinc-100 uppercase"
+                />
+                <input
+                  type="number"
+                  min={1}
+                  max={365}
+                  required
+                  value={newCodeDays}
+                  onChange={(e) => setNewCodeDays(e.target.value)}
+                  placeholder="Days (30)"
+                  className="px-3 py-2 rounded-lg bg-zinc-950 border border-zinc-800 text-xs text-zinc-100"
+                />
+                <input
+                  type="number"
+                  min={1}
+                  value={newCodeMaxUses}
+                  onChange={(e) => setNewCodeMaxUses(e.target.value)}
+                  placeholder="Max uses (blank = ∞)"
+                  className="px-3 py-2 rounded-lg bg-zinc-950 border border-zinc-800 text-xs text-zinc-100"
+                />
+                <input
+                  type="datetime-local"
+                  value={newCodeExpiresAt}
+                  onChange={(e) => setNewCodeExpiresAt(e.target.value)}
+                  className="px-3 py-2 rounded-lg bg-zinc-950 border border-zinc-800 text-xs text-zinc-100"
+                />
+                <input
+                  type="text"
+                  value={newCodeNote}
+                  onChange={(e) => setNewCodeNote(e.target.value)}
+                  placeholder="Optional note (e.g. Recruiter batch)"
+                  className="px-3 py-2 rounded-lg bg-zinc-950 border border-zinc-800 text-xs text-zinc-100"
+                />
+                <button
+                  type="submit"
+                  disabled={creatingCode}
+                  className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-zinc-950 text-xs font-semibold cursor-pointer disabled:opacity-60"
+                >
+                  {creatingCode && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                  Create Code
+                </button>
+              </form>
+
+              <div className="overflow-x-auto border border-zinc-800 rounded-lg">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead>
+                    <tr className="border-b border-zinc-800 bg-zinc-950/60 text-zinc-400">
+                      <th className="py-2.5 px-3">Code</th>
+                      <th className="py-2.5 px-3">Duration</th>
+                      <th className="py-2.5 px-3">Uses</th>
+                      <th className="py-2.5 px-3">Expires</th>
+                      <th className="py-2.5 px-3">Note</th>
+                      <th className="py-2.5 px-3 text-right">Status</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-zinc-800/70">
+                    {betaCodes.length === 0 ? (
+                      <tr>
+                        <td colSpan={6} className="py-6 text-center text-zinc-500">
+                          No beta invite codes created yet.
+                        </td>
+                      </tr>
+                    ) : (
+                      betaCodes.map((c) => (
+                        <tr key={c.id} className="hover:bg-zinc-800/30">
+                          <td className="py-2.5 px-3 font-mono font-semibold text-zinc-100">
+                            <div className="inline-flex items-center gap-2">
+                              <span>{c.code}</span>
+                              <button
+                                type="button"
+                                onClick={() => handleCopyCode(c)}
+                                className="p-1 rounded bg-zinc-800 hover:bg-zinc-700 text-zinc-300 cursor-pointer"
+                                title="Copy invite code"
+                              >
+                                {copiedCodeId === c.id ? (
+                                  <Check className="w-3 h-3 text-emerald-400" />
+                                ) : (
+                                  <Copy className="w-3 h-3" />
+                                )}
+                              </button>
+                            </div>
+                          </td>
+                          <td className="py-2.5 px-3 text-emerald-300">{c.duration_days}d Pro</td>
+                          <td className="py-2.5 px-3 text-zinc-300">
+                            {c.used_count} / {c.max_uses ?? '∞'}
+                          </td>
+                          <td className="py-2.5 px-3 text-zinc-400">
+                            {c.expires_at ? formatDate(c.expires_at) : 'No expiry'}
+                          </td>
+                          <td className="py-2.5 px-3 text-zinc-400 max-w-xs truncate">
+                            {c.note || '—'}
+                          </td>
+                          <td className="py-2.5 px-3 text-right">
+                            <button
+                              type="button"
+                              disabled={busyRowId === c.id}
+                              onClick={() => handleToggleBetaCode(c)}
+                              className={`px-2.5 py-1 rounded text-[11px] font-medium cursor-pointer ${
+                                c.is_active
+                                  ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 hover:bg-emerald-500/25'
+                                  : 'bg-zinc-800 text-zinc-400 hover:bg-zinc-700'
+                              }`}
+                            >
+                              {c.is_active ? 'Active' : 'Inactive'}
+                            </button>
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            {/* Pro Access Requests */}
+            <div className="bg-zinc-900 border border-zinc-800 rounded-xl p-4 sm:p-5 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-sm font-semibold text-zinc-100">Pro Access Requests</h2>
+                  <p className="text-xs text-zinc-400">
+                    Review recruiter, open-source, beta-tester, and commercial Pro requests.
+                  </p>
+                </div>
+                <select
+                  value={requestFilter}
+                  onChange={(e) => {
+                    const next = e.target.value;
+                    setRequestFilter(next);
+                    fetchAllAdminData({ reqStatus: next });
+                  }}
+                  className="px-3 py-1.5 rounded-lg bg-zinc-950 border border-zinc-800 text-xs text-zinc-200"
+                >
+                  <option value="all">All Requests</option>
+                  <option value="pending">Pending</option>
+                  <option value="approved">Approved</option>
+                  <option value="rejected">Rejected</option>
+                </select>
+              </div>
+
+              <div className="space-y-2.5">
+                {proRequests.length === 0 ? (
+                  <div className="py-8 text-center text-xs text-zinc-500 border border-zinc-800 rounded-lg">
+                    No Pro access requests in this filter.
+                  </div>
+                ) : (
+                  proRequests.map((reqRow) => (
+                    <div
+                      key={reqRow.id}
+                      className="border border-zinc-800 rounded-lg p-3.5 bg-zinc-950/50 flex flex-col lg:flex-row lg:items-center justify-between gap-3"
+                    >
+                      <div className="space-y-1 min-w-0">
+                        <div className="flex flex-wrap items-center gap-2 text-xs">
+                          <span className="font-semibold text-zinc-100">
+                            {reqRow.user_name || reqRow.email}
+                          </span>
+                          <span className="font-mono text-[11px] text-zinc-400">{reqRow.email}</span>
+                          <span className="px-2 py-0.5 rounded bg-zinc-800 text-zinc-300 text-[10px]">
+                            {reqRow.reason_category}
+                          </span>
+                          <span
+                            className={`px-2 py-0.5 rounded text-[10px] font-medium ${
+                              reqRow.status === 'pending'
+                                ? 'bg-amber-500/20 text-amber-300'
+                                : reqRow.status === 'approved'
+                                  ? 'bg-emerald-500/20 text-emerald-300'
+                                  : 'bg-rose-500/20 text-rose-300'
+                            }`}
+                          >
+                            {reqRow.status}
+                          </span>
+                        </div>
+                        {reqRow.message && (
+                          <p className="text-xs text-zinc-300">{reqRow.message}</p>
+                        )}
+                        <div className="text-[11px] text-zinc-500">
+                          Submitted {formatDate(reqRow.created_at)}
+                          {reqRow.admin_note ? ` · Note: ${reqRow.admin_note}` : ''}
+                        </div>
+                      </div>
+
+                      {reqRow.status === 'pending' && (
+                        <div className="flex flex-wrap items-center gap-2 shrink-0">
+                          <input
+                            type="number"
+                            min={1}
+                            max={365}
+                            value={resolveDaysById[reqRow.id] ?? '30'}
+                            onChange={(e) =>
+                              setResolveDaysById((prev) => ({ ...prev, [reqRow.id]: e.target.value }))
+                            }
+                            className="w-20 px-2.5 py-1.5 rounded bg-zinc-900 border border-zinc-700 text-xs text-zinc-100"
+                            title="Days to grant"
+                          />
+                          <input
+                            type="text"
+                            value={resolveNoteById[reqRow.id] ?? ''}
+                            onChange={(e) =>
+                              setResolveNoteById((prev) => ({ ...prev, [reqRow.id]: e.target.value }))
+                            }
+                            placeholder="Optional note"
+                            className="w-40 px-2.5 py-1.5 rounded bg-zinc-900 border border-zinc-700 text-xs text-zinc-100"
+                          />
+                          <button
+                            type="button"
+                            disabled={busyRowId === reqRow.id}
+                            onClick={() => handleResolveProRequest(reqRow, 'approved')}
+                            className="px-3 py-1.5 rounded bg-emerald-500 hover:bg-emerald-400 text-zinc-950 text-xs font-semibold cursor-pointer disabled:opacity-60"
+                          >
+                            Approve
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busyRowId === reqRow.id}
+                            onClick={() => handleResolveProRequest(reqRow, 'rejected')}
+                            className="px-3 py-1.5 rounded bg-rose-500/20 hover:bg-rose-500/30 text-rose-200 border border-rose-500/30 text-xs font-medium cursor-pointer disabled:opacity-60"
+                          >
+                            Reject
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+          </section>
+        )}
+
+        {/* TAB 3: REFERRALS & KNOBS */}
+        {activeTab === 'referrals' && (
+          <section className="space-y-6">
+            <form
+              onSubmit={handleSaveSettings}
+              className="bg-zinc-900 border border-zinc-800 rounded-xl p-4 sm:p-5 space-y-4"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Sliders className="w-4 h-4 text-emerald-400" />
+                  <h2 className="text-sm font-semibold text-zinc-100">
+                    Referral Program Thresholds (Live)
+                  </h2>
+                </div>
+                <button
+                  type="submit"
+                  disabled={savingSettings}
+                  className="px-4 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-zinc-950 text-xs font-semibold cursor-pointer disabled:opacity-60"
+                >
+                  {savingSettings ? 'Saving...' : 'Save Settings'}
+                </button>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+                <label className="space-y-1">
+                  <span className="text-zinc-400 block">Qualified Referrals Needed (N)</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={50}
+                    value={settingsForm.referral_required_count}
+                    onChange={(e) =>
+                      setSettingsForm((s) => ({ ...s, referral_required_count: e.target.value }))
+                    }
+                    className="w-full px-3 py-2 rounded-lg bg-zinc-950 border border-zinc-800 text-zinc-100"
+                  />
+                </label>
+                <label className="space-y-1">
+                  <span className="text-zinc-400 block">Referrer Reward (Days)</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={365}
+                    value={settingsForm.referral_reward_days}
+                    onChange={(e) =>
+                      setSettingsForm((s) => ({ ...s, referral_reward_days: e.target.value }))
+                    }
+                    className="w-full px-3 py-2 rounded-lg bg-zinc-950 border border-zinc-800 text-zinc-100"
+                  />
+                </label>
+                <label className="space-y-1">
+                  <span className="text-zinc-400 block">Friend Signup Trial (Days)</span>
+                  <input
+                    type="number"
+                    min={0}
+                    max={90}
+                    value={settingsForm.referral_referee_trial_days}
+                    onChange={(e) =>
+                      setSettingsForm((s) => ({
+                        ...s,
+                        referral_referee_trial_days: e.target.value,
+                      }))
+                    }
+                    className="w-full px-3 py-2 rounded-lg bg-zinc-950 border border-zinc-800 text-zinc-100"
+                  />
+                </label>
+                <label className="space-y-1">
+                  <span className="text-zinc-400 block">Max Stacked Pro (Days)</span>
+                  <input
+                    type="number"
+                    min={7}
+                    max={730}
+                    value={settingsForm.referral_max_stacked_days}
+                    onChange={(e) =>
+                      setSettingsForm((s) => ({
+                        ...s,
+                        referral_max_stacked_days: e.target.value,
+                      }))
+                    }
+                    className="w-full px-3 py-2 rounded-lg bg-zinc-950 border border-zinc-800 text-zinc-100"
+                  />
+                </label>
+              </div>
+            </form>
+
+            <div className="bg-zinc-900 border border-zinc-800 rounded-xl p-4 sm:p-5 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-sm font-semibold text-zinc-100">Referrals & Abuse Review</h2>
+                  <p className="text-xs text-zinc-400">
+                    Clustered IPs are flagged for review without auto-banning shared campus networks.
+                  </p>
+                </div>
+                <select
+                  value={referralFilter}
+                  onChange={(e) => {
+                    const next = e.target.value;
+                    setReferralFilter(next);
+                    fetchAllAdminData({ refStatus: next });
+                  }}
+                  className="px-3 py-1.5 rounded-lg bg-zinc-950 border border-zinc-800 text-xs text-zinc-200"
+                >
+                  <option value="all">All Statuses</option>
+                  <option value="flagged">Flagged</option>
+                  <option value="pending">Pending</option>
+                  <option value="qualified">Qualified</option>
+                  <option value="revoked">Revoked</option>
+                </select>
+              </div>
+
+              <div className="overflow-x-auto border border-zinc-800 rounded-lg">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead>
+                    <tr className="border-b border-zinc-800 bg-zinc-950/60 text-zinc-400">
+                      <th className="py-2.5 px-3">Referrer</th>
+                      <th className="py-2.5 px-3">Referee</th>
+                      <th className="py-2.5 px-3">Status & Flags</th>
+                      <th className="py-2.5 px-3">Cluster Tag</th>
+                      <th className="py-2.5 px-3 text-right">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-zinc-800/70">
+                    {referrals.length === 0 ? (
+                      <tr>
+                        <td colSpan={5} className="py-8 text-center text-zinc-500">
+                          No referral records matching this filter.
+                        </td>
+                      </tr>
+                    ) : (
+                      referrals.map((r) => (
+                        <tr key={r.id} className="hover:bg-zinc-800/30">
+                          <td className="py-2.5 px-3">
+                            <div className="text-zinc-100">{r.referrer_email || r.referrer_id}</div>
+                            <div className="text-[10px] font-mono text-zinc-500">
+                              Code: {r.referral_code_used}
+                            </div>
+                          </td>
+                          <td className="py-2.5 px-3">
+                            <div className="text-zinc-200">{r.referee_email || r.referee_id}</div>
+                            <div className="text-[10px] text-zinc-500">
+                              Joined {formatDate(r.created_at)}
+                            </div>
+                          </td>
+                          <td className="py-2.5 px-3 space-y-1">
+                            <span
+                              className={`inline-block px-2 py-0.5 rounded text-[10px] font-medium ${
+                                r.status === 'qualified'
+                                  ? 'bg-emerald-500/20 text-emerald-300'
+                                  : r.status === 'flagged'
+                                    ? 'bg-amber-500/20 text-amber-300 border border-amber-500/30'
+                                    : r.status === 'revoked'
+                                      ? 'bg-rose-500/20 text-rose-300'
+                                      : 'bg-zinc-800 text-zinc-300'
+                              }`}
+                            >
+                              {r.status}
+                              {r.rewarded_at ? ' · rewarded' : ''}
+                            </span>
+                            {r.flag_reason && (
+                              <div className="text-[10px] text-amber-300 font-mono">
+                                {r.flag_reason}
+                              </div>
+                            )}
+                          </td>
+                          <td className="py-2.5 px-3 font-mono text-[11px] text-zinc-400">
+                            {r.ip_cluster_tag ? (
+                              <span className="px-2 py-0.5 rounded bg-zinc-800 text-zinc-300">
+                                hash:{r.ip_cluster_tag}
+                              </span>
+                            ) : (
+                              '—'
+                            )}
+                          </td>
+                          <td className="py-2.5 px-3 text-right space-x-1.5">
+                            {r.status !== 'revoked' && (
+                              <>
+                                {(r.status === 'flagged' || r.status === 'pending') && (
+                                  <button
+                                    type="button"
+                                    disabled={busyRowId === r.id}
+                                    onClick={() => handleReferralAction(r, 'approve')}
+                                    className="px-2.5 py-1 rounded bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-200 border border-emerald-500/30 text-[11px] cursor-pointer"
+                                  >
+                                    Approve
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  disabled={busyRowId === r.id}
+                                  onClick={() => handleReferralAction(r, 'revoke')}
+                                  className="px-2.5 py-1 rounded bg-rose-500/20 hover:bg-rose-500/30 text-rose-200 border border-rose-500/30 text-[11px] cursor-pointer"
+                                >
+                                  Revoke
+                                </button>
+                              </>
+                            )}
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </section>
+        )}
+
+        {/* TAB 4: AUDIT LOG */}
+        {activeTab === 'audit' && (
+          <section className="bg-zinc-900 border border-zinc-800 rounded-xl p-4 sm:p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="text-sm font-semibold text-zinc-100">Immutable Admin Audit Log</h2>
+                <p className="text-xs text-zinc-400">
+                  Append-only operational trail ({auditTotal} total entries).
+                </p>
+              </div>
+              <div className="flex items-center gap-2 text-xs">
+                <button
+                  type="button"
+                  disabled={auditPage <= 1}
+                  onClick={() => {
+                    const nextPage = Math.max(1, auditPage - 1);
+                    setAuditPage(nextPage);
+                    fetchAllAdminData({ logPage: nextPage });
+                  }}
+                  className="px-3 py-1 rounded bg-zinc-800 hover:bg-zinc-700 disabled:opacity-40 cursor-pointer"
+                >
+                  Prev
+                </button>
+                <span className="text-zinc-400">
+                  Page {auditPage} / {totalAuditPages}
+                </span>
+                <button
+                  type="button"
+                  disabled={auditPage >= totalAuditPages}
+                  onClick={() => {
+                    const nextPage = auditPage + 1;
+                    setAuditPage(nextPage);
+                    fetchAllAdminData({ logPage: nextPage });
+                  }}
+                  className="px-3 py-1 rounded bg-zinc-800 hover:bg-zinc-700 disabled:opacity-40 cursor-pointer"
+                >
+                  Next
+                </button>
+              </div>
+            </div>
+
+            <div className="overflow-x-auto border border-zinc-800 rounded-lg">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="border-b border-zinc-800 bg-zinc-950/60 text-zinc-400">
+                    <th className="py-2.5 px-3">Timestamp</th>
+                    <th className="py-2.5 px-3">Actor</th>
+                    <th className="py-2.5 px-3">Action</th>
+                    <th className="py-2.5 px-3">Target</th>
+                    <th className="py-2.5 px-3">Reason & Details</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-zinc-800/70">
+                  {auditLogs.length === 0 ? (
+                    <tr>
+                      <td colSpan={5} className="py-8 text-center text-zinc-500">
+                        No audit events recorded yet.
+                      </td>
+                    </tr>
+                  ) : (
+                    auditLogs.map((log) => (
+                      <tr key={log.id} className="hover:bg-zinc-800/30">
+                        <td className="py-2.5 px-3 text-zinc-400 whitespace-nowrap">
+                          {formatDate(log.created_at)}
+                        </td>
+                        <td className="py-2.5 px-3 font-mono text-[11px] text-zinc-300">
+                          {log.admin_email || 'system'}
+                        </td>
+                        <td className="py-2.5 px-3">
+                          <span className="px-2 py-0.5 rounded bg-zinc-800 text-emerald-300 font-mono text-[11px]">
+                            {log.action}
+                          </span>
+                        </td>
+                        <td className="py-2.5 px-3 font-mono text-[11px] text-zinc-300">
+                          {log.target_email || log.metadata?.deletedEmail || '—'}
+                        </td>
+                        <td className="py-2.5 px-3 text-zinc-300 max-w-md">
+                          {log.reason && <div>{log.reason}</div>}
+                          {log.metadata && Object.keys(log.metadata).length > 0 && (
+                            <div className="text-[10px] font-mono text-zinc-500 break-all">
+                              {JSON.stringify(log.metadata)}
+                            </div>
+                          )}
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        )}
+
+        {/* TAB 5: SYSTEM & ABUSE */}
+        {activeTab === 'system' && (
+          <section className="space-y-6">
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
+              <div className="bg-zinc-900 border border-zinc-800 rounded-xl p-4 space-y-1">
+                <div className="text-zinc-500 uppercase text-[11px]">Process Uptime</div>
+                <div className="text-lg font-bold text-zinc-100">
+                  {formatUptime(overview?.system?.uptimeSeconds)}
+                </div>
+                <div className="text-zinc-400">Node {overview?.system?.nodeVersion || '—'}</div>
+              </div>
+              <div className="bg-zinc-900 border border-zinc-800 rounded-xl p-4 space-y-1">
+                <div className="text-zinc-500 uppercase text-[11px]">Memory Footprint</div>
+                <div className="text-lg font-bold text-zinc-100">
+                  {overview?.system?.rssMb ?? '—'} MB RSS
+                </div>
+                <div className="text-zinc-400">Heap: {overview?.system?.heapUsedMb ?? '—'} MB</div>
+              </div>
+              <div className="bg-zinc-900 border border-zinc-800 rounded-xl p-4 space-y-1">
+                <div className="text-zinc-500 uppercase text-[11px]">Abuse Events</div>
+                <div className="text-lg font-bold text-amber-300">
+                  {overview?.abuse?.last24h ?? 0} (24h)
+                </div>
+                <div className="text-zinc-400">{overview?.abuse?.total ?? 0} total recorded</div>
+              </div>
+            </div>
+
+            <div className="bg-zinc-900 border border-zinc-800 rounded-xl overflow-hidden">
+              <div className="px-4 py-3 border-b border-zinc-800 flex items-center gap-2">
+                <ShieldAlert className="w-4 h-4 text-amber-400" />
+                <h3 className="text-xs font-semibold text-zinc-200">
+                  Recent Abuse / SSRF / Rate-Limit Events
+                </h3>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead>
+                    <tr className="border-b border-zinc-800 bg-zinc-950/60 text-zinc-400">
+                      <th className="py-2.5 px-3">Time</th>
+                      <th className="py-2.5 px-3">Category</th>
+                      <th className="py-2.5 px-3">User / IP</th>
+                      <th className="py-2.5 px-3">Target</th>
+                      <th className="py-2.5 px-3">Detail</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-zinc-800/70">
+                    {abuseEvents.length === 0 ? (
+                      <tr>
+                        <td colSpan={5} className="py-6 text-center text-zinc-500">
+                          No abuse events logged.
+                        </td>
+                      </tr>
+                    ) : (
+                      abuseEvents.map((ev) => (
+                        <tr key={ev.id} className="hover:bg-zinc-800/30">
+                          <td className="py-2.5 px-3 text-zinc-400 whitespace-nowrap">
+                            {formatDate(ev.created_at)}
+                          </td>
+                          <td className="py-2.5 px-3 font-mono text-amber-300">{ev.category}</td>
+                          <td className="py-2.5 px-3 font-mono text-[11px] text-zinc-300">
+                            {ev.user_email || ev.ip || 'anonymous'}
+                          </td>
+                          <td className="py-2.5 px-3 text-zinc-400 max-w-xs truncate">{ev.target}</td>
+                          <td className="py-2.5 px-3 text-zinc-400 max-w-sm truncate">{ev.detail}</td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </section>
         )}
       </main>
+
+      {/* USER ACTIONS MODAL */}
+      {selectedUser && (
+        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-zinc-900 border border-zinc-800 rounded-2xl max-w-2xl w-full max-h-[90vh] overflow-y-auto p-5 space-y-5 shadow-2xl">
+            <div className="flex items-start justify-between gap-3 border-b border-zinc-800 pb-3">
+              <div>
+                <h2 className="text-base font-semibold text-zinc-100">
+                  Manage {selectedUser.fullName || selectedUser.email}
+                </h2>
+                <p className="text-xs font-mono text-zinc-400">
+                  {selectedUser.email} · {selectedUser.authProvider} · token_v{selectedUser.tokenVersion}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelectedUser(null)}
+                className="p-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-300 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* 1. Plan Control */}
+            <form onSubmit={handlePlanSubmit} className="bg-zinc-950/70 border border-zinc-800 rounded-xl p-4 space-y-3">
+              <div className="text-xs font-semibold text-zinc-200 flex items-center gap-1.5">
+                <Sparkles className="w-3.5 h-3.5 text-emerald-400" />
+                Manage Pro Entitlement
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
+                <select
+                  value={planMode}
+                  onChange={(e) => setPlanMode(e.target.value)}
+                  className="px-3 py-2 rounded-lg bg-zinc-900 border border-zinc-800 text-zinc-100"
+                >
+                  <option value="timed">Grant Timed Pro (+Days)</option>
+                  <option value="permanent">Permanent Pro</option>
+                  <option value="free">Revoke to Free</option>
+                </select>
+                {planMode === 'timed' && (
+                  <input
+                    type="number"
+                    min={1}
+                    max={730}
+                    required
+                    value={planDays}
+                    onChange={(e) => setPlanDays(e.target.value)}
+                    placeholder="Days (e.g. 30)"
+                    className="px-3 py-2 rounded-lg bg-zinc-900 border border-zinc-800 text-zinc-100"
+                  />
+                )}
+                <input
+                  type="text"
+                  required
+                  value={planReason}
+                  onChange={(e) => setPlanReason(e.target.value)}
+                  placeholder="Reason (required for audit log)"
+                  className={`px-3 py-2 rounded-lg bg-zinc-900 border border-zinc-800 text-zinc-100 ${
+                    planMode === 'timed' ? '' : 'sm:col-span-2'
+                  }`}
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={modalBusy}
+                className="px-3.5 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-zinc-950 text-xs font-semibold cursor-pointer disabled:opacity-60"
+              >
+                Apply Plan Change
+              </button>
+            </form>
+
+            {/* 2. Suspend / Reactivate */}
+            <form onSubmit={handleSuspendSubmit} className="bg-zinc-950/70 border border-zinc-800 rounded-xl p-4 space-y-3">
+              <div className="text-xs font-semibold text-zinc-200 flex items-center gap-1.5">
+                <Ban className="w-3.5 h-3.5 text-amber-400" />
+                Account Access & Suspension
+              </div>
+              {selectedUser.isSuspended ? (
+                <div className="space-y-2">
+                  <div className="text-xs text-amber-300">
+                    Currently suspended: {selectedUser.suspendedReason || 'No reason provided'}
+                    {selectedUser.suspendedUntil ? ` (until ${formatDate(selectedUser.suspendedUntil)})` : ' (Indefinite)'}
+                  </div>
+                  <button
+                    type="button"
+                    disabled={modalBusy}
+                    onClick={() =>
+                      runUserModalAction(
+                        () =>
+                          apiRequest(`/api/admin/users/${selectedUser.id}/reactivate`, {
+                            method: 'POST',
+                            body: { reason: actionReason.trim() || 'Suspension lifted' },
+                          }),
+                        `Reactivated ${selectedUser.email}.`
+                      )
+                    }
+                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-200 border border-emerald-500/30 text-xs font-medium cursor-pointer"
+                  >
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    Reactivate Account
+                  </button>
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+                    <input
+                      type="text"
+                      required
+                      value={suspendReason}
+                      onChange={(e) => setSuspendReason(e.target.value)}
+                      placeholder="Suspension reason (required)"
+                      className="px-3 py-2 rounded-lg bg-zinc-900 border border-zinc-800 text-zinc-100"
+                    />
+                    <input
+                      type="datetime-local"
+                      value={suspendUntil}
+                      onChange={(e) => setSuspendUntil(e.target.value)}
+                      title="Optional suspension end date"
+                      className="px-3 py-2 rounded-lg bg-zinc-900 border border-zinc-800 text-zinc-100"
+                    />
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={modalBusy}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 border border-amber-500/30 text-xs font-medium cursor-pointer disabled:opacity-60"
+                  >
+                    <Ban className="w-3.5 h-3.5" />
+                    Suspend Account & Revoke Sessions
+                  </button>
+                </div>
+              )}
+            </form>
+
+            {/* 3. Sessions, API Keys, Quota, Password Reset */}
+            <div className="bg-zinc-950/70 border border-zinc-800 rounded-xl p-4 space-y-3">
+              <div className="text-xs font-semibold text-zinc-200">
+                Security & Support Controls
+              </div>
+              <input
+                type="text"
+                value={actionReason}
+                onChange={(e) => setActionReason(e.target.value)}
+                placeholder="Optional audit note for quick actions..."
+                className="w-full px-3 py-1.5 rounded-lg bg-zinc-900 border border-zinc-800 text-xs text-zinc-100"
+              />
+              <div className="flex flex-wrap gap-2 text-xs">
+                <button
+                  type="button"
+                  disabled={modalBusy}
+                  onClick={() =>
+                    runUserModalAction(
+                      () =>
+                        apiRequest(`/api/admin/users/${selectedUser.id}/revoke-sessions`, {
+                          method: 'POST',
+                          body: { reason: actionReason.trim() || undefined },
+                        }),
+                      `Revoked all active sessions for ${selectedUser.email}.`
+                    )
+                  }
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-200 cursor-pointer"
+                >
+                  <LogOut className="w-3.5 h-3.5" />
+                  Revoke Sessions
+                </button>
+                <button
+                  type="button"
+                  disabled={modalBusy}
+                  onClick={() =>
+                    runUserModalAction(
+                      () =>
+                        apiRequest(`/api/admin/users/${selectedUser.id}/revoke-api-keys`, {
+                          method: 'POST',
+                          body: { reason: actionReason.trim() || undefined },
+                        }),
+                      `Revoked active API keys for ${selectedUser.email}.`
+                    )
+                  }
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-200 cursor-pointer"
+                >
+                  <KeyRound className="w-3.5 h-3.5" />
+                  Revoke API Keys
+                </button>
+                <button
+                  type="button"
+                  disabled={modalBusy}
+                  onClick={() =>
+                    runUserModalAction(
+                      () =>
+                        apiRequest(`/api/admin/users/${selectedUser.id}/reset-quota`, {
+                          method: 'POST',
+                        }),
+                      `Reset monthly usage quota for ${selectedUser.email}.`
+                    )
+                  }
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-200 cursor-pointer"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  Reset Quota
+                </button>
+                <button
+                  type="button"
+                  disabled={modalBusy || !selectedUser.hasPassword}
+                  title={
+                    selectedUser.hasPassword
+                      ? 'Send Brevo password reset email'
+                      : 'Google-only account has no local password'
+                  }
+                  onClick={() =>
+                    runUserModalAction(
+                      () =>
+                        apiRequest(`/api/admin/users/${selectedUser.id}/send-password-reset`, {
+                          method: 'POST',
+                        }),
+                      `Sent password reset email to ${selectedUser.email}.`
+                    )
+                  }
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-200 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                >
+                  <Mail className="w-3.5 h-3.5" />
+                  {selectedUser.hasPassword ? 'Send Password Reset' : 'Google-Only (No Password)'}
+                </button>
+              </div>
+            </div>
+
+            {/* 4. Soft Delete / Permanent Delete */}
+            <div className="bg-rose-950/20 border border-rose-500/30 rounded-xl p-4 space-y-3">
+              <div className="text-xs font-semibold text-rose-200 flex items-center gap-1.5">
+                <AlertTriangle className="w-3.5 h-3.5 text-rose-400" />
+                Account Deletion
+              </div>
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                {!selectedUser.deletedAt && (
+                  <button
+                    type="button"
+                    disabled={modalBusy}
+                    onClick={() =>
+                      runUserModalAction(
+                        () =>
+                          apiRequest(`/api/admin/users/${selectedUser.id}/soft-delete`, {
+                            method: 'POST',
+                            body: { reason: actionReason.trim() || 'Soft-deleted by admin' },
+                          }),
+                        `Soft-deleted ${selectedUser.email}.`
+                      )
+                    }
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 text-rose-200 border border-rose-500/30 cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    Soft Delete Account
+                  </button>
+                )}
+                <input
+                  type="text"
+                  value={deleteConfirmText}
+                  onChange={(e) => setDeleteConfirmText(e.target.value)}
+                  placeholder="Type DELETE for permanent removal"
+                  className="flex-1 min-w-[210px] px-3 py-1.5 rounded-lg bg-zinc-950 border border-rose-500/30 text-zinc-100"
+                />
+                <button
+                  type="button"
+                  disabled={modalBusy || deleteConfirmText.trim() !== 'DELETE'}
+                  onClick={() =>
+                    runUserModalAction(
+                      () =>
+                        apiRequest(`/api/admin/users/${selectedUser.id}`, {
+                          method: 'DELETE',
+                          body: {
+                            confirm: 'DELETE',
+                            reason: actionReason.trim() || 'Permanently deleted by admin',
+                          },
+                        }),
+                      `Permanently deleted ${selectedUser.email}.`
+                    )
+                  }
+                  className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-semibold cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                >
+                  Permanent Delete
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {footer}
     </div>

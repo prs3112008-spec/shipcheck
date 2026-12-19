@@ -8,6 +8,7 @@ import {
   getCurrentPeriodKey,
   getEffectivePlan,
   getUserUsage,
+  isPermanentPro,
   verifyRazorpayWebhookSignature,
 } from '../modules/billing/planService.js';
 import { verifyDigestUnsubscribeToken } from '../modules/drift/weeklyDigest.js';
@@ -142,7 +143,7 @@ router.get('/me', authenticate, async (req, res, next) => {
     await ensureBillingAndAdminTables(pool);
 
     const { rows } = await pool.query(
-      `SELECT id, email, role, plan, plan_status, plan_expires_at,
+      `SELECT id, email, role, plan, plan_status, plan_expires_at, pro_expires_at,
               weekly_digest_enabled, last_weekly_digest_at, hide_promo_attribution
        FROM users
        WHERE id = $1
@@ -158,6 +159,7 @@ router.get('/me', authenticate, async (req, res, next) => {
     const effectivePlan = getEffectivePlan(user);
     const periodKey = getCurrentPeriodKey();
     const usage = await getUserUsage(pool, user.id, periodKey);
+    const effectiveExpiresAt = user.pro_expires_at ?? user.plan_expires_at ?? null;
 
     return res.status(200).json({
       userId: user.id,
@@ -166,7 +168,9 @@ router.get('/me', authenticate, async (req, res, next) => {
       plan: effectivePlan,
       rawPlan: user.plan,
       planStatus: user.plan_status,
-      planExpiresAt: user.plan_expires_at || null,
+      planExpiresAt: effectiveExpiresAt,
+      proExpiresAt: effectiveExpiresAt,
+      isPermanentPro: isPermanentPro(user),
       weeklyDigestEnabled: Boolean(user.weekly_digest_enabled),
       lastWeeklyDigestAt: user.last_weekly_digest_at || null,
       hidePromoAttribution: Boolean(user.hide_promo_attribution),

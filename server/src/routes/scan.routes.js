@@ -28,6 +28,7 @@ import { runAuthenticatedProbe } from '../modules/liveProbe/authProbe.js';
 import { calculateReadinessScore, attachAiFixPrompts } from '../modules/reportGen/scoringAndFixes.js';
 import { computeScanDiff } from '../modules/reportGen/diffEngine.js';
 import { generateCycloneDxSbom } from '../modules/reportGen/sbomGenerator.js';
+import { qualifyReferralOnFirstAudit } from '../modules/growth/growthService.js';
 import { verifyReachabilityWithGemini } from '../modules/ai/reachabilityVerifier.js';
 import { answerReportQuestion } from '../modules/ai/askShipCheck.js';
 import {
@@ -628,6 +629,9 @@ router.post('/run', scanLimiter, handleProjectZipUpload, async (req, res, next) 
     if (isApk) {
       await incrementUsage(pool, req.user.id, 'apk_scans_used', 1);
     }
+    qualifyReferralOnFirstAudit(req.user.id, { pool }).catch((refErr) => {
+      console.error('Non-blocking referral qualification error:', refErr?.message || refErr);
+    });
     const overallScore = scored.overallScore;
     const verdict = scored.verdict;
     const effectiveMinScore =
