@@ -27,6 +27,7 @@ import {
   AlertTriangle,
 } from 'lucide-react';
 import { apiRequest } from '../lib/api';
+import { formatProReasonCategory } from '../lib/featureLabels';
 
 const ADMIN_TABS = [
   { key: 'users', label: 'Users', Icon: Users },
@@ -1174,7 +1175,7 @@ export default function AdminDashboard({
                           </span>
                           <span className="font-mono text-[11px] text-zinc-400">{reqRow.email}</span>
                           <span className="px-2 py-0.5 rounded bg-zinc-800 text-zinc-300 text-[10px]">
-                            {reqRow.reason_category}
+                            {formatProReasonCategory(reqRow.reason_category)}
                           </span>
                           <span
                             className={`px-2 py-0.5 rounded text-[10px] font-medium ${
@@ -1199,17 +1200,20 @@ export default function AdminDashboard({
 
                       {reqRow.status === 'pending' && (
                         <div className="flex flex-wrap items-center gap-2 shrink-0">
-                          <input
-                            type="number"
-                            min={1}
-                            max={365}
-                            value={resolveDaysById[reqRow.id] ?? '30'}
-                            onChange={(e) =>
-                              setResolveDaysById((prev) => ({ ...prev, [reqRow.id]: e.target.value }))
-                            }
-                            className="w-20 px-2.5 py-1.5 rounded bg-zinc-900 border border-zinc-700 text-xs text-zinc-100"
-                            title="Days to grant"
-                          />
+                          <label className="inline-flex items-center gap-1.5 text-[11px] text-zinc-400">
+                            <span>Days</span>
+                            <input
+                              type="number"
+                              min={1}
+                              max={365}
+                              value={resolveDaysById[reqRow.id] ?? '30'}
+                              onChange={(e) =>
+                                setResolveDaysById((prev) => ({ ...prev, [reqRow.id]: e.target.value }))
+                              }
+                              className="w-16 px-2.5 py-1.5 rounded bg-zinc-900 border border-zinc-700 text-xs text-zinc-100"
+                              title="Days to grant"
+                            />
+                          </label>
                           <input
                             type="text"
                             value={resolveNoteById[reqRow.id] ?? ''}

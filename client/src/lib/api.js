@@ -55,7 +55,11 @@ export async function apiRequest(path, { method = 'GET', body, isFormData = fals
         );
       }
     }
-    if (response.status === 402 && data?.code === 'UPGRADE_REQUIRED' && typeof window !== 'undefined') {
+    if (
+      ((response.status === 402 && data?.code === 'UPGRADE_REQUIRED') ||
+        (response.status === 403 && data?.code === 'PRO_REQUIRED')) &&
+      typeof window !== 'undefined'
+    ) {
       window.dispatchEvent(
         new CustomEvent('shipcheck:upgrade-required', {
           detail: data,

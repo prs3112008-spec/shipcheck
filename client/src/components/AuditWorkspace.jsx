@@ -1440,6 +1440,18 @@ export default function AuditWorkspace({
   }
 
   async function handleConnectGithub() {
+    if (billing && billing.plan !== 'pro' && billing.role !== 'admin') {
+      if (typeof onRequireUpgrade === 'function') {
+        onRequireUpgrade({
+          error: 'Private GitHub Repos requires ShipCheck Pro.',
+          code: 'UPGRADE_REQUIRED',
+          requiredPlan: 'pro',
+          feature: 'private_repos',
+        });
+      }
+      return;
+    }
+
     if (githubConnecting) return;
     setGithubConnecting(true);
     setGithubNotice(null);
@@ -1451,10 +1463,19 @@ export default function AuditWorkspace({
       }
       window.location.assign(data.url);
     } catch (err) {
-      setGithubNotice({
-        type: 'error',
-        text: err.message || 'Could not start GitHub OAuth connection.',
-      });
+      if (
+        (err?.status === 402 || err?.status === 403 || err?.code === 'UPGRADE_REQUIRED' || err?.code === 'PRO_REQUIRED') &&
+        typeof onRequireUpgrade === 'function'
+      ) {
+        onRequireUpgrade(
+          err.data || { error: err.message, code: 'UPGRADE_REQUIRED', feature: 'private_repos' }
+        );
+      } else {
+        setGithubNotice({
+          type: 'error',
+          text: err.message || 'Could not start GitHub OAuth connection.',
+        });
+      }
       setGithubConnecting(false);
     }
   }
@@ -1509,6 +1530,18 @@ export default function AuditWorkspace({
   }
 
   async function handleRunLoadTest() {
+    if (billing && billing.plan !== 'pro' && billing.role !== 'admin') {
+      if (typeof onRequireUpgrade === 'function') {
+        onRequireUpgrade({
+          error: 'Bounded 50-connection Load Testing requires ShipCheck Pro.',
+          code: 'UPGRADE_REQUIRED',
+          requiredPlan: 'pro',
+          feature: 'load_testing',
+        });
+      }
+      return;
+    }
+
     if (!selectedProject?.id || !selectedProject.is_verified || loadTestRunning) return;
 
     setLoadTestRunning(true);
@@ -2226,13 +2259,16 @@ export default function AuditWorkspace({
     : !selectedProject.live_url
       ? 'Add a live deployment URL to this project before running the audit.'
       : '';
-  const loadTestDisabledReason = !selectedProject
-    ? 'Select a saved project to run a load test.'
-    : !selectedProject.is_verified
-      ? 'Verify domain ownership in Saved Projects before running live load tests'
-      : !selectedProject.live_url
-        ? 'Add a live deployment URL to this project before testing.'
-        : '';
+  const isFreePlan = Boolean(billing && billing.plan !== 'pro' && billing.role !== 'admin');
+  const loadTestDisabledReason = isFreePlan
+    ? ''
+    : !selectedProject
+      ? 'Select a saved project to run a load test.'
+      : !selectedProject.is_verified
+        ? 'Verify domain ownership in Saved Projects before running live load tests'
+        : !selectedProject.live_url
+          ? 'Add a live deployment URL to this project before testing.'
+          : '';
 
   function handleScrollToVerifyTag() {
     verifySectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
@@ -3223,13 +3259,16 @@ export default function AuditWorkspace({
                 <button
                   type="button"
                   onClick={handleConnectGithub}
-                  disabled={githubStatusLoading || githubConnecting}
+                  disabled={isFreePlan ? false : githubStatusLoading || githubConnecting}
                   className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 disabled:opacity-60 text-[11px] font-medium text-zinc-100 transition cursor-pointer"
                 >
-                  {(githubStatusLoading || githubConnecting) && (
+                  {!isFreePlan && (githubStatusLoading || githubConnecting) && (
                     <Loader2 className="w-3 h-3 animate-spin text-emerald-400" />
                   )}
-                  {githubConnecting ? 'Redirecting...' : 'Connect GitHub (Private Repos)'}
+                  {!isFreePlan && githubConnecting ? 'Redirecting...' : 'Connect GitHub (Private Repos)'}
+                  <span className="text-[9px] font-mono uppercase px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                    Pro
+                  </span>
                 </button>
               )}
             </div>
@@ -3596,13 +3635,19 @@ export default function AuditWorkspace({
             type="button"
             onClick={handleRunLoadTest}
             disabled={
-              !selectedProject?.id ||
-              !selectedProject.is_verified ||
-              !selectedProject.live_url ||
-              loadTestRunning
+              isFreePlan
+                ? false
+                : !selectedProject?.id ||
+                  !selectedProject.is_verified ||
+                  !selectedProject.live_url ||
+                  loadTestRunning
             }
-            aria-busy={loadTestRunning}
-            className="w-full flex items-center justify-center gap-2 rounded-lg bg-zinc-900 hover:bg-zinc-800 text-emerald-400 border border-emerald-500/30 disabled:opacity-50 disabled:cursor-not-allowed font-semibold text-sm py-2.5 px-4 transition cursor-pointer"
+            aria-busy={!isFreePlan && loadTestRunning}
+            className={`w-full flex items-center justify-center gap-2 rounded-lg border font-semibold text-sm py-2.5 px-4 transition cursor-pointer ${
+              isFreePlan
+                ? 'bg-zinc-900 hover:bg-zinc-800 text-emerald-400 border-emerald-500/30'
+                : 'bg-zinc-900 hover:bg-zinc-800 text-emerald-400 border-emerald-500/30 disabled:opacity-50 disabled:cursor-not-allowed'
+            }`}
           >
             {loadTestRunning ? (
               <>

@@ -27,6 +27,7 @@ import {
 } from 'lucide-react';
 import { apiRequest } from '../lib/api';
 import { buildReferralLink, buildWhatsAppShareUrl } from '../lib/referral';
+import { formatProReasonCategory } from '../lib/featureLabels';
 
 function formatKeyDate(iso) {
   if (!iso) return '';
@@ -694,7 +695,7 @@ export default function AccountSettingsView({
                         value={redeemCodeInput}
                         onChange={(e) => setRedeemCodeInput(e.target.value.toUpperCase())}
                         placeholder="BETA-LAUNCH-30"
-                        className="flex-1 min-w-0 rounded-lg bg-zinc-900 border border-zinc-800 px-3 py-2 text-xs font-mono text-zinc-100 uppercase placeholder-zinc-600 focus:outline-none focus:border-emerald-500"
+                        className="flex-1 min-w-0 rounded-lg bg-zinc-900 border border-zinc-800 px-3 py-2 text-xs font-mono text-zinc-100 uppercase placeholder:normal-case placeholder-zinc-600 focus:outline-none focus:border-emerald-500"
                       />
                       <button
                         type="submit"
@@ -721,7 +722,7 @@ export default function AccountSettingsView({
                   {growth?.latest_pro_request?.status === 'pending' && (
                     <div className="rounded-lg bg-amber-950/30 border border-amber-500/30 px-3 py-2 text-[11px] text-amber-200 flex items-center gap-2">
                       <Clock className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                      Pro access request ({growth.latest_pro_request.reason_category}) pending admin
+                      Pro access request ({formatProReasonCategory(growth.latest_pro_request.reason_category)}) pending admin
                       review.
                     </div>
                   )}

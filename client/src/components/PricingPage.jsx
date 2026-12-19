@@ -17,6 +17,10 @@ import {
 } from 'lucide-react';
 import { apiRequest } from '../lib/api';
 import { buildReferralLink, buildWhatsAppShareUrl } from '../lib/referral';
+import {
+  PRO_REASON_CATEGORY_LABELS,
+  formatProReasonCategory,
+} from '../lib/featureLabels';
 
 const FREE_FEATURES = [
   '15 security scans & 2 Android .apk audits / month',
@@ -38,12 +42,10 @@ const PRO_FEATURES = [
   'SARIF 2.1.0 & CycloneDX 1.5 SBOM exports',
 ];
 
-const REASON_CATEGORIES = [
-  { value: 'beta_tester', label: 'Beta Tester' },
-  { value: 'recruiter_review', label: 'Recruiter / Hiring Review' },
-  { value: 'open_source', label: 'Open-Source Maintainer' },
-  { value: 'commercial_inquiry', label: 'Commercial / Team Inquiry' },
-];
+const REASON_CATEGORIES = Object.entries(PRO_REASON_CATEGORY_LABELS).map(([value, label]) => ({
+  value,
+  label,
+}));
 
 function formatShortDate(iso) {
   if (!iso) return '';
@@ -493,7 +495,7 @@ export default function PricingPage({
                       value={inviteCode}
                       onChange={(e) => setInviteCode(e.target.value.toUpperCase())}
                       placeholder="Enter invite code (e.g. BETA-LAUNCH-30)"
-                      className="flex-1 min-w-0 rounded-xl bg-zinc-950 border border-zinc-800 px-3 py-2 text-xs font-mono text-zinc-100 uppercase placeholder-zinc-600 focus:outline-none focus:border-emerald-500"
+                      className="flex-1 min-w-0 rounded-xl bg-zinc-950 border border-zinc-800 px-3 py-2 text-xs font-mono text-zinc-100 uppercase placeholder:normal-case placeholder-zinc-600 focus:outline-none focus:border-emerald-500"
                     />
                     <button
                       type="submit"
@@ -531,7 +533,7 @@ export default function PricingPage({
                       <div className="space-y-0.5">
                         <div className="font-semibold text-amber-200">Request pending review</div>
                         <div className="text-[11px] text-amber-300/80">
-                          Category: {latestRequest.reason_category} · Submitted{' '}
+                          Category: {formatProReasonCategory(latestRequest.reason_category)} · Submitted{' '}
                           {formatShortDate(latestRequest.created_at)}
                         </div>
                       </div>
@@ -553,7 +555,7 @@ export default function PricingPage({
 
                       {latestRequest && latestRequest.status !== 'pending' && (
                         <div className="text-[11px] text-zinc-400">
-                          Previous request ({latestRequest.reason_category}):{' '}
+                          Previous request ({formatProReasonCategory(latestRequest.reason_category)}):{' '}
                           <span className="font-semibold uppercase text-zinc-200">
                             {latestRequest.status}
                           </span>

@@ -1,5 +1,9 @@
 import crypto from 'node:crypto';
 import jwt from 'jsonwebtoken';
+import {
+  ensureBillingAndAdminTables,
+  getEffectivePlan,
+} from '../billing/planService.js';
 
 const TOKEN_PREFIX = 'v1';
 const STATE_PURPOSE = 'github_oauth';
@@ -222,4 +226,49 @@ export async function getUserGithubAccessToken(pool, userId) {
   } catch {
     return null;
   }
+}
+
+/**
+ * Middleware enforcing an active Pro (or Admin) plan before initiating GitHub OAuth connect.
+ */
+export function createGithubConnectProGuard({
+  dbPool,
+  ensureBillingFn = ensureBillingAndAdminTables,
+  getEffectivePlanFn = getEffectivePlan,
+} = {}) {
+  return async function requireProForGithubConnect(req, res, next) {
+    if (!req.user?.id) {
+      return res.status(401).json({ error: 'Authentication required' });
+    }
+
+    try {
+      const resolvedPool = dbPool || (await import('../../config/db.js')).default;
+      await ensureBillingFn(resolvedPool);
+
+      const { rows } = await resolvedPool.query(
+        `SELECT id, role, plan, plan_status, plan_expires_at, pro_expires_at, deleted_at
+         FROM users
+         WHERE id = $1
+         LIMIT 1`,
+        [req.user.id]
+      );
+      const user = rows[0] || null;
+      if (!user || user.deleted_at) {
+        return res.status(401).json({ error: 'User account not found' });
+      }
+
+      if (getEffectivePlanFn(user) !== 'pro') {
+        return res.status(403).json({
+          error: 'Upgrade to ShipCheck Pro to connect GitHub for Private GitHub Repository Audits.',
+          code: 'PRO_REQUIRED',
+          requiredPlan: 'pro',
+          feature: 'private_repos',
+        });
+      }
+
+      return next();
+    } catch (err) {
+      return next(err);
+    }
+  };
 }

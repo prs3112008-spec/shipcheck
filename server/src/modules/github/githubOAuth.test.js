@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   buildGithubAuthorizeUrl,
+  createGithubConnectProGuard,
   decryptGithubToken,
   encryptGithubToken,
   mapGithubReposResponse,
@@ -77,4 +78,109 @@ test('buildGithubAuthorizeUrl and mapGithubReposResponse construct clean OAuth U
       htmlUrl: 'https://github.com/acme/private-api',
     },
   ]);
+});
+
+test('createGithubConnectProGuard returns 403 PRO_REQUIRED for Free users and permits Pro/Admin', async () => {
+  const makeRes = () => ({
+    statusCode: 200,
+    body: null,
+    status(c) {
+      this.statusCode = c;
+      return this;
+    },
+    json(p) {
+      this.body = p;
+      return this;
+    },
+  });
+
+  const freePool = {
+    async query(sql) {
+      if (String(sql).includes('FROM users')) {
+        return {
+          rows: [
+            {
+              id: 'u-free',
+              role: 'user',
+              plan: 'free',
+              plan_status: 'active',
+              pro_expires_at: null,
+              deleted_at: null,
+            },
+          ],
+        };
+      }
+      return { rows: [] };
+    },
+  };
+
+  const guardFree = createGithubConnectProGuard({ dbPool: freePool, ensureBillingFn: async () => {} });
+  const resFree = makeRes();
+  let nextFree = false;
+  await guardFree({ user: { id: 'u-free' } }, resFree, () => {
+    nextFree = true;
+  });
+  assert.equal(nextFree, false);
+  assert.equal(resFree.statusCode, 403);
+  assert.equal(resFree.body.code, 'PRO_REQUIRED');
+  assert.equal(resFree.body.feature, 'private_repos');
+
+  const proPool = {
+    async query(sql) {
+      if (String(sql).includes('FROM users')) {
+        return {
+          rows: [
+            {
+              id: 'u-pro',
+              role: 'user',
+              plan: 'pro',
+              plan_status: 'active',
+              pro_expires_at: '2099-01-01T00:00:00.000Z',
+              deleted_at: null,
+            },
+          ],
+        };
+      }
+      return { rows: [] };
+    },
+  };
+
+  const guardPro = createGithubConnectProGuard({ dbPool: proPool, ensureBillingFn: async () => {} });
+  const resPro = makeRes();
+  let nextPro = false;
+  await guardPro({ user: { id: 'u-pro' } }, resPro, () => {
+    nextPro = true;
+  });
+  assert.equal(nextPro, true);
+
+  const adminPool = {
+    async query(sql) {
+      if (String(sql).includes('FROM users')) {
+        return {
+          rows: [
+            {
+              id: 'u-admin',
+              role: 'admin',
+              plan: 'free',
+              plan_status: 'active',
+              pro_expires_at: null,
+              deleted_at: null,
+            },
+          ],
+        };
+      }
+      return { rows: [] };
+    },
+  };
+
+  const guardAdmin = createGithubConnectProGuard({
+    dbPool: adminPool,
+    ensureBillingFn: async () => {},
+  });
+  const resAdmin = makeRes();
+  let nextAdmin = false;
+  await guardAdmin({ user: { id: 'u-admin' } }, resAdmin, () => {
+    nextAdmin = true;
+  });
+  assert.equal(nextAdmin, true);
 });

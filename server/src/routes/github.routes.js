@@ -6,6 +6,7 @@ import { buildPrAuditCommentMarkdown } from '../modules/github/prCommentBot.js';
 import {
   buildGithubAuthorizeUrl,
   buildGithubRedirectUri,
+  createGithubConnectProGuard,
   decryptGithubToken,
   encryptGithubToken,
   ensureGithubUserColumns,
@@ -17,6 +18,7 @@ import {
 } from '../modules/github/githubOAuth.js';
 
 const router = Router();
+const requireProForGithubConnect = createGithubConnectProGuard({ dbPool: pool });
 
 // GET /api/github/status
 router.get('/status', authenticate, async (req, res, next) => {
@@ -44,7 +46,7 @@ router.get('/status', authenticate, async (req, res, next) => {
 });
 
 // GET /api/github/connect
-router.get('/connect', authenticate, async (req, res, next) => {
+router.get('/connect', authenticate, requireProForGithubConnect, async (req, res, next) => {
   try {
     const { configured, clientId } = getGithubOAuthConfig();
     if (!configured) {

@@ -19,3 +19,20 @@ export const FEATURE_LABELS = {
 export function getFriendlyFeatureLabel(featureKey) {
   return FEATURE_LABELS[String(featureKey || '').trim()] || 'ShipCheck Pro Feature';
 }
+
+export const PRO_REASON_CATEGORY_LABELS = {
+  beta_tester: 'Beta Tester',
+  recruiter_review: 'Recruiter Review',
+  open_source: 'Open-Source Project',
+  commercial_inquiry: 'Commercial Inquiry',
+};
+
+export function formatProReasonCategory(category) {
+  const key = String(category || '').trim().toLowerCase();
+  if (PRO_REASON_CATEGORY_LABELS[key]) {
+    return PRO_REASON_CATEGORY_LABELS[key];
+  }
+  return key
+    ? key.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase())
+    : 'General';
+}
