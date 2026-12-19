@@ -263,6 +263,22 @@ export default function LandingPageView({
                   Copy-ready AI Editor Fix Prompts
                 </span>
               </div>
+
+              <div className="rounded-xl bg-emerald-950/30 border border-emerald-500/25 px-3.5 py-2.5 inline-flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+                <span className="text-emerald-200 font-medium">
+                  Free during Beta — Unlock Pro via Referral or Invite Code
+                </span>
+                <a
+                  href="/pricing"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    onNavigate('/pricing');
+                  }}
+                  className="text-emerald-400 hover:text-emerald-300 font-semibold underline cursor-pointer"
+                >
+                  See Plans &amp; Beta Unlocks →
+                </a>
+              </div>
             </div>
 
             {/* Interactive Product Preview Card */}

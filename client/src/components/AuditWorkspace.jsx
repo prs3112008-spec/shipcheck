@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ShieldCheck,
   ShieldAlert,
@@ -574,6 +574,7 @@ export default function AuditWorkspace({
     avatarUrl: null,
   });
   const [githubStatusLoading, setGithubStatusLoading] = useState(true);
+  const [githubLoadError, setGithubLoadError] = useState('');
   const [githubConnecting, setGithubConnecting] = useState(false);
   const [githubDisconnecting, setGithubDisconnecting] = useState(false);
   const [githubRepos, setGithubRepos] = useState([]);
@@ -802,6 +803,49 @@ export default function AuditWorkspace({
   const checkedKeySet = new Set(checkedFindingKeys);
   const projectedSummary = computeProjectedReadiness(activeScan, checkedKeySet);
 
+  const loadGithubStatusAndRepos = useCallback(async (isActiveFn = () => true) => {
+    setGithubStatusLoading(true);
+    setGithubLoadError('');
+    try {
+      const statusData = await apiRequest('/api/github/status');
+      if (!isActiveFn()) return;
+
+      const nextStatus = {
+        configured: Boolean(statusData?.configured),
+        connected: Boolean(statusData?.connected),
+        username: statusData?.username || null,
+        avatarUrl: statusData?.avatarUrl || null,
+      };
+      setGithubStatus(nextStatus);
+
+      if (nextStatus.connected) {
+        setGithubReposLoading(true);
+        try {
+          const reposData = await apiRequest('/api/github/repos');
+          if (isActiveFn()) {
+            setGithubRepos(Array.isArray(reposData?.repos) ? reposData.repos : []);
+          }
+        } catch (repoErr) {
+          if (isActiveFn()) {
+            setGithubNotice({
+              type: 'error',
+              text: repoErr.message || 'Unable to load your GitHub repositories.',
+              retryable: true,
+            });
+          }
+        } finally {
+          if (isActiveFn()) setGithubReposLoading(false);
+        }
+      }
+    } catch (err) {
+      if (isActiveFn()) {
+        setGithubLoadError(err?.message || 'Unable to check GitHub connection');
+      }
+    } finally {
+      if (isActiveFn()) setGithubStatusLoading(false);
+    }
+  }, []);
+
   useEffect(() => {
     let active = true;
 
@@ -841,45 +885,7 @@ export default function AuditWorkspace({
       }
     }
 
-    async function loadGithubStatusAndRepos() {
-      try {
-        const statusData = await apiRequest('/api/github/status');
-        if (!active) return;
-
-        const nextStatus = {
-          configured: Boolean(statusData?.configured),
-          connected: Boolean(statusData?.connected),
-          username: statusData?.username || null,
-          avatarUrl: statusData?.avatarUrl || null,
-        };
-        setGithubStatus(nextStatus);
-
-        if (nextStatus.connected) {
-          setGithubReposLoading(true);
-          try {
-            const reposData = await apiRequest('/api/github/repos');
-            if (active) {
-              setGithubRepos(Array.isArray(reposData?.repos) ? reposData.repos : []);
-            }
-          } catch (repoErr) {
-            if (active) {
-              setGithubNotice({
-                type: 'error',
-                text: repoErr.message || 'Could not load your GitHub repositories.',
-              });
-            }
-          } finally {
-            if (active) setGithubReposLoading(false);
-          }
-        }
-      } catch {
-        // Ignore GitHub status probe errors on mount cleanly
-      } finally {
-        if (active) setGithubStatusLoading(false);
-      }
-    }
-
-    loadGithubStatusAndRepos();
+    Promise.resolve().then(() => loadGithubStatusAndRepos(() => active));
 
     Promise.all([apiRequest('/api/projects'), apiRequest('/api/scans')])
       .then(async ([projData, scanData]) => {
@@ -919,7 +925,7 @@ export default function AuditWorkspace({
       active = false;
       projectLoadAbortRef.current?.abort();
     };
-  }, [prefillProject?.project_name]);
+  }, [prefillProject?.project_name, loadGithubStatusAndRepos]);
 
   function activateScan(scan) {
     setActiveScan(scan);
@@ -3255,6 +3261,19 @@ export default function AuditWorkspace({
                     Disconnect
                   </button>
                 </div>
+              ) : githubLoadError ? (
+                <div className="inline-flex flex-wrap items-center gap-2 rounded-lg bg-amber-950/40 border border-amber-500/30 px-2.5 py-1 text-[11px] text-amber-200">
+                  <span>Unable to check GitHub connection</span>
+                  <button
+                    type="button"
+                    onClick={() => loadGithubStatusAndRepos()}
+                    disabled={githubStatusLoading}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/40 text-[10px] font-semibold text-amber-100 transition cursor-pointer disabled:opacity-60"
+                  >
+                    {githubStatusLoading && <Loader2 className="w-2.5 h-2.5 animate-spin" />}
+                    Retry
+                  </button>
+                </div>
               ) : (
                 <button
                   type="button"
@@ -3266,9 +3285,11 @@ export default function AuditWorkspace({
                     <Loader2 className="w-3 h-3 animate-spin text-emerald-400" />
                   )}
                   {!isFreePlan && githubConnecting ? 'Redirecting...' : 'Connect GitHub (Private Repos)'}
-                  <span className="text-[9px] font-mono uppercase px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
-                    Pro
-                  </span>
+                  {isFreePlan && (
+                    <span className="text-[9px] font-mono uppercase px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                      Pro
+                    </span>
+                  )}
                 </button>
               )}
             </div>
@@ -3283,14 +3304,28 @@ export default function AuditWorkspace({
                 }`}
               >
                 <span>{githubNotice.text}</span>
-                <button
-                  type="button"
-                  onClick={() => setGithubNotice(null)}
-                  aria-label="Dismiss GitHub status notice"
-                  className="text-current opacity-70 hover:opacity-100 cursor-pointer shrink-0"
-                >
-                  <X className="w-3 h-3" />
-                </button>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {githubNotice.retryable && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setGithubNotice(null);
+                        loadGithubStatusAndRepos();
+                      }}
+                      className="px-2 py-0.5 rounded bg-red-900/50 hover:bg-red-800/60 border border-red-700 text-[10px] font-semibold text-red-100 cursor-pointer"
+                    >
+                      Retry
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setGithubNotice(null)}
+                    aria-label="Dismiss GitHub status notice"
+                    className="text-current opacity-70 hover:opacity-100 cursor-pointer shrink-0"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                </div>
               </div>
             )}
 

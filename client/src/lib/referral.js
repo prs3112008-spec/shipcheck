@@ -32,8 +32,8 @@ export function setStoredPendingReferral(code) {
   return sanitized;
 }
 
-export function capturePendingReferralFromLocation() {
-  if (typeof window === 'undefined') return '';
+export function capturePendingReferralFromLocation({ isAuthenticated = false } = {}) {
+  if (typeof window === 'undefined' || isAuthenticated) return '';
   const params = new URLSearchParams(window.location.search);
   const fromQuery = sanitizeReferralCode(params.get('ref'));
   if (fromQuery) {

@@ -38,15 +38,19 @@ export async function apiRequest(path, { method = 'GET', body, isFormData = fals
   const data = await response.json().catch(() => ({}));
 
   if (!response.ok) {
-    if (
-      response.status === 401 &&
-      token &&
-      !path.startsWith('/api/auth/login') &&
-      !path.startsWith('/api/auth/register') &&
-      !path.startsWith('/api/auth/change-password') &&
-      !path.startsWith('/api/auth/account')
-    ) {
-      setStoredToken('');
+    const isCredentialChallengeRoute =
+      path.startsWith('/api/auth/login') ||
+      path.startsWith('/api/auth/register') ||
+      path.startsWith('/api/auth/google') ||
+      path.startsWith('/api/auth/forgot-password') ||
+      path.startsWith('/api/auth/reset-password') ||
+      path.startsWith('/api/auth/change-password') ||
+      path.startsWith('/api/auth/account');
+
+    if (response.status === 401 && !isCredentialChallengeRoute) {
+      if (token) {
+        setStoredToken('');
+      }
       if (typeof window !== 'undefined') {
         window.dispatchEvent(
           new CustomEvent('shipcheck:auth-expired', {

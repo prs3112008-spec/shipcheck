@@ -201,6 +201,8 @@ export default function AdminDashboard({
   const isAdmin = billing?.role === 'admin';
   const [activeTab, setActiveTab] = useState('users');
   const [loading, setLoading] = useState(isAdmin);
+  const [refreshing, setRefreshing] = useState(false);
+  const [loadingUsers, setLoadingUsers] = useState(false);
   const [error, setError] = useState('');
   const [actionStatus, setActionStatus] = useState('');
 
@@ -256,17 +258,16 @@ export default function AdminDashboard({
   const [savingSettings, setSavingSettings] = useState(false);
   const [busyRowId, setBusyRowId] = useState('');
 
-  const fetchAllAdminData = useCallback(
-    async ({
-      query = searchTerm,
-      plan = planFilter,
-      status = statusFilter,
-      reqStatus = requestFilter,
-      refStatus = referralFilter,
-      logPage = auditPage,
-    } = {}) => {
+  const loadOverview = useCallback(async () => {
+    if (!isAdmin) return;
+    const overviewData = await apiRequest('/api/admin/overview');
+    setOverview(overviewData);
+  }, [isAdmin]);
+
+  const loadUsers = useCallback(
+    async ({ query = searchTerm, plan = planFilter, status = statusFilter } = {}) => {
       if (!isAdmin) return;
-      setLoading(true);
+      setLoadingUsers(true);
       setError('');
       try {
         const params = new URLSearchParams({
@@ -274,31 +275,55 @@ export default function AdminDashboard({
           plan,
           status,
         });
-        const [
-          overviewData,
-          usersData,
-          codesData,
-          requestsData,
-          referralsData,
-          settingsData,
-          abuseData,
-          logsData,
-        ] = await Promise.all([
-          apiRequest('/api/admin/overview'),
-          apiRequest(`/api/admin/users?${params.toString()}`),
-          apiRequest('/api/admin/beta-codes'),
-          apiRequest(`/api/admin/pro-requests?status=${encodeURIComponent(reqStatus)}`),
-          apiRequest(`/api/admin/referrals?status=${encodeURIComponent(refStatus)}`),
-          apiRequest('/api/admin/settings'),
-          apiRequest('/api/admin/abuse'),
-          apiRequest(`/api/admin/audit-logs?page=${logPage}&limit=50`),
-        ]);
-
-        setOverview(overviewData);
+        const usersData = await apiRequest(`/api/admin/users?${params.toString()}`);
         const loadedUsers = Array.isArray(usersData?.users) ? usersData.users : [];
         setUsers(loadedUsers);
+        setSelectedUser((prev) => {
+          if (!prev) return null;
+          return loadedUsers.find((u) => u.id === prev.id) || null;
+        });
+      } catch (err) {
+        setError(err.message || 'Failed to load users.');
+        throw err;
+      } finally {
+        setLoadingUsers(false);
+      }
+    },
+    [isAdmin, searchTerm, planFilter, statusFilter]
+  );
+
+  const loadGrowthTab = useCallback(
+    async ({ reqStatus = requestFilter } = {}) => {
+      if (!isAdmin) return;
+      setLoading(true);
+      setError('');
+      try {
+        const [codesData, requestsData] = await Promise.all([
+          apiRequest('/api/admin/beta-codes'),
+          apiRequest(`/api/admin/pro-requests?status=${encodeURIComponent(reqStatus)}`),
+        ]);
         setBetaCodes(Array.isArray(codesData?.codes) ? codesData.codes : []);
         setProRequests(Array.isArray(requestsData?.requests) ? requestsData.requests : []);
+      } catch (err) {
+        setError(err.message || 'Failed to load codes and requests.');
+        throw err;
+      } finally {
+        setLoading(false);
+      }
+    },
+    [isAdmin, requestFilter]
+  );
+
+  const loadReferralsTab = useCallback(
+    async ({ refStatus = referralFilter } = {}) => {
+      if (!isAdmin) return;
+      setLoading(true);
+      setError('');
+      try {
+        const [referralsData, settingsData] = await Promise.all([
+          apiRequest(`/api/admin/referrals?status=${encodeURIComponent(refStatus)}`),
+          apiRequest('/api/admin/settings'),
+        ]);
         setReferrals(Array.isArray(referralsData?.referrals) ? referralsData.referrals : []);
         if (settingsData?.settings) {
           setSettingsForm({
@@ -312,22 +337,93 @@ export default function AdminDashboard({
             ),
           });
         }
-        setAbuseEvents(Array.isArray(abuseData?.events) ? abuseData.events : []);
-        setAuditLogs(Array.isArray(logsData?.logs) ? logsData.logs : []);
-        setAuditTotal(Number(logsData?.total ?? 0));
-
-        setSelectedUser((prev) => {
-          if (!prev) return null;
-          return loadedUsers.find((u) => u.id === prev.id) || null;
-        });
       } catch (err) {
-        setError(err.message || 'Failed to load admin console data.');
+        setError(err.message || 'Failed to load referrals and settings.');
+        throw err;
       } finally {
         setLoading(false);
       }
     },
-    [isAdmin, searchTerm, planFilter, statusFilter, requestFilter, referralFilter, auditPage]
+    [isAdmin, referralFilter]
   );
+
+  const loadAuditTab = useCallback(
+    async ({ logPage = auditPage } = {}) => {
+      if (!isAdmin) return;
+      setLoading(true);
+      setError('');
+      try {
+        const logsData = await apiRequest(`/api/admin/audit-logs?page=${logPage}&limit=50`);
+        setAuditLogs(Array.isArray(logsData?.logs) ? logsData.logs : []);
+        setAuditTotal(Number(logsData?.total ?? 0));
+      } catch (err) {
+        setError(err.message || 'Failed to load audit logs.');
+        throw err;
+      } finally {
+        setLoading(false);
+      }
+    },
+    [isAdmin, auditPage]
+  );
+
+  const loadSystemTab = useCallback(async () => {
+    if (!isAdmin) return;
+    setLoading(true);
+    setError('');
+    try {
+      const [overviewData, abuseData] = await Promise.all([
+        apiRequest('/api/admin/overview'),
+        apiRequest('/api/admin/abuse'),
+      ]);
+      setOverview(overviewData);
+      setAbuseEvents(Array.isArray(abuseData?.events) ? abuseData.events : []);
+    } catch (err) {
+      setError(err.message || 'Failed to load system & abuse telemetry.');
+      throw err;
+    } finally {
+      setLoading(false);
+    }
+  }, [isAdmin]);
+
+  async function handleRefresh() {
+    if (!isAdmin || refreshing) return;
+    setRefreshing(true);
+    setError('');
+    try {
+      await loadOverview();
+      if (activeTab === 'users') {
+        await loadUsers();
+      } else if (activeTab === 'growth') {
+        await loadGrowthTab();
+      } else if (activeTab === 'referrals') {
+        await loadReferralsTab();
+      } else if (activeTab === 'audit') {
+        await loadAuditTab();
+      } else if (activeTab === 'system') {
+        await loadSystemTab();
+      }
+      setError('');
+    } catch (err) {
+      setError(err.message || 'Failed to refresh admin console.');
+    } finally {
+      setRefreshing(false);
+    }
+  }
+
+  function handleTabSelect(nextTab) {
+    setActiveTab(nextTab);
+    if (nextTab === 'users') {
+      loadUsers().catch(() => {});
+    } else if (nextTab === 'growth') {
+      loadGrowthTab().catch(() => {});
+    } else if (nextTab === 'referrals') {
+      loadReferralsTab().catch(() => {});
+    } else if (nextTab === 'audit') {
+      loadAuditTab().catch(() => {});
+    } else if (nextTab === 'system') {
+      loadSystemTab().catch(() => {});
+    }
+  }
 
   useEffect(() => {
     if (!isAdmin) return undefined;
@@ -336,47 +432,13 @@ export default function AdminDashboard({
     Promise.all([
       apiRequest('/api/admin/overview'),
       apiRequest('/api/admin/users?search=&plan=all&status=all'),
-      apiRequest('/api/admin/beta-codes'),
-      apiRequest('/api/admin/pro-requests?status=all'),
-      apiRequest('/api/admin/referrals?status=all'),
-      apiRequest('/api/admin/settings'),
-      apiRequest('/api/admin/abuse'),
-      apiRequest('/api/admin/audit-logs?page=1&limit=50'),
     ])
-      .then(
-        ([
-          overviewData,
-          usersData,
-          codesData,
-          requestsData,
-          referralsData,
-          settingsData,
-          abuseData,
-          logsData,
-        ]) => {
-          if (!active) return;
-          setOverview(overviewData);
-          setUsers(Array.isArray(usersData?.users) ? usersData.users : []);
-          setBetaCodes(Array.isArray(codesData?.codes) ? codesData.codes : []);
-          setProRequests(Array.isArray(requestsData?.requests) ? requestsData.requests : []);
-          setReferrals(Array.isArray(referralsData?.referrals) ? referralsData.referrals : []);
-          if (settingsData?.settings) {
-            setSettingsForm({
-              referral_required_count: Number(settingsData.settings.referral_required_count ?? 3),
-              referral_reward_days: Number(settingsData.settings.referral_reward_days ?? 30),
-              referral_referee_trial_days: Number(
-                settingsData.settings.referral_referee_trial_days ?? 7
-              ),
-              referral_max_stacked_days: Number(
-                settingsData.settings.referral_max_stacked_days ?? 180
-              ),
-            });
-          }
-          setAbuseEvents(Array.isArray(abuseData?.events) ? abuseData.events : []);
-          setAuditLogs(Array.isArray(logsData?.logs) ? logsData.logs : []);
-          setAuditTotal(Number(logsData?.total ?? 0));
-        }
-      )
+      .then(([overviewData, usersData]) => {
+        if (!active) return;
+        setOverview(overviewData);
+        setUsers(Array.isArray(usersData?.users) ? usersData.users : []);
+        setError('');
+      })
       .catch((err) => {
         if (active) setError(err.message || 'Failed to load admin telemetry.');
       })
@@ -423,7 +485,7 @@ export default function AdminDashboard({
       const statusMsg =
         (resData && typeof resData.message === 'string' && resData.message) || fallbackMessage;
       setActionStatus(statusMsg);
-      await fetchAllAdminData();
+      await Promise.all([loadOverview(), loadUsers()]);
       if (typeof onBillingChanged === 'function') {
         await onBillingChanged();
       }
@@ -514,7 +576,7 @@ export default function AdminDashboard({
       setNewCodeMaxUses('');
       setNewCodeExpiresAt('');
       setNewCodeNote('');
-      await fetchAllAdminData();
+      await Promise.all([loadOverview(), loadGrowthTab()]);
     } catch (err) {
       setError(err.message || 'Failed to create beta code.');
     } finally {
@@ -534,7 +596,7 @@ export default function AdminDashboard({
       setActionStatus(
         `${codeRow.code} marked ${!codeRow.is_active ? 'active' : 'inactive'}.`
       );
-      await fetchAllAdminData();
+      await Promise.all([loadOverview(), loadGrowthTab()]);
     } catch (err) {
       setError(err.message || 'Failed to update beta code.');
     } finally {
@@ -563,7 +625,7 @@ export default function AdminDashboard({
           ? `Approved ${reqRow.email} for ${days}d Pro.`
           : `Rejected Pro request from ${reqRow.email}.`
       );
-      await fetchAllAdminData();
+      await Promise.all([loadOverview(), loadGrowthTab()]);
     } catch (err) {
       setError(err.message || 'Failed to resolve Pro access request.');
     } finally {
@@ -586,7 +648,7 @@ export default function AdminDashboard({
           ? `Approved referral for ${refRow.referee_email}.`
           : `Revoked referral for ${refRow.referee_email}.`
       );
-      await fetchAllAdminData();
+      await Promise.all([loadOverview(), loadReferralsTab()]);
     } catch (err) {
       setError(err.message || 'Failed to update referral.');
     } finally {
@@ -611,7 +673,7 @@ export default function AdminDashboard({
         },
       });
       setActionStatus('Saved live referral program thresholds.');
-      await fetchAllAdminData();
+      await loadReferralsTab();
     } catch (err) {
       setError(err.message || 'Failed to save referral settings.');
     } finally {
@@ -631,7 +693,7 @@ export default function AdminDashboard({
 
   function handleSearchSubmit(e) {
     e.preventDefault();
-    fetchAllAdminData({ query: searchTerm, plan: planFilter, status: statusFilter });
+    loadUsers({ query: searchTerm, plan: planFilter, status: statusFilter }).catch(() => {});
   }
 
   if (!isAdmin) {
@@ -710,12 +772,16 @@ export default function AdminDashboard({
           <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
-              onClick={() => fetchAllAdminData()}
-              disabled={loading}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-xs font-medium text-zinc-200 cursor-pointer disabled:opacity-60"
+              onClick={handleRefresh}
+              disabled={refreshing || loading || loadingUsers}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-xs font-medium text-zinc-200 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
             >
-              <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-              <span className="hidden sm:inline">Refresh</span>
+              <RefreshCw
+                className={`w-3.5 h-3.5 ${refreshing || loading || loadingUsers ? 'animate-spin' : ''}`}
+              />
+              <span className="hidden sm:inline">
+                {refreshing ? 'Refreshing...' : 'Refresh'}
+              </span>
             </button>
             <button
               type="button"
@@ -742,7 +808,12 @@ export default function AdminDashboard({
           <div className="bg-zinc-900 border border-zinc-800 rounded-xl p-3.5">
             <div className="text-[11px] text-zinc-500 uppercase tracking-wider">Pro Accounts</div>
             <div className="mt-1 text-xl font-bold text-emerald-400">{overview?.users?.pro ?? '—'}</div>
-            <div className="text-[11px] text-zinc-400">{overview?.users?.free ?? 0} free</div>
+            <div className="text-[11px] text-zinc-400">
+              {overview?.users?.free ?? 0} free
+              {overview?.users?.proSuspended
+                ? ` · ${overview.users.proSuspended} suspended Pro`
+                : ''}
+            </div>
           </div>
           <div className="bg-zinc-900 border border-zinc-800 rounded-xl p-3.5">
             <div className="text-[11px] text-zinc-500 uppercase tracking-wider">Pro Requests</div>
@@ -801,7 +872,7 @@ export default function AdminDashboard({
               <button
                 key={key}
                 type="button"
-                onClick={() => setActiveTab(key)}
+                onClick={() => handleTabSelect(key)}
                 className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-t-lg text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer border-b-2 transition ${
                   active
                     ? 'border-emerald-400 text-emerald-300 bg-zinc-900'
@@ -828,7 +899,7 @@ export default function AdminDashboard({
                   type="text"
                   value={searchTerm}
                   onChange={(e) => setSearchTerm(e.target.value)}
-                  placeholder="Search email or name..."
+                  placeholder="Search email, name, or ref code..."
                   className="w-full pl-9 pr-3 py-1.5 rounded-lg bg-zinc-950 border border-zinc-800 text-xs text-zinc-100 focus:outline-none focus:border-emerald-500"
                 />
               </div>
@@ -837,7 +908,7 @@ export default function AdminDashboard({
                 onChange={(e) => {
                   const next = e.target.value;
                   setPlanFilter(next);
-                  fetchAllAdminData({ plan: next });
+                  loadUsers({ plan: next }).catch(() => {});
                 }}
                 className="px-3 py-1.5 rounded-lg bg-zinc-950 border border-zinc-800 text-xs text-zinc-200"
               >
@@ -851,7 +922,7 @@ export default function AdminDashboard({
                 onChange={(e) => {
                   const next = e.target.value;
                   setStatusFilter(next);
-                  fetchAllAdminData({ status: next });
+                  loadUsers({ status: next }).catch(() => {});
                 }}
                 className="px-3 py-1.5 rounded-lg bg-zinc-950 border border-zinc-800 text-xs text-zinc-200"
               >
@@ -862,9 +933,11 @@ export default function AdminDashboard({
               </select>
               <button
                 type="submit"
-                className="px-3.5 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-zinc-950 text-xs font-semibold cursor-pointer"
+                disabled={loadingUsers}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-zinc-950 text-xs font-semibold cursor-pointer disabled:opacity-60"
               >
-                Filter
+                {loadingUsers && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                {loadingUsers ? 'Filtering...' : 'Filter'}
               </button>
             </form>
 
@@ -881,7 +954,13 @@ export default function AdminDashboard({
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-zinc-800/70">
-                    {users.length === 0 ? (
+                    {loadingUsers && users.length === 0 ? (
+                      <tr>
+                        <td colSpan={5} className="py-8 text-center text-zinc-500">
+                          Loading users...
+                        </td>
+                      </tr>
+                    ) : users.length === 0 ? (
                       <tr>
                         <td colSpan={5} className="py-8 text-center text-zinc-500">
                           {loading ? 'Loading users...' : 'No matching users found.'}
@@ -1146,7 +1225,7 @@ export default function AdminDashboard({
                   onChange={(e) => {
                     const next = e.target.value;
                     setRequestFilter(next);
-                    fetchAllAdminData({ reqStatus: next });
+                    loadGrowthTab({ reqStatus: next }).catch(() => {});
                   }}
                   className="px-3 py-1.5 rounded-lg bg-zinc-950 border border-zinc-800 text-xs text-zinc-200"
                 >
@@ -1346,7 +1425,7 @@ export default function AdminDashboard({
                   onChange={(e) => {
                     const next = e.target.value;
                     setReferralFilter(next);
-                    fetchAllAdminData({ refStatus: next });
+                    loadReferralsTab({ refStatus: next }).catch(() => {});
                   }}
                   className="px-3 py-1.5 rounded-lg bg-zinc-950 border border-zinc-800 text-xs text-zinc-200"
                 >
@@ -1472,7 +1551,7 @@ export default function AdminDashboard({
                   onClick={() => {
                     const nextPage = Math.max(1, auditPage - 1);
                     setAuditPage(nextPage);
-                    fetchAllAdminData({ logPage: nextPage });
+                    loadAuditTab({ logPage: nextPage }).catch(() => {});
                   }}
                   className="px-3 py-1 rounded bg-zinc-800 hover:bg-zinc-700 disabled:opacity-40 cursor-pointer"
                 >
@@ -1487,7 +1566,7 @@ export default function AdminDashboard({
                   onClick={() => {
                     const nextPage = auditPage + 1;
                     setAuditPage(nextPage);
-                    fetchAllAdminData({ logPage: nextPage });
+                    loadAuditTab({ logPage: nextPage }).catch(() => {});
                   }}
                   className="px-3 py-1 rounded bg-zinc-800 hover:bg-zinc-700 disabled:opacity-40 cursor-pointer"
                 >

@@ -44,6 +44,7 @@ import GoogleSignInButton from './components/GoogleSignInButton';
 
 const STATIC_ROUTES = new Set(['/terms', '/privacy', '/privacy-policy', '/about', '/docs']);
 const WORKSPACE_ROUTES = new Set(['/', '/audit', '/history', '/blueprint']);
+const SUPPORT_EMAIL = String(import.meta.env.VITE_SUPPORT_EMAIL || '').trim();
 
 function normalizePathname(pathname) {
   if (!pathname) return '/';
@@ -171,7 +172,7 @@ export default function App() {
   const initialResetToken = getInitialResetToken();
   const initialHasRef = getInitialHasRefParam();
   const [pendingReferral, setPendingReferral] = useState(() =>
-    capturePendingReferralFromLocation()
+    capturePendingReferralFromLocation({ isAuthenticated: Boolean(getStoredToken()) })
   );
   const [suspendedInfo, setSuspendedInfo] = useState(null);
   const [currentPath, setCurrentPath] = useState(() =>
@@ -234,7 +235,9 @@ export default function App() {
       : 'landing'
   ); // 'landing' | 'auth' | 'sample'
   const [authView, setAuthView] = useState(initialResetToken ? 'reset' : 'auth'); // 'auth' | 'reset' | 'sample'
-  const [authMode, setAuthMode] = useState(initialHasRef ? 'register' : 'login'); // 'login' | 'register'
+  const [authMode, setAuthMode] = useState(
+    initialHasRef || pendingReferral ? 'register' : 'login'
+  ); // 'login' | 'register'
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -411,13 +414,25 @@ export default function App() {
       });
     }
 
+    function handleStorageChange(event) {
+      if (event.key === 'shipcheck_token' && !event.newValue) {
+        setUser(null);
+        setBilling(null);
+        setSuspendedInfo(null);
+        setUnauthView('auth');
+        setAuthView('auth');
+      }
+    }
+
     window.addEventListener('shipcheck:auth-expired', handleAuthExpired);
     window.addEventListener('shipcheck:upgrade-required', handleUpgradeRequired);
     window.addEventListener('shipcheck:account-suspended', handleAccountSuspended);
+    window.addEventListener('storage', handleStorageChange);
     return () => {
       window.removeEventListener('shipcheck:auth-expired', handleAuthExpired);
       window.removeEventListener('shipcheck:upgrade-required', handleUpgradeRequired);
       window.removeEventListener('shipcheck:account-suspended', handleAccountSuspended);
+      window.removeEventListener('storage', handleStorageChange);
     };
   }, [publicSlug, certificateToken]);
 
@@ -497,7 +512,7 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [mobileMenuOpen]);
 
-  function navigateTo(path, { defaultAuthMode = 'login' } = {}) {
+  function navigateTo(path, { defaultAuthMode } = {}) {
     if (typeof window === 'undefined') return;
     const normalized = normalizePathname(path);
     setMobileMenuOpen(false);
@@ -517,7 +532,7 @@ export default function App() {
     ) {
       setUnauthView('auth');
       setAuthView('auth');
-      setAuthMode(defaultAuthMode);
+      setAuthMode(defaultAuthMode || (pendingReferral ? 'register' : 'login'));
     }
     if (normalized === '/history') {
       setActiveTab('audit');
@@ -841,14 +856,6 @@ export default function App() {
                 Ship<span className="text-emerald-400">Check</span>
               </span>
             </div>
-            <button
-              type="button"
-              onClick={handleLogout}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 text-xs font-medium text-zinc-200 transition cursor-pointer"
-            >
-              <LogOut className="w-3.5 h-3.5" />
-              Sign Out
-            </button>
           </div>
         </header>
 
@@ -895,14 +902,19 @@ export default function App() {
                 className="text-emerald-400 hover:text-emerald-300 underline"
               >
                 Contact page
-              </a>{' '}
-              or email{' '}
-              <a
-                href="mailto:prs3112008@gmail.com"
-                className="text-emerald-400 hover:text-emerald-300 underline font-mono"
-              >
-                prs3112008@gmail.com
               </a>
+              {SUPPORT_EMAIL ? (
+                <>
+                  {' '}
+                  or email{' '}
+                  <a
+                    href={`mailto:${SUPPORT_EMAIL}`}
+                    className="text-emerald-400 hover:text-emerald-300 underline font-mono"
+                  >
+                    {SUPPORT_EMAIL}
+                  </a>
+                </>
+              ) : null}
               .
             </p>
 
@@ -1239,9 +1251,31 @@ export default function App() {
                   <div className="flex items-start gap-2 min-w-0">
                     <Gift className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
                     <span className="leading-relaxed break-words">
-                      Invited via referral code{' '}
-                      <strong className="font-mono text-emerald-300">{pendingReferral}</strong> —
-                      complete signup to unlock your 7-day Pro trial.
+                      {authMode === 'register' ? (
+                        <>
+                          Invited via referral code{' '}
+                          <strong className="font-mono text-emerald-300">{pendingReferral}</strong>{' '}
+                          — complete signup to unlock your 7-day Pro trial.
+                        </>
+                      ) : (
+                        <>
+                          Referral code{' '}
+                          <strong className="font-mono text-emerald-300">{pendingReferral}</strong>{' '}
+                          is saved — switch to{' '}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setAuthMode('register');
+                              setAuthError('');
+                              setShowPassword(false);
+                            }}
+                            className="font-semibold text-emerald-300 hover:text-emerald-200 underline cursor-pointer"
+                          >
+                            Create Account
+                          </button>{' '}
+                          to apply it to a new account and unlock your 7-day Pro trial.
+                        </>
+                      )}
                     </span>
                   </div>
                   <button

@@ -236,6 +236,30 @@ export default function StaticPagesView({ activePath, onNavigate, onBackHome, fo
                 error leaks, bounded load performance, and SEO/copy polish.
               </p>
             </section>
+
+            <section className="space-y-2">
+              <h2 className="text-sm font-semibold text-zinc-100">
+                3. Free During Beta — Unlock via Referral or Invite Code
+              </h2>
+              <p className="text-xs text-zinc-300 leading-relaxed">
+                Core security, secret, dependency, and passive live audits are permanently free.
+                During Beta, full Pro capabilities (private GitHub repos, bounded 50-connection load
+                testing, AI Reachability Verifier, SARIF/SBOM exports, and scheduled drift
+                monitoring) can be unlocked with zero checkout friction by referring fellow builders
+                or redeeming a Beta invite code on the{' '}
+                <a
+                  href="/pricing"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    onNavigate('/pricing');
+                  }}
+                  className="text-emerald-400 hover:text-emerald-300 underline font-medium"
+                >
+                  Pricing &amp; Beta Unlocks
+                </a>{' '}
+                page.
+              </p>
+            </section>
           </article>
         )}
 

@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import pool from '../config/db.js';
 import { authenticate } from '../middleware/auth.js';
+import { githubLimiter } from '../middleware/rateLimiter.js';
 import { buildPrAuditCommentMarkdown } from '../modules/github/prCommentBot.js';
 import {
   buildGithubAuthorizeUrl,
@@ -21,7 +22,7 @@ const router = Router();
 const requireProForGithubConnect = createGithubConnectProGuard({ dbPool: pool });
 
 // GET /api/github/status
-router.get('/status', authenticate, async (req, res, next) => {
+router.get('/status', authenticate, githubLimiter, async (req, res, next) => {
   try {
     await ensureGithubUserColumns(pool);
     const { configured } = getGithubOAuthConfig();
@@ -46,7 +47,7 @@ router.get('/status', authenticate, async (req, res, next) => {
 });
 
 // GET /api/github/connect
-router.get('/connect', authenticate, requireProForGithubConnect, async (req, res, next) => {
+router.get('/connect', authenticate, githubLimiter, requireProForGithubConnect, async (req, res, next) => {
   try {
     const { configured, clientId } = getGithubOAuthConfig();
     if (!configured) {
@@ -168,7 +169,7 @@ router.get('/callback', async (req, res) => {
 });
 
 // GET /api/github/repos
-router.get('/repos', authenticate, async (req, res, next) => {
+router.get('/repos', authenticate, githubLimiter, async (req, res, next) => {
   try {
     await ensureGithubUserColumns(pool);
 
@@ -230,7 +231,7 @@ router.get('/repos', authenticate, async (req, res, next) => {
 });
 
 // DELETE /api/github/disconnect
-router.delete('/disconnect', authenticate, async (req, res, next) => {
+router.delete('/disconnect', authenticate, githubLimiter, async (req, res, next) => {
   try {
     await ensureGithubUserColumns(pool);
 
@@ -254,7 +255,7 @@ router.delete('/disconnect', authenticate, async (req, res, next) => {
 const prPreviewUuidSchema = z.string().uuid('Invalid UUID format');
 
 // POST /api/github/pr-preview
-router.post('/pr-preview', authenticate, async (req, res, next) => {
+router.post('/pr-preview', authenticate, githubLimiter, async (req, res, next) => {
   const rawScanId = typeof req.body?.scanId === 'string' ? req.body.scanId.trim() : '';
   const rawProjectId = typeof req.body?.projectId === 'string' ? req.body.projectId.trim() : '';
   const rawMinScore = req.body?.minScore;
