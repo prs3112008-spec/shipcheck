@@ -5,6 +5,7 @@ import pool from '../config/db.js';
 import { authenticate, isUserSuspended } from '../middleware/auth.js';
 import { requireAdmin } from '../middleware/planGuard.js';
 import {
+  applyAdminPlanChange,
   ensureBillingAndAdminTables,
   getCurrentPeriodKey,
   getEffectivePlan,
@@ -19,31 +20,19 @@ import { sendPasswordResetEmail } from '../modules/notifications/emailNotifier.j
 const router = Router();
 const uuidParamSchema = z.string().uuid('Invalid ID format');
 
-const legacyOrExtendedPlanSchema = z.object({
+const planUpdateSchema = z.object({
   plan: z.enum(['free', 'pro']).optional(),
-  mode: z.enum(['timed', 'permanent', 'free']).optional(),
+  mode: z.enum(['set_timed', 'extend_timed', 'exact_date', 'permanent', 'free', 'timed']).optional(),
   planStatus: z.enum(['active', 'trialing', 'past_due', 'canceled']).optional(),
-  expiresAt: z.string().datetime().nullable().optional(),
-  days: z.coerce.number().int().min(1).max(730).optional(),
+  expiresAt: z.string().nullable().optional(),
+  expires_at: z.string().nullable().optional(),
+  days: z.preprocess(
+    (v) => (v === '' || v === null || v === undefined ? undefined : v),
+    z.coerce.number().int().min(1, 'Days must be at least 1').max(3650, 'Days must be 3650 or fewer').optional()
+  ),
   permanent: z.boolean().optional(),
-  reason: z.string().trim().max(500).optional(),
+  reason: z.string().trim().min(1, 'Reason is required for plan changes').max(500),
 });
-
-const postPlanSchema = z
-  .object({
-    mode: z.enum(['timed', 'permanent', 'free']),
-    days: z.coerce.number().int().min(1).max(730).optional(),
-    reason: z.string().trim().min(3, 'Reason must be at least 3 characters').max(500),
-  })
-  .superRefine((data, ctx) => {
-    if (data.mode === 'timed' && !data.days) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        path: ['days'],
-        message: 'Number of days is required for timed Pro grants.',
-      });
-    }
-  });
 
 const suspendSchema = z.object({
   reason: z.string().trim().min(3, 'Suspension reason is required (min 3 chars)').max(500),
@@ -518,14 +507,13 @@ router.post('/users/:id/revoke-api-keys', async (req, res, next) => {
   }
 });
 
-async function handlePlanChange(req, res, next, { requireReason = false } = {}) {
+async function handlePlanChange(req, res, next) {
   const idCheck = uuidParamSchema.safeParse(req.params.id);
   if (!idCheck.success) {
     return res.status(400).json({ error: 'Invalid user ID format' });
   }
 
-  const schema = requireReason ? postPlanSchema : legacyOrExtendedPlanSchema;
-  const parsed = schema.safeParse(req.body || {});
+  const parsed = planUpdateSchema.safeParse(req.body || {});
   if (!parsed.success) {
     return res.status(400).json({
       error: parsed.error.issues[0]?.message || 'Validation failed',
@@ -534,137 +522,31 @@ async function handlePlanChange(req, res, next, { requireReason = false } = {}) 
   }
 
   try {
-    await ensureBillingAndAdminTables(pool);
-    const targetRes = await pool.query(
-      'SELECT id, email, role, plan, pro_expires_at, plan_expires_at FROM users WHERE id = $1 LIMIT 1',
-      [idCheck.data]
-    );
-    const existing = targetRes.rows[0];
-    if (!existing) {
-      return res.status(404).json({ error: 'User not found' });
-    }
+    const result = await applyAdminPlanChange(pool, {
+      targetUserId: idCheck.data,
+      adminId: req.adminUser.id,
+      payload: parsed.data,
+    });
 
-    const data = parsed.data;
-    const mode =
-      data.mode ||
-      (data.plan === 'free'
-        ? 'free'
-        : data.permanent || (data.plan === 'pro' && !data.days && data.expiresAt === undefined)
-          ? 'permanent'
-          : data.days
-            ? 'timed'
-            : data.expiresAt
-              ? 'explicit_date'
-              : 'free');
-
-    let updated;
-    if (mode === 'timed') {
-      const days = Number(data.days || 30);
-      const granted = await grantTimedPro(pool, idCheck.data, days, { maxStackedDays: null });
-      const { rows } = await pool.query(
-        `SELECT id, email, full_name, role, auth_provider, (password_hash IS NOT NULL) AS has_password,
-                plan, plan_status, plan_expires_at, pro_expires_at, referral_code,
-                suspended_at, suspended_until, suspended_reason, deleted_at, token_version, created_at
-         FROM users WHERE id = $1`,
-        [idCheck.data]
-      );
-      updated = rows[0];
-
-      await recordAdminAuditLog(pool, {
-        adminId: req.adminUser.id,
-        targetUserId: idCheck.data,
-        action: 'update_user_plan',
-        reason: data.reason || `Granted ${days}d timed Pro`,
-        metadata: {
-          mode: 'timed',
-          days,
-          preservedPermanent: granted.preservedPermanent,
-          proExpiresAt: updated?.pro_expires_at ?? null,
-        },
-      });
-    } else if (mode === 'permanent') {
-      const { rows } = await pool.query(
-        `UPDATE users
-         SET plan = 'pro',
-             plan_status = 'active',
-             pro_expires_at = NULL,
-             plan_expires_at = NULL
-         WHERE id = $1
-         RETURNING id, email, full_name, role, auth_provider, (password_hash IS NOT NULL) AS has_password,
-                   plan, plan_status, plan_expires_at, pro_expires_at, referral_code,
-                   suspended_at, suspended_until, suspended_reason, deleted_at, token_version, created_at`,
-        [idCheck.data]
-      );
-      updated = rows[0];
-
-      await recordAdminAuditLog(pool, {
-        adminId: req.adminUser.id,
-        targetUserId: idCheck.data,
-        action: 'update_user_plan',
-        reason: data.reason || 'Granted permanent Pro',
-        metadata: { mode: 'permanent', proExpiresAt: null },
-      });
-    } else if (mode === 'explicit_date') {
-      const resolvedStatus = data.planStatus || 'active';
-      const resolvedExpiry = data.expiresAt || null;
-      const { rows } = await pool.query(
-        `UPDATE users
-         SET plan = $1,
-             plan_status = $2,
-             pro_expires_at = $3,
-             plan_expires_at = $3
-         WHERE id = $4
-         RETURNING id, email, full_name, role, auth_provider, (password_hash IS NOT NULL) AS has_password,
-                   plan, plan_status, plan_expires_at, pro_expires_at, referral_code,
-                   suspended_at, suspended_until, suspended_reason, deleted_at, token_version, created_at`,
-        [data.plan || 'pro', resolvedStatus, resolvedExpiry, idCheck.data]
-      );
-      updated = rows[0];
-
-      await recordAdminAuditLog(pool, {
-        adminId: req.adminUser.id,
-        targetUserId: idCheck.data,
-        action: 'update_user_plan',
-        reason: data.reason || 'Updated plan expiry',
-        metadata: { plan: updated.plan, planStatus: resolvedStatus, expiresAt: resolvedExpiry },
-      });
-    } else {
-      const { rows } = await pool.query(
-        `UPDATE users
-         SET plan = 'free',
-             plan_status = $1,
-             pro_expires_at = NULL,
-             plan_expires_at = NULL
-         WHERE id = $2
-         RETURNING id, email, full_name, role, auth_provider, (password_hash IS NOT NULL) AS has_password,
-                   plan, plan_status, plan_expires_at, pro_expires_at, referral_code,
-                   suspended_at, suspended_until, suspended_reason, deleted_at, token_version, created_at`,
-        [data.planStatus || 'active', idCheck.data]
-      );
-      updated = rows[0];
-
-      await recordAdminAuditLog(pool, {
-        adminId: req.adminUser.id,
-        targetUserId: idCheck.data,
-        action: 'update_user_plan',
-        reason: data.reason || 'Revoked Pro to Free',
-        metadata: { mode: 'free', previousPlan: existing.plan },
-      });
-    }
-
-    return res.status(200).json({ user: formatAdminUserRow(updated) });
+    return res.status(200).json({
+      user: formatAdminUserRow(result.updatedUser),
+      previousPlan: result.previousPlan,
+      previousExpiresAt: result.previousExpiresAt,
+      newPlan: result.newPlan,
+      newExpiresAt: result.newExpiresAt,
+      message: result.message,
+    });
   } catch (err) {
+    if (err?.statusCode) {
+      return res.status(err.statusCode).json({ error: err.message });
+    }
     return next(err);
   }
 }
 
 // POST /api/admin/users/:id/plan & PATCH /api/admin/users/:id/plan
-router.post('/users/:id/plan', (req, res, next) =>
-  handlePlanChange(req, res, next, { requireReason: true })
-);
-router.patch('/users/:id/plan', (req, res, next) =>
-  handlePlanChange(req, res, next, { requireReason: false })
-);
+router.post('/users/:id/plan', handlePlanChange);
+router.patch('/users/:id/plan', handlePlanChange);
 
 // POST /api/admin/users/:id/send-password-reset
 router.post('/users/:id/send-password-reset', async (req, res, next) => {

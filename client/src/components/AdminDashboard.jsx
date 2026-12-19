@@ -61,6 +61,128 @@ function formatShortDate(iso) {
   });
 }
 
+function pluralize(n, singular, plural = `${singular}s`) {
+  return Number(n) === 1 ? singular : plural;
+}
+
+function toLocalDateTimeInputValue(dateObj) {
+  const d = dateObj instanceof Date ? dateObj : new Date(dateObj);
+  if (Number.isNaN(d.getTime())) return '';
+  const pad = (val) => String(val).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+function formatPlanLabel(plan, expiresAt, isPermanent = false) {
+  if (String(plan || '').toLowerCase() !== 'pro') return 'FREE';
+  if (isPermanent || !expiresAt) return 'PRO (Permanent)';
+  return `PRO (Expires ${formatShortDate(expiresAt)})`;
+}
+
+function computePlanPreview(userRow, { mode, days, exactDateStr, nowMs }) {
+  if (!userRow) return null;
+  const isPermCurrent = userRow.role === 'admin' || userRow.isPermanentPro || (userRow.effectivePlan === 'pro' && !userRow.proExpiresAt);
+  const currentLabel = formatPlanLabel(userRow.effectivePlan, userRow.proExpiresAt, isPermCurrent);
+
+  let newLabel = 'FREE';
+  let invalid = false;
+
+  if (mode === 'free') {
+    newLabel = 'FREE';
+  } else if (mode === 'permanent') {
+    newLabel = 'PRO (Permanent — No expiry)';
+  } else if (mode === 'set_timed') {
+    const n = Number(days);
+    if (!Number.isInteger(n) || n < 1 || n > 3650) {
+      newLabel = 'Enter valid days (1–3650)';
+      invalid = true;
+    } else {
+      const nextIso = new Date(nowMs + n * 86_400_000).toISOString();
+      newLabel = `PRO (Expires ${formatShortDate(nextIso)})`;
+    }
+  } else if (mode === 'extend_timed') {
+    if (isPermCurrent) {
+      newLabel = 'PRO (Permanent — preserved)';
+    } else {
+      const n = Number(days);
+      if (!Number.isInteger(n) || n < 1 || n > 3650) {
+        newLabel = 'Enter valid days (1–3650)';
+        invalid = true;
+      } else {
+        const existingMs = userRow.proExpiresAt ? new Date(userRow.proExpiresAt).getTime() : 0;
+        const baseMs = Number.isFinite(existingMs) && existingMs > nowMs ? existingMs : nowMs;
+        const nextIso = new Date(baseMs + n * 86_400_000).toISOString();
+        newLabel = `PRO (Expires ${formatShortDate(nextIso)})`;
+      }
+    }
+  } else if (mode === 'exact_date') {
+    const parsed = exactDateStr ? new Date(exactDateStr) : null;
+    if (!parsed || Number.isNaN(parsed.getTime())) {
+      newLabel = 'Pick a future expiration date';
+      invalid = true;
+    } else if (parsed.getTime() <= nowMs) {
+      newLabel = 'Invalid — date must be in the future';
+      invalid = true;
+    } else {
+      newLabel = `PRO (Expires ${formatShortDate(parsed.toISOString())})`;
+    }
+  }
+
+  return { currentLabel, newLabel, invalid };
+}
+
+function summarizeAuditMetadata(log) {
+  const m = log?.metadata;
+  if (!m || typeof m !== 'object') return null;
+
+  if (log.action === 'update_user_plan') {
+    if (m.previousPlan || m.newPlan) {
+      const prevLabel =
+        String(m.previousPlan || 'free').toLowerCase() === 'pro'
+          ? m.previousExpiresAt
+            ? `PRO (${formatShortDate(m.previousExpiresAt)})`
+            : 'PRO (Permanent)'
+          : 'FREE';
+      const nextLabel =
+        String(m.newPlan || 'free').toLowerCase() === 'pro'
+          ? m.newExpiresAt
+            ? `PRO (${formatShortDate(m.newExpiresAt)})`
+            : 'PRO (Permanent)'
+          : 'FREE';
+      const modeTag = m.mode ? ` · ${m.mode}${m.days ? ` (${m.days}d)` : ''}` : '';
+      return `${prevLabel} → ${nextLabel}${modeTag}`;
+    }
+    const legacyPlan = m.plan ? String(m.plan).toUpperCase() : 'PLAN';
+    const legacyExp = m.expiresAt ? `until ${formatShortDate(m.expiresAt)}` : 'Permanent';
+    return `${legacyPlan} (${legacyExp})`;
+  }
+
+  if (log.action === 'beta_code_created' || log.action === 'beta_code_updated') {
+    return `${m.code || 'Code'}${m.duration_days ? ` · ${m.duration_days}d Pro` : ''}${m.max_uses ? ` · max ${m.max_uses}` : ''}`;
+  }
+  if (log.action === 'pro_request_resolved') {
+    return `${m.decision || 'resolved'}${m.daysGranted ? ` · ${m.daysGranted}d Pro` : ''}${m.category ? ` · ${m.category}` : ''}`;
+  }
+  if (log.action === 'user_suspended') {
+    return m.suspendedUntil ? `Until ${formatDate(m.suspendedUntil)}` : 'Indefinite suspension';
+  }
+  if (log.action === 'user_sessions_revoked') {
+    return m.tokenVersion ? `Session version v${m.tokenVersion}` : null;
+  }
+  if (log.action === 'user_api_keys_revoked') {
+    return typeof m.revokedCount === 'number' ? `Revoked ${m.revokedCount} API ${pluralize(m.revokedCount, 'key')}` : null;
+  }
+  if (log.action === 'user_permanently_deleted') {
+    return m.deletedEmail ? `Deleted ${m.deletedEmail}` : null;
+  }
+  if (log.action === 'approve_referral') {
+    return `${m.previousStatus || ''} → ${m.nextStatus || ''}${m.rewardedReferrer ? ' · referrer rewarded' : ''}`;
+  }
+  if (log.action === 'reset_user_quota' && m.periodKey) {
+    return `Billing period ${m.periodKey}`;
+  }
+  return null;
+}
+
 function formatUptime(seconds) {
   const s = Math.max(0, Number(seconds || 0));
   const h = Math.floor(s / 3600);
@@ -106,9 +228,12 @@ export default function AdminDashboard({
 
   // User Actions Modal state
   const [selectedUser, setSelectedUser] = useState(null);
-  const [modalBusy, setModalBusy] = useState(false);
-  const [planMode, setPlanMode] = useState('timed');
+  const [busyAction, setBusyAction] = useState('');
+  const [modalError, setModalError] = useState('');
+  const [previewNowMs, setPreviewNowMs] = useState(0);
+  const [planMode, setPlanMode] = useState('set_timed');
   const [planDays, setPlanDays] = useState('30');
+  const [planExactDate, setPlanExactDate] = useState('');
   const [planReason, setPlanReason] = useState('');
   const [suspendReason, setSuspendReason] = useState('');
   const [suspendUntil, setSuspendUntil] = useState('');
@@ -264,50 +389,85 @@ export default function AdminDashboard({
   }, [isAdmin]);
 
   function openUserActions(userRow) {
+    const now = Date.now();
     setSelectedUser(userRow);
-    setPlanMode(userRow.isPermanentPro ? 'permanent' : userRow.effectivePlan === 'pro' ? 'timed' : 'timed');
+    setPreviewNowMs(now);
+    const defaultMode =
+      userRow.isPermanentPro || userRow.role === 'admin' ? 'permanent' : 'set_timed';
+    setPlanMode(defaultMode);
     setPlanDays('30');
+    setPlanExactDate(toLocalDateTimeInputValue(new Date(now + 30 * 86_400_000)));
     setPlanReason('');
     setSuspendReason(userRow.suspendedReason || '');
     setSuspendUntil('');
     setActionReason('');
     setDeleteConfirmText('');
-    setError('');
+    setModalError('');
   }
 
-  async function runUserModalAction(fn, successMessage) {
-    if (!selectedUser || modalBusy) return;
-    setModalBusy(true);
+  function closeUserModal() {
+    if (busyAction) return;
+    setSelectedUser(null);
+    setModalError('');
+  }
+
+  async function runUserModalAction(actionKey, fn, fallbackMessage) {
+    if (!selectedUser || busyAction) return;
+    setBusyAction(actionKey);
+    setModalError('');
     setError('');
     setActionStatus('');
     try {
-      await fn();
-      setActionStatus(successMessage);
+      const resData = await fn();
+      const statusMsg =
+        (resData && typeof resData.message === 'string' && resData.message) || fallbackMessage;
+      setActionStatus(statusMsg);
       await fetchAllAdminData();
       if (typeof onBillingChanged === 'function') {
         await onBillingChanged();
       }
+      if (actionKey === 'hard_delete') {
+        setSelectedUser(null);
+      }
     } catch (err) {
-      setError(err.message || 'Admin action failed.');
+      setModalError(err.message || 'Admin action failed.');
     } finally {
-      setModalBusy(false);
+      setBusyAction('');
     }
   }
 
   async function handlePlanSubmit(e) {
     e.preventDefault();
     if (!selectedUser) return;
+    setPreviewNowMs(Date.now());
+
+    const body = {
+      mode: planMode,
+      reason: planReason.trim(),
+    };
+    if (planMode === 'set_timed' || planMode === 'extend_timed') {
+      body.days = Number(planDays || 0);
+    } else if (planMode === 'exact_date') {
+      if (!planExactDate) {
+        setModalError('Please choose an expiration date and time.');
+        return;
+      }
+      const parsed = new Date(planExactDate);
+      if (Number.isNaN(parsed.getTime())) {
+        setModalError('Invalid expiration date format.');
+        return;
+      }
+      body.expiresAt = parsed.toISOString();
+    }
+
     await runUserModalAction(
+      'plan',
       () =>
         apiRequest(`/api/admin/users/${selectedUser.id}/plan`, {
           method: 'POST',
-          body: {
-            mode: planMode,
-            ...(planMode === 'timed' ? { days: Number(planDays || 30) } : {}),
-            reason: planReason.trim(),
-          },
+          body,
         }),
-      `Updated plan for ${selectedUser.email} (${planMode}).`
+      `Updated plan for ${selectedUser.email}.`
     );
   }
 
@@ -316,6 +476,7 @@ export default function AdminDashboard({
     if (!selectedUser) return;
     const untilIso = suspendUntil ? new Date(suspendUntil).toISOString() : null;
     await runUserModalAction(
+      'suspend',
       () =>
         apiRequest(`/api/admin/users/${selectedUser.id}/suspend`, {
           method: 'POST',
@@ -510,6 +671,22 @@ export default function AdminDashboard({
   }
 
   const totalAuditPages = Math.max(1, Math.ceil(auditTotal / 50));
+  const isAnyModalBusy = Boolean(busyAction);
+  const isSelfSelected = Boolean(
+    selectedUser &&
+      ((billing?.userId && selectedUser.id === billing.userId) ||
+        (billing?.email &&
+          selectedUser.email &&
+          selectedUser.email.toLowerCase() === billing.email.toLowerCase()))
+  );
+  const planPreview = selectedUser
+    ? computePlanPreview(selectedUser, {
+        mode: planMode,
+        days: planDays,
+        exactDateStr: planExactDate,
+        nowMs: previewNowMs,
+      })
+    : null;
 
   return (
     <div className="min-h-screen bg-zinc-950 text-zinc-100 flex flex-col">
@@ -769,10 +946,13 @@ export default function AdminDashboard({
                           </td>
                           <td className="py-3 px-4 align-top text-[11px] text-zinc-400">
                             <div>
-                              {u.scanCount} scans · {u.projectCount} projects
+                              {u.scanCount} {pluralize(u.scanCount, 'scan')} · {u.projectCount}{' '}
+                              {pluralize(u.projectCount, 'project')}
                             </div>
                             <div className="text-zinc-500">
-                              Month: {u.usage?.scans_used ?? 0} scans, {u.usage?.load_tests_used ?? 0} load
+                              Month: {u.usage?.scans_used ?? 0}{' '}
+                              {pluralize(u.usage?.scans_used ?? 0, 'scan')},{' '}
+                              {u.usage?.load_tests_used ?? 0} load
                             </div>
                             <div className="text-zinc-500">Last: {formatDate(u.lastActivityAt)}</div>
                           </td>
@@ -805,54 +985,73 @@ export default function AdminDashboard({
                   Codes grant timed Pro access atomically when redeemed in user Settings.
                 </p>
               </div>
-              <form onSubmit={handleCreateBetaCode} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3">
-                <input
-                  type="text"
-                  required
-                  value={newCode}
-                  onChange={(e) => setNewCode(e.target.value.toUpperCase())}
-                  placeholder="BETA-LAUNCH-30"
-                  className="px-3 py-2 rounded-lg bg-zinc-950 border border-zinc-800 text-xs font-mono text-zinc-100 uppercase"
-                />
-                <input
-                  type="number"
-                  min={1}
-                  max={365}
-                  required
-                  value={newCodeDays}
-                  onChange={(e) => setNewCodeDays(e.target.value)}
-                  placeholder="Days (30)"
-                  className="px-3 py-2 rounded-lg bg-zinc-950 border border-zinc-800 text-xs text-zinc-100"
-                />
-                <input
-                  type="number"
-                  min={1}
-                  value={newCodeMaxUses}
-                  onChange={(e) => setNewCodeMaxUses(e.target.value)}
-                  placeholder="Max uses (blank = ∞)"
-                  className="px-3 py-2 rounded-lg bg-zinc-950 border border-zinc-800 text-xs text-zinc-100"
-                />
-                <input
-                  type="datetime-local"
-                  value={newCodeExpiresAt}
-                  onChange={(e) => setNewCodeExpiresAt(e.target.value)}
-                  className="px-3 py-2 rounded-lg bg-zinc-950 border border-zinc-800 text-xs text-zinc-100"
-                />
-                <input
-                  type="text"
-                  value={newCodeNote}
-                  onChange={(e) => setNewCodeNote(e.target.value)}
-                  placeholder="Optional note (e.g. Recruiter batch)"
-                  className="px-3 py-2 rounded-lg bg-zinc-950 border border-zinc-800 text-xs text-zinc-100"
-                />
-                <button
-                  type="submit"
-                  disabled={creatingCode}
-                  className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-zinc-950 text-xs font-semibold cursor-pointer disabled:opacity-60"
-                >
-                  {creatingCode && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                  Create Code
-                </button>
+              <form onSubmit={handleCreateBetaCode} className="space-y-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 text-xs">
+                  <label className="space-y-1 block">
+                    <span className="text-zinc-400 font-medium block">Code</span>
+                    <input
+                      type="text"
+                      required
+                      value={newCode}
+                      onChange={(e) => setNewCode(e.target.value.toUpperCase())}
+                      placeholder="BETA-LAUNCH-30"
+                      className="w-full px-3 py-2 rounded-lg bg-zinc-950 border border-zinc-800 text-xs font-mono text-zinc-100 uppercase"
+                    />
+                  </label>
+                  <label className="space-y-1 block">
+                    <span className="text-zinc-400 font-medium block">Duration (days)</span>
+                    <input
+                      type="number"
+                      min={1}
+                      max={365}
+                      required
+                      value={newCodeDays}
+                      onChange={(e) => setNewCodeDays(e.target.value)}
+                      placeholder="30"
+                      className="w-full px-3 py-2 rounded-lg bg-zinc-950 border border-zinc-800 text-xs text-zinc-100"
+                    />
+                  </label>
+                  <label className="space-y-1 block">
+                    <span className="text-zinc-400 font-medium block">Max uses</span>
+                    <input
+                      type="number"
+                      min={1}
+                      value={newCodeMaxUses}
+                      onChange={(e) => setNewCodeMaxUses(e.target.value)}
+                      placeholder="Blank = unlimited"
+                      className="w-full px-3 py-2 rounded-lg bg-zinc-950 border border-zinc-800 text-xs text-zinc-100"
+                    />
+                  </label>
+                  <label className="space-y-1 block">
+                    <span className="text-zinc-400 font-medium block">Expires (optional)</span>
+                    <input
+                      type="datetime-local"
+                      value={newCodeExpiresAt}
+                      onChange={(e) => setNewCodeExpiresAt(e.target.value)}
+                      className="w-full px-3 py-2 rounded-lg bg-zinc-950 border border-zinc-800 text-xs text-zinc-100"
+                    />
+                  </label>
+                  <label className="space-y-1 block sm:col-span-2 lg:col-span-1">
+                    <span className="text-zinc-400 font-medium block">Note</span>
+                    <input
+                      type="text"
+                      value={newCodeNote}
+                      onChange={(e) => setNewCodeNote(e.target.value)}
+                      placeholder="e.g. Recruiter batch"
+                      className="w-full px-3 py-2 rounded-lg bg-zinc-950 border border-zinc-800 text-xs text-zinc-100"
+                    />
+                  </label>
+                </div>
+                <div className="flex justify-end">
+                  <button
+                    type="submit"
+                    disabled={creatingCode}
+                    className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-zinc-950 text-xs font-semibold cursor-pointer disabled:opacity-60"
+                  >
+                    {creatingCode && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                    {creatingCode ? 'Creating...' : 'Create Code'}
+                  </button>
+                </div>
               </form>
 
               <div className="overflow-x-auto border border-zinc-800 rounded-lg">
@@ -864,7 +1063,7 @@ export default function AdminDashboard({
                       <th className="py-2.5 px-3">Uses</th>
                       <th className="py-2.5 px-3">Expires</th>
                       <th className="py-2.5 px-3">Note</th>
-                      <th className="py-2.5 px-3 text-right">Status</th>
+                      <th className="py-2.5 px-3 text-right">Actions</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-zinc-800/70">
@@ -878,21 +1077,7 @@ export default function AdminDashboard({
                       betaCodes.map((c) => (
                         <tr key={c.id} className="hover:bg-zinc-800/30">
                           <td className="py-2.5 px-3 font-mono font-semibold text-zinc-100">
-                            <div className="inline-flex items-center gap-2">
-                              <span>{c.code}</span>
-                              <button
-                                type="button"
-                                onClick={() => handleCopyCode(c)}
-                                className="p-1 rounded bg-zinc-800 hover:bg-zinc-700 text-zinc-300 cursor-pointer"
-                                title="Copy invite code"
-                              >
-                                {copiedCodeId === c.id ? (
-                                  <Check className="w-3 h-3 text-emerald-400" />
-                                ) : (
-                                  <Copy className="w-3 h-3" />
-                                )}
-                              </button>
-                            </div>
+                            {c.code}
                           </td>
                           <td className="py-2.5 px-3 text-emerald-300">{c.duration_days}d Pro</td>
                           <td className="py-2.5 px-3 text-zinc-300">
@@ -905,18 +1090,38 @@ export default function AdminDashboard({
                             {c.note || '—'}
                           </td>
                           <td className="py-2.5 px-3 text-right">
-                            <button
-                              type="button"
-                              disabled={busyRowId === c.id}
-                              onClick={() => handleToggleBetaCode(c)}
-                              className={`px-2.5 py-1 rounded text-[11px] font-medium cursor-pointer ${
-                                c.is_active
-                                  ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 hover:bg-emerald-500/25'
-                                  : 'bg-zinc-800 text-zinc-400 hover:bg-zinc-700'
-                              }`}
-                            >
-                              {c.is_active ? 'Active' : 'Inactive'}
-                            </button>
+                            <div className="inline-flex items-center justify-end gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => handleCopyCode(c)}
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded bg-zinc-800 hover:bg-zinc-700 text-zinc-300 text-[11px] cursor-pointer"
+                                title="Copy invite code"
+                              >
+                                {copiedCodeId === c.id ? (
+                                  <>
+                                    <Check className="w-3 h-3 text-emerald-400" />
+                                    <span className="text-emerald-300">Copied</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <Copy className="w-3 h-3" />
+                                    <span>Copy</span>
+                                  </>
+                                )}
+                              </button>
+                              <button
+                                type="button"
+                                disabled={busyRowId === c.id}
+                                onClick={() => handleToggleBetaCode(c)}
+                                className={`px-2.5 py-1 rounded text-[11px] font-medium cursor-pointer ${
+                                  c.is_active
+                                    ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 hover:bg-emerald-500/25'
+                                    : 'bg-zinc-800 text-zinc-400 hover:bg-zinc-700'
+                                }`}
+                              >
+                                {c.is_active ? 'Active' : 'Inactive'}
+                              </button>
+                            </div>
                           </td>
                         </tr>
                       ))
@@ -1322,12 +1527,25 @@ export default function AdminDashboard({
                         <td className="py-2.5 px-3 font-mono text-[11px] text-zinc-300">
                           {log.target_email || log.metadata?.deletedEmail || '—'}
                         </td>
-                        <td className="py-2.5 px-3 text-zinc-300 max-w-md">
-                          {log.reason && <div>{log.reason}</div>}
+                        <td className="py-2.5 px-3 text-zinc-300 max-w-md space-y-1">
+                          {log.reason && <div className="text-zinc-100">{log.reason}</div>}
+                          {(() => {
+                            const summary = summarizeAuditMetadata(log);
+                            return summary ? (
+                              <div className="text-[11px] text-emerald-300/90 font-medium">
+                                {summary}
+                              </div>
+                            ) : null;
+                          })()}
                           {log.metadata && Object.keys(log.metadata).length > 0 && (
-                            <div className="text-[10px] font-mono text-zinc-500 break-all">
-                              {JSON.stringify(log.metadata)}
-                            </div>
+                            <details className="text-[10px] text-zinc-500">
+                              <summary className="cursor-pointer hover:text-zinc-300 select-none inline-block">
+                                Raw metadata
+                              </summary>
+                              <div className="mt-1 font-mono text-zinc-400 break-all bg-zinc-950/70 border border-zinc-800/80 rounded p-1.5">
+                                {JSON.stringify(log.metadata)}
+                              </div>
+                            </details>
                           )}
                         </td>
                       </tr>
@@ -1416,7 +1634,12 @@ export default function AdminDashboard({
 
       {/* USER ACTIONS MODAL */}
       {selectedUser && (
-        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+        <div
+          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) closeUserModal();
+          }}
+        >
           <div className="bg-zinc-900 border border-zinc-800 rounded-2xl max-w-2xl w-full max-h-[90vh] overflow-y-auto p-5 space-y-5 shadow-2xl">
             <div className="flex items-start justify-between gap-3 border-b border-zinc-800 pb-3">
               <div>
@@ -1429,12 +1652,35 @@ export default function AdminDashboard({
               </div>
               <button
                 type="button"
-                onClick={() => setSelectedUser(null)}
-                className="p-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-300 cursor-pointer"
+                disabled={isAnyModalBusy}
+                onClick={closeUserModal}
+                className="p-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-300 cursor-pointer disabled:opacity-40"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
+
+            {isSelfSelected && (
+              <div className="bg-sky-500/10 border border-sky-500/30 text-sky-200 text-xs px-3.5 py-2.5 rounded-xl flex items-center gap-2">
+                <Lock className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                <span>
+                  This is your active admin account — destructive self-actions are disabled.
+                </span>
+              </div>
+            )}
+
+            {modalError && (
+              <div className="bg-rose-500/10 border border-rose-500/30 text-rose-200 text-xs px-3.5 py-2.5 rounded-xl flex items-center justify-between gap-2">
+                <span>{modalError}</span>
+                <button
+                  type="button"
+                  onClick={() => setModalError('')}
+                  className="text-rose-300 hover:text-white cursor-pointer shrink-0"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
 
             {/* 1. Plan Control */}
             <form onSubmit={handlePlanSubmit} className="bg-zinc-950/70 border border-zinc-800 rounded-xl p-4 space-y-3">
@@ -1442,45 +1688,104 @@ export default function AdminDashboard({
                 <Sparkles className="w-3.5 h-3.5 text-emerald-400" />
                 Manage Pro Entitlement
               </div>
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
                 <select
                   value={planMode}
-                  onChange={(e) => setPlanMode(e.target.value)}
-                  className="px-3 py-2 rounded-lg bg-zinc-900 border border-zinc-800 text-zinc-100"
+                  disabled={isAnyModalBusy}
+                  onChange={(e) => {
+                    const nextMode = e.target.value;
+                    setPlanMode(nextMode);
+                    setPreviewNowMs(Date.now());
+                    setModalError('');
+                  }}
+                  className="px-3 py-2 rounded-lg bg-zinc-900 border border-zinc-800 text-zinc-100 disabled:opacity-50"
                 >
-                  <option value="timed">Grant Timed Pro (+Days)</option>
-                  <option value="permanent">Permanent Pro</option>
-                  <option value="free">Revoke to Free</option>
+                  <option value="set_timed">Set Timed Pro (Days from Today)</option>
+                  <option value="extend_timed">Extend Timed Pro (+Days)</option>
+                  <option value="exact_date">Set Exact Expiry Date</option>
+                  <option value="permanent">Grant Permanent Pro</option>
+                  <option value="free" disabled={isSelfSelected}>
+                    Revert to Free{isSelfSelected ? ' (Disabled for self)' : ''}
+                  </option>
                 </select>
-                {planMode === 'timed' && (
+                {(planMode === 'set_timed' || planMode === 'extend_timed') && (
                   <input
                     type="number"
                     min={1}
-                    max={730}
+                    max={3650}
                     required
+                    disabled={isAnyModalBusy}
                     value={planDays}
-                    onChange={(e) => setPlanDays(e.target.value)}
-                    placeholder="Days (e.g. 30)"
-                    className="px-3 py-2 rounded-lg bg-zinc-900 border border-zinc-800 text-zinc-100"
+                    onChange={(e) => {
+                      setPlanDays(e.target.value);
+                      setPreviewNowMs(Date.now());
+                    }}
+                    placeholder="Days (1–3650)"
+                    className="px-3 py-2 rounded-lg bg-zinc-900 border border-zinc-800 text-zinc-100 disabled:opacity-50"
+                  />
+                )}
+                {planMode === 'exact_date' && (
+                  <input
+                    type="datetime-local"
+                    required
+                    disabled={isAnyModalBusy}
+                    value={planExactDate}
+                    onChange={(e) => {
+                      setPlanExactDate(e.target.value);
+                      setPreviewNowMs(Date.now());
+                    }}
+                    className="px-3 py-2 rounded-lg bg-zinc-900 border border-zinc-800 text-zinc-100 disabled:opacity-50"
                   />
                 )}
                 <input
                   type="text"
                   required
+                  disabled={isAnyModalBusy}
                   value={planReason}
                   onChange={(e) => setPlanReason(e.target.value)}
                   placeholder="Reason (required for audit log)"
-                  className={`px-3 py-2 rounded-lg bg-zinc-900 border border-zinc-800 text-zinc-100 ${
-                    planMode === 'timed' ? '' : 'sm:col-span-2'
+                  className={`px-3 py-2 rounded-lg bg-zinc-900 border border-zinc-800 text-zinc-100 disabled:opacity-50 ${
+                    planMode === 'permanent' || planMode === 'free' ? '' : 'sm:col-span-2'
                   }`}
                 />
               </div>
+
+              {planPreview && (
+                <div
+                  className={`text-[11px] px-3 py-2 rounded-lg border ${
+                    planPreview.invalid
+                      ? 'bg-rose-500/10 border-rose-500/30 text-rose-200'
+                      : 'bg-zinc-900/90 border-zinc-800 text-zinc-300'
+                  }`}
+                >
+                  <span className="text-zinc-400">Preview: </span>
+                  <span className="font-medium text-zinc-200">Current: {planPreview.currentLabel}</span>
+                  <span className="mx-1.5 text-zinc-500">→</span>
+                  <span
+                    className={`font-semibold ${
+                      planPreview.invalid
+                        ? 'text-rose-300'
+                        : planMode === 'free'
+                          ? 'text-amber-300'
+                          : 'text-emerald-300'
+                    }`}
+                  >
+                    New: {planPreview.newLabel}
+                  </span>
+                </div>
+              )}
+
               <button
                 type="submit"
-                disabled={modalBusy}
-                className="px-3.5 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-zinc-950 text-xs font-semibold cursor-pointer disabled:opacity-60"
+                disabled={
+                  isAnyModalBusy ||
+                  Boolean(planPreview?.invalid) ||
+                  (isSelfSelected && planMode === 'free')
+                }
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-zinc-950 text-xs font-semibold cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
               >
-                Apply Plan Change
+                {busyAction === 'plan' && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                {busyAction === 'plan' ? 'Applying...' : 'Apply Plan Change'}
               </button>
             </form>
 
@@ -1498,9 +1803,10 @@ export default function AdminDashboard({
                   </div>
                   <button
                     type="button"
-                    disabled={modalBusy}
+                    disabled={isAnyModalBusy}
                     onClick={() =>
                       runUserModalAction(
+                        'reactivate',
                         () =>
                           apiRequest(`/api/admin/users/${selectedUser.id}/reactivate`, {
                             method: 'POST',
@@ -1509,10 +1815,14 @@ export default function AdminDashboard({
                         `Reactivated ${selectedUser.email}.`
                       )
                     }
-                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-200 border border-emerald-500/30 text-xs font-medium cursor-pointer"
+                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-200 border border-emerald-500/30 text-xs font-medium cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                   >
-                    <CheckCircle2 className="w-3.5 h-3.5" />
-                    Reactivate Account
+                    {busyAction === 'reactivate' ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                    )}
+                    {busyAction === 'reactivate' ? 'Reactivating...' : 'Reactivate Account'}
                   </button>
                 </div>
               ) : (
@@ -1521,26 +1831,32 @@ export default function AdminDashboard({
                     <input
                       type="text"
                       required
+                      disabled={isAnyModalBusy || isSelfSelected}
                       value={suspendReason}
                       onChange={(e) => setSuspendReason(e.target.value)}
                       placeholder="Suspension reason (required)"
-                      className="px-3 py-2 rounded-lg bg-zinc-900 border border-zinc-800 text-zinc-100"
+                      className="px-3 py-2 rounded-lg bg-zinc-900 border border-zinc-800 text-zinc-100 disabled:opacity-50"
                     />
                     <input
                       type="datetime-local"
+                      disabled={isAnyModalBusy || isSelfSelected}
                       value={suspendUntil}
                       onChange={(e) => setSuspendUntil(e.target.value)}
                       title="Optional suspension end date"
-                      className="px-3 py-2 rounded-lg bg-zinc-900 border border-zinc-800 text-zinc-100"
+                      className="px-3 py-2 rounded-lg bg-zinc-900 border border-zinc-800 text-zinc-100 disabled:opacity-50"
                     />
                   </div>
                   <button
                     type="submit"
-                    disabled={modalBusy}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 border border-amber-500/30 text-xs font-medium cursor-pointer disabled:opacity-60"
+                    disabled={isAnyModalBusy || isSelfSelected}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 border border-amber-500/30 text-xs font-medium cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                   >
-                    <Ban className="w-3.5 h-3.5" />
-                    Suspend Account & Revoke Sessions
+                    {busyAction === 'suspend' ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Ban className="w-3.5 h-3.5" />
+                    )}
+                    {busyAction === 'suspend' ? 'Suspending...' : 'Suspend Account & Revoke Sessions'}
                   </button>
                 </div>
               )}
@@ -1553,17 +1869,19 @@ export default function AdminDashboard({
               </div>
               <input
                 type="text"
+                disabled={isAnyModalBusy}
                 value={actionReason}
                 onChange={(e) => setActionReason(e.target.value)}
                 placeholder="Optional audit note for quick actions..."
-                className="w-full px-3 py-1.5 rounded-lg bg-zinc-900 border border-zinc-800 text-xs text-zinc-100"
+                className="w-full px-3 py-1.5 rounded-lg bg-zinc-900 border border-zinc-800 text-xs text-zinc-100 disabled:opacity-50"
               />
               <div className="flex flex-wrap gap-2 text-xs">
                 <button
                   type="button"
-                  disabled={modalBusy}
+                  disabled={isAnyModalBusy}
                   onClick={() =>
                     runUserModalAction(
+                      'revoke_sessions',
                       () =>
                         apiRequest(`/api/admin/users/${selectedUser.id}/revoke-sessions`, {
                           method: 'POST',
@@ -1572,16 +1890,21 @@ export default function AdminDashboard({
                       `Revoked all active sessions for ${selectedUser.email}.`
                     )
                   }
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-200 cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-200 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                 >
-                  <LogOut className="w-3.5 h-3.5" />
-                  Revoke Sessions
+                  {busyAction === 'revoke_sessions' ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <LogOut className="w-3.5 h-3.5" />
+                  )}
+                  {busyAction === 'revoke_sessions' ? 'Revoking...' : 'Revoke Sessions'}
                 </button>
                 <button
                   type="button"
-                  disabled={modalBusy}
+                  disabled={isAnyModalBusy}
                   onClick={() =>
                     runUserModalAction(
+                      'revoke_keys',
                       () =>
                         apiRequest(`/api/admin/users/${selectedUser.id}/revoke-api-keys`, {
                           method: 'POST',
@@ -1590,16 +1913,21 @@ export default function AdminDashboard({
                       `Revoked active API keys for ${selectedUser.email}.`
                     )
                   }
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-200 cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-200 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                 >
-                  <KeyRound className="w-3.5 h-3.5" />
-                  Revoke API Keys
+                  {busyAction === 'revoke_keys' ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <KeyRound className="w-3.5 h-3.5" />
+                  )}
+                  {busyAction === 'revoke_keys' ? 'Revoking...' : 'Revoke API Keys'}
                 </button>
                 <button
                   type="button"
-                  disabled={modalBusy}
+                  disabled={isAnyModalBusy}
                   onClick={() =>
                     runUserModalAction(
+                      'reset_quota',
                       () =>
                         apiRequest(`/api/admin/users/${selectedUser.id}/reset-quota`, {
                           method: 'POST',
@@ -1607,14 +1935,18 @@ export default function AdminDashboard({
                       `Reset monthly usage quota for ${selectedUser.email}.`
                     )
                   }
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-200 cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-200 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                 >
-                  <RotateCcw className="w-3.5 h-3.5" />
-                  Reset Quota
+                  {busyAction === 'reset_quota' ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <RotateCcw className="w-3.5 h-3.5" />
+                  )}
+                  {busyAction === 'reset_quota' ? 'Resetting...' : 'Reset Quota'}
                 </button>
                 <button
                   type="button"
-                  disabled={modalBusy || !selectedUser.hasPassword}
+                  disabled={isAnyModalBusy || !selectedUser.hasPassword}
                   title={
                     selectedUser.hasPassword
                       ? 'Send Brevo password reset email'
@@ -1622,6 +1954,7 @@ export default function AdminDashboard({
                   }
                   onClick={() =>
                     runUserModalAction(
+                      'password_reset',
                       () =>
                         apiRequest(`/api/admin/users/${selectedUser.id}/send-password-reset`, {
                           method: 'POST',
@@ -1631,8 +1964,16 @@ export default function AdminDashboard({
                   }
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-200 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                 >
-                  <Mail className="w-3.5 h-3.5" />
-                  {selectedUser.hasPassword ? 'Send Password Reset' : 'Google-Only (No Password)'}
+                  {busyAction === 'password_reset' ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Mail className="w-3.5 h-3.5" />
+                  )}
+                  {busyAction === 'password_reset'
+                    ? 'Sending...'
+                    : selectedUser.hasPassword
+                      ? 'Send Password Reset'
+                      : 'Google-Only (No Password)'}
                 </button>
               </div>
             </div>
@@ -1647,9 +1988,10 @@ export default function AdminDashboard({
                 {!selectedUser.deletedAt && (
                   <button
                     type="button"
-                    disabled={modalBusy}
+                    disabled={isAnyModalBusy || isSelfSelected}
                     onClick={() =>
                       runUserModalAction(
+                        'soft_delete',
                         () =>
                           apiRequest(`/api/admin/users/${selectedUser.id}/soft-delete`, {
                             method: 'POST',
@@ -1658,24 +2000,32 @@ export default function AdminDashboard({
                         `Soft-deleted ${selectedUser.email}.`
                       )
                     }
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 text-rose-200 border border-rose-500/30 cursor-pointer"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 text-rose-200 border border-rose-500/30 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                   >
-                    <Trash2 className="w-3.5 h-3.5" />
-                    Soft Delete Account
+                    {busyAction === 'soft_delete' ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Trash2 className="w-3.5 h-3.5" />
+                    )}
+                    {busyAction === 'soft_delete' ? 'Deleting...' : 'Soft Delete Account'}
                   </button>
                 )}
                 <input
                   type="text"
+                  disabled={isAnyModalBusy || isSelfSelected}
                   value={deleteConfirmText}
                   onChange={(e) => setDeleteConfirmText(e.target.value)}
                   placeholder="Type DELETE for permanent removal"
-                  className="flex-1 min-w-[210px] px-3 py-1.5 rounded-lg bg-zinc-950 border border-rose-500/30 text-zinc-100"
+                  className="flex-1 min-w-[210px] px-3 py-1.5 rounded-lg bg-zinc-950 border border-rose-500/30 text-zinc-100 disabled:opacity-40"
                 />
                 <button
                   type="button"
-                  disabled={modalBusy || deleteConfirmText.trim() !== 'DELETE'}
+                  disabled={
+                    isAnyModalBusy || isSelfSelected || deleteConfirmText.trim() !== 'DELETE'
+                  }
                   onClick={() =>
                     runUserModalAction(
+                      'hard_delete',
                       () =>
                         apiRequest(`/api/admin/users/${selectedUser.id}`, {
                           method: 'DELETE',
@@ -1687,9 +2037,10 @@ export default function AdminDashboard({
                       `Permanently deleted ${selectedUser.email}.`
                     )
                   }
-                  className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-semibold cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-semibold cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                 >
-                  Permanent Delete
+                  {busyAction === 'hard_delete' && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                  {busyAction === 'hard_delete' ? 'Deleting...' : 'Permanent Delete'}
                 </button>
               </div>
             </div>
