@@ -1,5 +1,7 @@
 import { ArrowLeft, BookOpen, Info, Lock, ShieldAlert, Terminal } from 'lucide-react';
 
+const SUPPORT_EMAIL = String(import.meta.env.VITE_SUPPORT_EMAIL || '').trim();
+
 const PAGE_TABS = [
   { path: '/about', label: 'About', Icon: Info },
   { path: '/docs', label: 'Docs', Icon: BookOpen },
@@ -162,6 +164,32 @@ export default function StaticPagesView({ activePath, onNavigate, onBackHome, fo
                   violations.
                 </li>
               </ul>
+              <p className="text-xs text-zinc-400 leading-relaxed pt-1">
+                To report unauthorized scanning or abuse, reach out via the{' '}
+                <a
+                  href="/contact"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    onNavigate('/contact');
+                  }}
+                  className="text-emerald-400 hover:text-emerald-300 underline"
+                >
+                  Contact page
+                </a>
+                {SUPPORT_EMAIL ? (
+                  <>
+                    {' '}
+                    or email{' '}
+                    <a
+                      href={`mailto:${SUPPORT_EMAIL}`}
+                      className="text-emerald-400 hover:text-emerald-300 underline font-mono"
+                    >
+                      {SUPPORT_EMAIL}
+                    </a>
+                  </>
+                ) : null}
+                .
+              </p>
             </section>
           </article>
         )}
@@ -269,7 +297,31 @@ export default function StaticPagesView({ activePath, onNavigate, onBackHome, fo
                 Permanent deletion (via Account Settings or confirmed admin deletion) removes your
                 user record, projects, scan runs, blueprints, API keys, redemptions, Pro requests,
                 and referrals inside a transaction while retaining only non-identifying{' '}
-                <code className="text-zinc-200">admin_audit_logs</code> history.
+                <code className="text-zinc-200">admin_audit_logs</code> history. For privacy or
+                data-deletion questions, reach out via our{' '}
+                <a
+                  href="/contact"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    onNavigate('/contact');
+                  }}
+                  className="text-emerald-400 hover:text-emerald-300 underline"
+                >
+                  Contact page
+                </a>
+                {SUPPORT_EMAIL ? (
+                  <>
+                    {' '}
+                    or email{' '}
+                    <a
+                      href={`mailto:${SUPPORT_EMAIL}`}
+                      className="text-emerald-400 hover:text-emerald-300 underline font-mono"
+                    >
+                      {SUPPORT_EMAIL}
+                    </a>
+                  </>
+                ) : null}
+                .
               </p>
             </section>
           </article>

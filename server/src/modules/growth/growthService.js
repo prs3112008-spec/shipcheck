@@ -4,6 +4,7 @@ import {
   grantTimedPro,
   recordAdminAuditLog,
 } from '../billing/planService.js';
+import { sendReferralRewardUnlockedEmail } from '../notifications/emailNotifier.js';
 
 export const DEFAULT_APP_SETTINGS = {
   referral_required_count: 3,
@@ -300,8 +301,11 @@ export async function maybeRewardReferrer(
   return {
     rewardedReferrer: true,
     rewardDays,
+    requiredCount: required,
     rewardedReferralIds: batchIds,
     pro_expires_at: grantRes.pro_expires_at,
+    preservedPermanent: Boolean(grantRes.preservedPermanent),
+    referrerEmail: grantRes.user?.email || null,
   };
 }
 
@@ -310,7 +314,7 @@ export async function maybeRewardReferrer(
  */
 export async function qualifyReferralOnFirstAudit(
   userId,
-  { pool, grantTimedProFn = grantTimedPro } = {}
+  { pool, grantTimedProFn = grantTimedPro, sendRewardEmailFn = sendReferralRewardUnlockedEmail } = {}
 ) {
   if (!userId || !pool) return { qualified: false };
 
@@ -351,6 +355,17 @@ export async function qualifyReferralOnFirstAudit(
     });
 
     await client.query('COMMIT');
+
+    if (rewardRes.rewardedReferrer && rewardRes.referrerEmail) {
+      void sendRewardEmailFn({
+        toEmail: rewardRes.referrerEmail,
+        daysEarned: rewardRes.rewardDays,
+        proExpiresAt: rewardRes.pro_expires_at,
+        isPermanentPro: rewardRes.preservedPermanent,
+        qualifiedCount: rewardRes.requiredCount,
+      });
+    }
+
     return {
       qualified: true,
       referralId: referral.id,
@@ -476,6 +491,7 @@ export async function approveReferralById({
   adminId,
   reason = 'Approved by admin',
   grantTimedProFn = grantTimedPro,
+  sendRewardEmailFn = sendReferralRewardUnlockedEmail,
 }) {
   await ensureBillingAndAdminTables(pool);
   const client = await pool.connect();
@@ -567,6 +583,17 @@ export async function approveReferralById({
     });
 
     await client.query('COMMIT');
+
+    if (rewardRes.rewardedReferrer && rewardRes.referrerEmail) {
+      void sendRewardEmailFn({
+        toEmail: rewardRes.referrerEmail,
+        daysEarned: rewardRes.rewardDays,
+        proExpiresAt: rewardRes.pro_expires_at,
+        isPermanentPro: rewardRes.preservedPermanent,
+        qualifiedCount: rewardRes.requiredCount,
+      });
+    }
+
     return { ok: true, status: nextStatus, ...rewardRes };
   } catch (err) {
     await client.query('ROLLBACK').catch(() => {});

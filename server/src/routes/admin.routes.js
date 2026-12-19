@@ -19,7 +19,11 @@ import {
   queryAdminUsers,
 } from '../modules/admin/adminService.js';
 import { getAppSettings, approveReferralById } from '../modules/growth/growthService.js';
-import { sendPasswordResetEmail } from '../modules/notifications/emailNotifier.js';
+import {
+  sendAccountStatusEmail,
+  sendPasswordResetEmail,
+  sendProRequestResolvedEmail,
+} from '../modules/notifications/emailNotifier.js';
 
 const router = Router();
 const uuidParamSchema = z.string().uuid('Invalid ID format');
@@ -210,6 +214,13 @@ router.post('/users/:id/suspend', async (req, res, next) => {
       },
     });
 
+    void sendAccountStatusEmail({
+      toEmail: target.email,
+      status: 'suspended',
+      reason: parsed.data.reason,
+      suspendedUntil: rows[0]?.suspended_until || null,
+    });
+
     return res.status(200).json({ ok: true, user: rows[0] });
   } catch (err) {
     if (err?.statusCode) {
@@ -251,6 +262,12 @@ router.post('/users/:id/reactivate', async (req, res, next) => {
       action: 'user_reactivated',
       reason: parsed.data.reason || 'Suspension lifted by admin',
       metadata: {},
+    });
+
+    void sendAccountStatusEmail({
+      toEmail: rows[0].email,
+      status: 'reactivated',
+      reason: parsed.data.reason || '',
     });
 
     return res.status(200).json({ ok: true, user: rows[0] });
@@ -847,6 +864,15 @@ router.post('/pro-requests/:id/resolve', async (req, res, next) => {
     });
 
     await client.query('COMMIT');
+
+    void sendProRequestResolvedEmail({
+      toEmail: requestRow.email,
+      decision,
+      daysGranted: decision === 'approved' ? days : 0,
+      proExpiresAt: grantResult?.pro_expires_at ?? null,
+      adminNote: admin_note || '',
+    });
+
     return res.status(200).json({ request: updatedRows[0], grantResult });
   } catch (err) {
     if (client) {

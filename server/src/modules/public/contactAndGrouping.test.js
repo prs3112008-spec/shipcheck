@@ -58,6 +58,8 @@ test('validateContactSubmission strips HTML tags and enforces length and email b
 });
 
 test('POST /api/public/contact delivers formatted email with replyTo and rate-limits at 5 requests per IP', async () => {
+  const prevSupport = process.env.SUPPORT_EMAIL;
+  process.env.SUPPORT_EMAIL = 'support@shipcheck.test';
   const deliveredPayloads = [];
   const app = createContactTestApp({
     maxRequests: 5,
@@ -96,10 +98,7 @@ test('POST /api/public/contact delivers formatted email with replyTo and rate-li
 
     assert.equal(deliveredPayloads.length, 5);
     assert.equal(deliveredPayloads[0].replyTo, 'builder0@example.com');
-    assert.equal(
-      deliveredPayloads[0].toEmail,
-      process.env.SUPPORT_EMAIL || 'prs3112008@gmail.com'
-    );
+    assert.equal(deliveredPayloads[0].toEmail, 'support@shipcheck.test');
 
     const limitedRes = await fetch(`${baseUrl}/api/public/contact`, {
       method: 'POST',
@@ -116,6 +115,11 @@ test('POST /api/public/contact delivers formatted email with replyTo and rate-li
     assert.ok(Number(limitedRes.headers.get('retry-after')) >= 1);
     assert.match(limitedJson.error, /Too many contact submissions/i);
   } finally {
+    if (prevSupport === undefined) {
+      delete process.env.SUPPORT_EMAIL;
+    } else {
+      process.env.SUPPORT_EMAIL = prevSupport;
+    }
     await new Promise((resolve) => server.close(resolve));
   }
 });

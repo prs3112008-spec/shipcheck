@@ -1,8 +1,26 @@
 import { z } from 'zod';
 import { createSlidingWindowLimiter } from '../../middleware/rateLimiter.js';
 
-const DEFAULT_SUPPORT_EMAIL = 'prs3112008@gmail.com';
 const DEFAULT_SENDER_EMAIL = 'noreply@shipcheck.dev';
+const DEFAULT_CLIENT_URL = 'https://shipcheck-sigma.vercel.app';
+
+export const PRO_REASON_CATEGORY_LABELS = {
+  beta_tester: 'Beta Tester',
+  recruiter_review: 'Recruiter Review',
+  open_source: 'Open-Source Project',
+  commercial_inquiry: 'Commercial Inquiry',
+};
+
+/**
+ * Maps internal Pro access request category keys to human-readable labels.
+ */
+export function formatProReasonCategory(category) {
+  const key = String(category || '').trim().toLowerCase();
+  if (PRO_REASON_CATEGORY_LABELS[key]) {
+    return PRO_REASON_CATEGORY_LABELS[key];
+  }
+  return key ? key.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase()) : 'General';
+}
 
 /**
  * Removes HTML tags from user-submitted strings to prevent markup injection.
@@ -14,13 +32,98 @@ export function stripHtmlTags(value) {
     .trim();
 }
 
-function escapeHtml(value) {
+export function escapeHtml(value) {
   return String(value ?? '')
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#39;');
+}
+
+/**
+ * Strips CR/LF characters from email subjects to prevent header injection.
+ */
+export function sanitizeEmailSubject(value) {
+  return String(value ?? '')
+    .replace(/[\r\n]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 200);
+}
+
+function getClientBaseUrl() {
+  return (
+    String(process.env.CLIENT_URL || DEFAULT_CLIENT_URL)
+      .split(',')[0]
+      .trim()
+      .replace(/\/+$/, '') || DEFAULT_CLIENT_URL
+  );
+}
+
+function formatShortUtcDate(iso) {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  return d.toLocaleDateString('en-GB', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    timeZone: 'UTC',
+  });
+}
+
+function formatUtcDateTime(iso) {
+  if (!iso) return 'Until reviewed by admin';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return 'Until reviewed by admin';
+  return (
+    d.toLocaleString('en-GB', {
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+      timeZone: 'UTC',
+    }) + ' UTC'
+  );
+}
+
+function renderShipCheckEmailHtml({
+  badge = 'ShipCheck',
+  title,
+  bodyHtml,
+  ctaLabel = '',
+  ctaUrl = '',
+}) {
+  const ctaBlock =
+    ctaLabel && ctaUrl
+      ? `<p style="margin: 22px 0 6px;">
+          <a href="${escapeHtml(ctaUrl)}" style="display: inline-block; background: #10b981; color: #09090b; font-weight: 600; text-decoration: none; padding: 10px 18px; border-radius: 8px; font-size: 13px;">
+            ${escapeHtml(ctaLabel)}
+          </a>
+        </p>`
+      : '';
+
+  return `<div style="background-color: #09090b; padding: 24px 16px; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; color: #e4e4e7;">
+  <div style="max-width: 560px; margin: 0 auto; background-color: #18181b; border: 1px solid #27272a; border-radius: 14px; padding: 24px; line-height: 1.6;">
+    <div style="font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase; color: #34d399; font-weight: 700; margin-bottom: 6px;">
+      ${escapeHtml(badge)}
+    </div>
+    <h2 style="margin: 0 0 14px; font-size: 18px; color: #f4f4f5;">
+      ${escapeHtml(title)}
+    </h2>
+    <div style="font-size: 13px; color: #d4d4d8;">
+      ${bodyHtml}
+    </div>
+    ${ctaBlock}
+    <hr style="margin: 22px 0 12px; border: 0; border-top: 1px solid #27272a;" />
+    <p style="margin: 0; font-size: 11px; color: #71717a;">
+      ShipCheck Security &amp; Pre-Launch Readiness Auditor
+    </p>
+  </div>
+</div>`;
 }
 
 const contactPayloadSchema = z.object({
@@ -83,7 +186,7 @@ export async function sendBrevoEmail(
   const apiKey = String(process.env.BREVO_API_KEY || '').trim();
   if (!apiKey) {
     const err = new Error(
-      'Email delivery service is not configured yet. Please use Open GitHub Issue or direct email.'
+      'Email delivery service is not configured yet. Please use Open GitHub Issue.'
     );
     err.statusCode = 503;
     err.code = 'EMAIL_NOT_CONFIGURED';
@@ -91,16 +194,20 @@ export async function sendBrevoEmail(
   }
 
   const senderEmail = String(process.env.MAIL_FROM_EMAIL || DEFAULT_SENDER_EMAIL).trim();
+  const configuredReplyTo = String(
+    replyTo || process.env.MAIL_REPLY_TO_EMAIL || process.env.SUPPORT_EMAIL || ''
+  ).trim();
+
   const payload = {
     sender: { name: senderName, email: senderEmail },
     to: [{ email: toEmail }],
-    subject,
+    subject: sanitizeEmailSubject(subject),
     htmlContent,
     textContent,
   };
 
-  if (replyTo) {
-    payload.replyTo = { email: replyTo };
+  if (configuredReplyTo) {
+    payload.replyTo = { email: configuredReplyTo };
   }
 
   const response = await fetchImpl('https://api.brevo.com/v3/smtp/email', {
@@ -125,6 +232,33 @@ export async function sendBrevoEmail(
 }
 
 /**
+ * Non-blocking wrapper for lifecycle transactional emails. Never throws.
+ */
+async function safeSendLifecycleEmail(payload, { sendEmailFn = sendBrevoEmail } = {}) {
+  const cleanRecipient = String(payload?.toEmail || '').trim();
+  if (!cleanRecipient) {
+    return { sent: false, reason: 'Recipient email missing.' };
+  }
+
+  if (sendEmailFn === sendBrevoEmail && !String(process.env.BREVO_API_KEY || '').trim()) {
+    return { sent: false, reason: 'BREVO_API_KEY is not configured.' };
+  }
+
+  const cleanSubject = sanitizeEmailSubject(payload.subject);
+  try {
+    await sendEmailFn({
+      ...payload,
+      toEmail: cleanRecipient,
+      subject: cleanSubject,
+    });
+    return { sent: true, toEmail: cleanRecipient, subject: cleanSubject };
+  } catch (err) {
+    console.warn('Non-blocking Brevo notification failed:', err?.message || err);
+    return { sent: false, error: err?.message || 'Email send failed' };
+  }
+}
+
+/**
  * Sends a password reset email when BREVO_API_KEY is configured.
  */
 export async function sendPasswordResetEmail({ toEmail, resetUrl }) {
@@ -135,31 +269,38 @@ export async function sendPasswordResetEmail({ toEmail, resetUrl }) {
   return sendBrevoEmail({
     toEmail,
     subject: 'Reset your ShipCheck password',
-    htmlContent: `
-      <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; line-height: 1.6; color: #18181b;">
-        <h2 style="margin-bottom: 12px;">Reset your ShipCheck password</h2>
-        <p>We received a request to reset your ShipCheck password. Click the button below to choose a new password (this link expires in 15 minutes):</p>
-        <p style="margin: 20px 0;">
-          <a href="${escapeHtml(resetUrl)}" style="display: inline-block; background: #10b981; color: #09090b; font-weight: 600; text-decoration: none; padding: 10px 18px; border-radius: 8px;">
-            Reset Password
-          </a>
-        </p>
-        <p style="font-size: 13px; color: #52525b;">Or copy and paste this URL into your browser:<br />${escapeHtml(resetUrl)}</p>
-        <p style="font-size: 12px; color: #71717a;">If you did not request a password reset, you can safely ignore this email.</p>
-      </div>
-    `,
+    htmlContent: renderShipCheckEmailHtml({
+      badge: 'Account Security',
+      title: 'Reset your ShipCheck password',
+      bodyHtml: `<p>We received a request to reset your ShipCheck password. This link expires in 15 minutes.</p>
+        <p style="font-size: 12px; color: #a1a1aa; word-break: break-all;">Or copy and paste this URL:<br />${escapeHtml(resetUrl)}</p>
+        <p style="font-size: 12px; color: #71717a;">If you did not request a password reset, you can safely ignore this email.</p>`,
+      ctaLabel: 'Reset Password',
+      ctaUrl: resetUrl,
+    }),
     textContent: `Reset your ShipCheck password\n\nOpen this link within 15 minutes to set a new password:\n${resetUrl}\n\nIf you did not request a password reset, you can safely ignore this email.`,
   });
 }
 
 /**
- * Formats and delivers a /contact inquiry to the ShipCheck maintainer via Brevo.
+ * Formats and delivers a /contact inquiry to the configured SUPPORT_EMAIL via Brevo.
  */
 export async function sendContactEmail(
   { name, email, topic, message },
   { sendEmailFn = sendBrevoEmail } = {}
 ) {
-  const supportEmail = String(process.env.SUPPORT_EMAIL || DEFAULT_SUPPORT_EMAIL).trim();
+  const supportEmail = String(
+    process.env.SUPPORT_EMAIL || process.env.ADMIN_NOTIFICATION_EMAIL || ''
+  ).trim();
+  if (!supportEmail) {
+    const err = new Error(
+      'Support destination email is not configured on the server. Please open an issue on GitHub.'
+    );
+    err.statusCode = 503;
+    err.code = 'EMAIL_NOT_CONFIGURED';
+    throw err;
+  }
+
   const safeName = stripHtmlTags(name);
   const safeTopic = stripHtmlTags(topic) || 'General Support';
   const safeMessage = stripHtmlTags(message);
@@ -168,7 +309,7 @@ export async function sendContactEmail(
     toEmail: supportEmail,
     replyTo: email,
     senderName: 'ShipCheck Contact',
-    subject: `[ShipCheck · ${safeTopic}] Message from ${safeName}`,
+    subject: sanitizeEmailSubject(`[ShipCheck · ${safeTopic}] Message from ${safeName}`),
     htmlContent: `
       <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; line-height: 1.6; color: #18181b;">
         <h2 style="margin-bottom: 12px;">New ShipCheck Contact Submission</h2>
@@ -185,7 +326,6 @@ export async function sendContactEmail(
   return {
     ok: true,
     delivered: true,
-    supportEmail,
     message: 'Message sent to the ShipCheck maintainer.',
   };
 }
@@ -227,17 +367,12 @@ export async function sendDriftAlertEmail(
     ? safeReasons.map((r) => `- ${r}`).join('\n')
     : '- Drift threshold triggered during scheduled live audit.';
 
-  const targetDashboard =
-    dashboardUrl ||
-    String(process.env.CLIENT_URL || 'https://shipcheck-sigma.vercel.app')
-      .split(',')[0]
-      .trim()
-      .replace(/\/+$/, '') + '/audit';
+  const targetDashboard = dashboardUrl || `${getClientBaseUrl()}/audit`;
 
   await sendEmailFn({
     toEmail: cleanRecipient,
     senderName: 'ShipCheck Drift Monitor',
-    subject: `[ShipCheck Drift Alert] ${safeProjectName} readiness ${scoreSummary}`,
+    subject: sanitizeEmailSubject(`[ShipCheck Drift Alert] ${safeProjectName} readiness ${scoreSummary}`),
     htmlContent: `
       <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; line-height: 1.6; color: #18181b;">
         <h2 style="margin-bottom: 8px; color: #b45309;">Post-Launch Drift Detected: ${escapeHtml(safeProjectName)}</h2>
@@ -256,6 +391,226 @@ export async function sendDriftAlertEmail(
   });
 
   return { sent: true };
+}
+
+/**
+ * 1. Admin Alert: New Pro Access Request (sent only when ADMIN_NOTIFICATION_EMAIL is set).
+ */
+export async function sendAdminNewProRequestEmail(
+  { requesterEmail, category, message = '', requestId = '' },
+  { sendEmailFn = sendBrevoEmail } = {}
+) {
+  const adminTarget = String(process.env.ADMIN_NOTIFICATION_EMAIL || '').trim();
+  if (!adminTarget) {
+    console.info('Skipping admin Pro request email: ADMIN_NOTIFICATION_EMAIL is not configured.');
+    return { sent: false, reason: 'ADMIN_NOTIFICATION_EMAIL is not configured.' };
+  }
+
+  const categoryLabel = formatProReasonCategory(category);
+  const safeRequester = String(requesterEmail || '').trim();
+  const safeNote = String(message || '').trim();
+  const adminUrl = `${getClientBaseUrl()}/admin`;
+
+  return safeSendLifecycleEmail(
+    {
+      toEmail: adminTarget,
+      senderName: 'ShipCheck Admin Alerts',
+      subject: `[ShipCheck Admin] New Pro Access Request: ${categoryLabel} (${safeRequester})`,
+      htmlContent: renderShipCheckEmailHtml({
+        badge: 'Admin Alert · Growth',
+        title: 'New Pro Access Request Submitted',
+        bodyHtml: `
+          <p style="margin: 6px 0;"><strong>Requester:</strong> ${escapeHtml(safeRequester)}</p>
+          <p style="margin: 6px 0;"><strong>Category:</strong> ${escapeHtml(categoryLabel)}</p>
+          ${requestId ? `<p style="margin: 6px 0;"><strong>Request ID:</strong> <code>${escapeHtml(requestId)}</code></p>` : ''}
+          ${
+            safeNote
+              ? `<div style="margin: 12px 0; padding: 12px; border-radius: 8px; background: #09090b; border: 1px solid #27272a; white-space: pre-wrap;">${escapeHtml(safeNote)}</div>`
+              : '<p style="margin: 8px 0; color: #a1a1aa;">No additional note provided.</p>'
+          }
+        `,
+        ctaLabel: 'Review in Admin Console',
+        ctaUrl: adminUrl,
+      }),
+      textContent: `New ShipCheck Pro Access Request\n\nRequester: ${safeRequester}\nCategory: ${categoryLabel}\n${requestId ? `Request ID: ${requestId}\n` : ''}${safeNote ? `Note: ${safeNote}\n` : ''}\nReview in Admin Console: ${adminUrl}`,
+    },
+    { sendEmailFn }
+  );
+}
+
+/**
+ * 2. User Email: Pro Access Request Approved or Rejected.
+ */
+export async function sendProRequestResolvedEmail(
+  { toEmail, decision, daysGranted = 0, proExpiresAt = null, adminNote = '' },
+  { sendEmailFn = sendBrevoEmail } = {}
+) {
+  const isApproved = String(decision || '').toLowerCase() === 'approved';
+  const baseUrl = getClientBaseUrl();
+  const cleanNote = String(adminNote || '').trim();
+
+  if (isApproved) {
+    const safeDays = Math.max(1, Number(daysGranted || 30));
+    const expiryText = proExpiresAt
+      ? `active until ${formatShortUtcDate(proExpiresAt)}`
+      : 'Permanent Pro';
+    const workspaceUrl = `${baseUrl}/audit`;
+
+    return safeSendLifecycleEmail(
+      {
+        toEmail,
+        senderName: 'ShipCheck',
+        subject: `ShipCheck Pro Access Approved (${safeDays} days)`,
+        htmlContent: renderShipCheckEmailHtml({
+          badge: 'Pro Access Approved',
+          title: 'Your ShipCheck Pro Access Is Live',
+          bodyHtml: `
+            <p>Your request for ShipCheck Pro beta access has been approved.</p>
+            <p style="margin: 8px 0;"><strong>Days Granted:</strong> ${safeDays} days</p>
+            <p style="margin: 8px 0;"><strong>Plan Status:</strong> Pro (${escapeHtml(expiryText)})</p>
+            ${
+              cleanNote
+                ? `<div style="margin: 12px 0; padding: 12px; border-radius: 8px; background: #09090b; border: 1px solid #27272a;"><strong>Admin Note:</strong> ${escapeHtml(cleanNote)}</div>`
+                : ''
+            }
+          `,
+          ctaLabel: 'Open Workspace',
+          ctaUrl: workspaceUrl,
+        }),
+        textContent: `Your ShipCheck Pro access request was approved!\n\nDays Granted: ${safeDays} days\nPlan Status: Pro (${expiryText})\n${cleanNote ? `Admin Note: ${cleanNote}\n` : ''}\nOpen Workspace: ${workspaceUrl}`,
+      },
+      { sendEmailFn }
+    );
+  }
+
+  const pricingUrl = `${baseUrl}/pricing`;
+  return safeSendLifecycleEmail(
+    {
+      toEmail,
+      senderName: 'ShipCheck',
+      subject: 'Update on your ShipCheck Pro Access Request',
+      htmlContent: renderShipCheckEmailHtml({
+        badge: 'Pro Request Update',
+        title: 'Pro Access Request Not Approved',
+        bodyHtml: `
+          <p>Thanks for requesting ShipCheck Pro beta access. We are unable to approve your request at this time.</p>
+          ${
+            cleanNote
+              ? `<div style="margin: 12px 0; padding: 12px; border-radius: 8px; background: #09090b; border: 1px solid #27272a;"><strong>Reviewer Note:</strong> ${escapeHtml(cleanNote)}</div>`
+              : ''
+          }
+          <p>You can still unlock ShipCheck Pro for free during Beta by referring friends via your referral link on the Pricing page.</p>
+        `,
+        ctaLabel: 'Explore Referral Unlock',
+        ctaUrl: pricingUrl,
+      }),
+      textContent: `Update on your ShipCheck Pro Access Request\n\nWe are unable to approve your request at this time.\n${cleanNote ? `Note: ${cleanNote}\n` : ''}\nYou can still unlock Pro for free during Beta via referrals: ${pricingUrl}`,
+    },
+    { sendEmailFn }
+  );
+}
+
+/**
+ * 3. User Email: Referral Reward Unlocked (+M Pro days granted).
+ */
+export async function sendReferralRewardUnlockedEmail(
+  { toEmail, daysEarned = 30, proExpiresAt = null, isPermanentPro = false, qualifiedCount = 3 },
+  { sendEmailFn = sendBrevoEmail } = {}
+) {
+  const safeDays = Math.max(1, Number(daysEarned || 30));
+  const safeQualified = Math.max(1, Number(qualifiedCount || 3));
+  const expirySummary =
+    isPermanentPro || !proExpiresAt
+      ? 'Your account holds Permanent Pro — no expiration applies.'
+      : `Your Pro access is now active until ${formatShortUtcDate(proExpiresAt)}.`;
+  const settingsUrl = `${getClientBaseUrl()}/settings`;
+
+  return safeSendLifecycleEmail(
+    {
+      toEmail,
+      senderName: 'ShipCheck',
+      subject: `You unlocked +${safeDays} days of ShipCheck Pro!`,
+      htmlContent: renderShipCheckEmailHtml({
+        badge: 'Referral Milestone Unlocked',
+        title: `+${safeDays} Days of ShipCheck Pro Unlocked`,
+        bodyHtml: `
+          <p>Nice work — ${safeQualified} referred builders completed signup and ran a real ShipCheck audit.</p>
+          <p style="margin: 8px 0;"><strong>Reward Earned:</strong> +${safeDays} days of Pro</p>
+          <p style="margin: 8px 0;">${escapeHtml(expirySummary)}</p>
+        `,
+        ctaLabel: 'View Plan & Referrals',
+        ctaUrl: settingsUrl,
+      }),
+      textContent: `You unlocked +${safeDays} days of ShipCheck Pro!\n\n${safeQualified} referred builders completed their first audit.\n${expirySummary}\n\nManage plan & referrals: ${settingsUrl}`,
+    },
+    { sendEmailFn }
+  );
+}
+
+/**
+ * 4. User Email: Account Suspended or Reactivated.
+ */
+export async function sendAccountStatusEmail(
+  { toEmail, status, reason = '', suspendedUntil = null },
+  { sendEmailFn = sendBrevoEmail } = {}
+) {
+  const baseUrl = getClientBaseUrl();
+  const isSuspended = String(status || '').toLowerCase() === 'suspended';
+
+  if (isSuspended) {
+    const cleanReason = String(reason || '').trim() || 'Suspended following administrative review.';
+    const durationText = suspendedUntil ? formatUtcDateTime(suspendedUntil) : 'Until reviewed by admin';
+    const contactUrl = `${baseUrl}/contact`;
+
+    return safeSendLifecycleEmail(
+      {
+        toEmail,
+        senderName: 'ShipCheck',
+        subject: 'Your ShipCheck account has been temporarily suspended',
+        htmlContent: renderShipCheckEmailHtml({
+          badge: 'Account Status Notice',
+          title: 'Account Temporarily Suspended',
+          bodyHtml: `
+            <p>Your ShipCheck account access has been temporarily restricted by an administrator.</p>
+            <p style="margin: 8px 0;"><strong>Reason:</strong> ${escapeHtml(cleanReason)}</p>
+            <p style="margin: 8px 0;"><strong>Duration:</strong> ${escapeHtml(durationText)}</p>
+            <p style="margin: 10px 0; color: #a1a1aa;">If you believe this was a mistake or would like an administrative review, reach out via our Contact page.</p>
+          `,
+          ctaLabel: 'Contact Support',
+          ctaUrl: contactUrl,
+        }),
+        textContent: `Your ShipCheck account has been temporarily suspended.\n\nReason: ${cleanReason}\nDuration: ${durationText}\n\nRequest a review via Contact Support: ${contactUrl}`,
+      },
+      { sendEmailFn }
+    );
+  }
+
+  const workspaceUrl = `${baseUrl}/audit`;
+  const cleanNote = String(reason || '').trim();
+
+  return safeSendLifecycleEmail(
+    {
+      toEmail,
+      senderName: 'ShipCheck',
+      subject: 'Your ShipCheck account access has been restored',
+      htmlContent: renderShipCheckEmailHtml({
+        badge: 'Account Status Notice',
+        title: 'Account Access Restored',
+        bodyHtml: `
+          <p>Your ShipCheck account suspension has been lifted and full access is restored.</p>
+          ${
+            cleanNote
+              ? `<p style="margin: 8px 0;"><strong>Note:</strong> ${escapeHtml(cleanNote)}</p>`
+              : ''
+          }
+        `,
+        ctaLabel: 'Open ShipCheck Workspace',
+        ctaUrl: workspaceUrl,
+      }),
+      textContent: `Your ShipCheck account access has been restored.\n${cleanNote ? `\nNote: ${cleanNote}\n` : ''}\nOpen ShipCheck Workspace: ${workspaceUrl}`,
+    },
+    { sendEmailFn }
+  );
 }
 
 export const contactLimiter = createSlidingWindowLimiter({

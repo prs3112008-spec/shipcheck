@@ -16,7 +16,7 @@ import {
 } from 'lucide-react';
 import { API_BASE } from '../lib/api';
 
-const SUPPORT_EMAIL = 'prs3112008@gmail.com';
+const SUPPORT_EMAIL = String(import.meta.env.VITE_SUPPORT_EMAIL || '').trim();
 const GITHUB_NEW_ISSUE_URL = 'https://github.com/prs3112008-spec/shipcheck/issues/new';
 
 const TOPICS = [
@@ -44,11 +44,14 @@ export default function ContactPage({ onNavigate, onBackHome, footer = null }) {
     '',
     message.trim(),
   ].join('\n');
-  const fallbackMailtoHref = `mailto:${SUPPORT_EMAIL}?subject=${encodeURIComponent(
-    mailtoSubject
-  )}&body=${encodeURIComponent(mailtoBody)}`;
+  const fallbackMailtoHref = SUPPORT_EMAIL
+    ? `mailto:${SUPPORT_EMAIL}?subject=${encodeURIComponent(mailtoSubject)}&body=${encodeURIComponent(
+        mailtoBody
+      )}`
+    : '';
 
   async function handleCopyEmail() {
+    if (!SUPPORT_EMAIL) return;
     try {
       await navigator.clipboard.writeText(SUPPORT_EMAIL);
       setCopiedEmail(true);
@@ -88,12 +91,14 @@ export default function ContactPage({ onNavigate, onBackHome, footer = null }) {
         throw new Error(detail || payload?.error || `Request failed (${response.status})`);
       }
 
-      setSubmitSuccess(`Message delivered to ${SUPPORT_EMAIL}`);
+      setSubmitSuccess('Message delivered to the ShipCheck maintainer.');
       setMessage('');
     } catch (err) {
       setSubmitError(
         err.message ||
-          `Could not deliver automatically. Use the mailto link below to send directly to ${SUPPORT_EMAIL}.`
+          (SUPPORT_EMAIL
+            ? `Could not deliver automatically. Use the mailto link below to send directly to ${SUPPORT_EMAIL}.`
+            : 'Could not deliver automatically. Please try again later or open a GitHub issue.')
       );
     } finally {
       setSending(false);
@@ -169,31 +174,38 @@ export default function ContactPage({ onNavigate, onBackHome, footer = null }) {
                 Found a vulnerability in ShipCheck&apos;s API, SSRF guards, or audit sandbox? Send
                 responsible disclosure details directly or open a public bug report on GitHub.
               </p>
-              <div className="flex items-center justify-between gap-2 bg-zinc-950 border border-zinc-800 rounded-xl px-3 py-2">
-                <a
-                  href={`mailto:${SUPPORT_EMAIL}`}
-                  className="text-xs font-mono text-emerald-300 hover:text-emerald-200 truncate"
-                >
-                  {SUPPORT_EMAIL}
-                </a>
-                <button
-                  type="button"
-                  onClick={handleCopyEmail}
-                  className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-zinc-800 hover:bg-zinc-700 text-[11px] text-zinc-200 transition cursor-pointer shrink-0"
-                >
-                  {copiedEmail ? (
-                    <>
-                      <Check className="w-3 h-3 text-emerald-400" />
-                      Copied
-                    </>
-                  ) : (
-                    <>
-                      <Copy className="w-3 h-3" />
-                      Copy
-                    </>
-                  )}
-                </button>
-              </div>
+              {SUPPORT_EMAIL ? (
+                <div className="flex items-center justify-between gap-2 bg-zinc-950 border border-zinc-800 rounded-xl px-3 py-2">
+                  <a
+                    href={`mailto:${SUPPORT_EMAIL}`}
+                    className="text-xs font-mono text-emerald-300 hover:text-emerald-200 truncate"
+                  >
+                    {SUPPORT_EMAIL}
+                  </a>
+                  <button
+                    type="button"
+                    onClick={handleCopyEmail}
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-zinc-800 hover:bg-zinc-700 text-[11px] text-zinc-200 transition cursor-pointer shrink-0"
+                  >
+                    {copiedEmail ? (
+                      <>
+                        <Check className="w-3 h-3 text-emerald-400" />
+                        Copied
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3 h-3" />
+                        Copy
+                      </>
+                    )}
+                  </button>
+                </div>
+              ) : (
+                <p className="text-[11px] text-zinc-400 bg-zinc-950 border border-zinc-800 rounded-xl px-3 py-2">
+                  Use the message form on this page to reach the maintainer privately, or open a
+                  public issue on GitHub.
+                </p>
+              )}
               <div className="flex flex-wrap items-center gap-2 pt-0.5">
                 <a
                   href={GITHUB_NEW_ISSUE_URL}
@@ -386,12 +398,14 @@ export default function ContactPage({ onNavigate, onBackHome, footer = null }) {
                   {sending ? 'Sending...' : 'Send Message'}
                 </button>
 
-                <a
-                  href={fallbackMailtoHref}
-                  className="text-[11px] text-zinc-400 hover:text-emerald-400 underline underline-offset-2 transition"
-                >
-                  Prefer your own mail app? Open draft instead
-                </a>
+                {fallbackMailtoHref && (
+                  <a
+                    href={fallbackMailtoHref}
+                    className="text-[11px] text-zinc-400 hover:text-emerald-400 underline underline-offset-2 transition"
+                  >
+                    Prefer your own mail app? Open draft instead
+                  </a>
+                )}
               </div>
             </form>
           </section>

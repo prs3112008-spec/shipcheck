@@ -10,6 +10,7 @@ import {
   isPermanentPro,
 } from '../modules/billing/planService.js';
 import { sendWeeklyDigestForUser } from '../modules/drift/weeklyDigest.js';
+import { sendAdminNewProRequestEmail } from '../modules/notifications/emailNotifier.js';
 import {
   ensureUserReferralCode,
   getAppSettings,
@@ -359,6 +360,13 @@ router.post('/request-pro', authenticate, requestProLimiter, async (req, res, ne
         parsed.data.message ? parsed.data.message.trim() : null,
       ]
     );
+
+    void sendAdminNewProRequestEmail({
+      requesterEmail: email,
+      category: parsed.data.reason_category,
+      message: parsed.data.message ? parsed.data.message.trim() : '',
+      requestId: rows[0]?.id || '',
+    });
 
     return res.status(201).json({
       ok: true,
