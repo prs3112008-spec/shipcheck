@@ -119,7 +119,12 @@ export default function ShareCertificateModal({
     if (!isOpen || !token) return undefined;
 
     let active = true;
-    fetch(`${API_BASE}/api/public/certificate/${encodeURIComponent(token)}`)
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 12000);
+
+    fetch(`${API_BASE}/api/public/certificate/${encodeURIComponent(token)}`, {
+      signal: controller.signal,
+    })
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
         if (active && data?.certificate) {
@@ -131,14 +136,17 @@ export default function ShareCertificateModal({
         }
       })
       .catch(() => {
-        // Keep client fallback snapshot
+        // Keep client fallback snapshot cleanly on timeout or network failure
       })
       .finally(() => {
+        clearTimeout(timeoutId);
         if (active) setLoadedToken(token);
       });
 
     return () => {
       active = false;
+      clearTimeout(timeoutId);
+      controller.abort();
     };
   }, [isOpen, token, origin]);
 

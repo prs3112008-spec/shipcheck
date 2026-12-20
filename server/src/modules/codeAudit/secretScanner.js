@@ -93,7 +93,18 @@ const PLACEHOLDER_HINTS = [
   'localhost',
   '127.0.0.1',
   'xxxxx',
+  '<user>',
+  '<password>',
+  '<host>',
+  '<db>',
 ];
+
+const TEST_FILE_PATH_REGEX =
+  /(?:^|\/)(?:__tests__|fixtures)\/|(?:\.|_)(?:test|spec)\.[cm]?[jt]sx?$/i;
+
+export function isTestFilePath(relPath) {
+  return TEST_FILE_PATH_REGEX.test(String(relPath || '').replace(/\\/g, '/'));
+}
 
 function isPlaceholder(value) {
   const lower = value.toLowerCase();
@@ -161,7 +172,12 @@ export async function scanSecrets(projectRoot) {
     }
 
     const ext = path.extname(lowerName);
-    if (IGNORED_EXTENSIONS.has(ext) || lowerName === 'package-lock.json' || lowerName === 'yarn.lock') {
+    if (
+      IGNORED_EXTENSIONS.has(ext) ||
+      lowerName === 'package-lock.json' ||
+      lowerName === 'yarn.lock' ||
+      isTestFilePath(file.relPath)
+    ) {
       continue;
     }
 

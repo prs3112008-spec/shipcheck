@@ -1,4 +1,9 @@
-import { getCurrentPeriodKey, getEffectivePlan, isPermanentPro } from '../billing/planService.js';
+import {
+  getCurrentPeriodKey,
+  getEffectivePlan,
+  isPermanentPro,
+  recordAdminAuditLog,
+} from '../billing/planService.js';
 import { isUserSuspended } from '../auth/sessionGuard.js';
 
 export function formatAdminUserRow(row) {
@@ -209,4 +214,69 @@ export async function queryAdminOverview(db, { periodKey = getCurrentPeriodKey()
       nodeVersion: process.version,
     },
   };
+}
+
+/**
+ * Permanently deletes a user and all associated data inside a transaction while
+ * writing a PII-free audit entry (no raw email or deleted user UUID in metadata).
+ */
+export async function permanentlyDeleteUserAccount(
+  pool,
+  { target, adminId, reason = '' }
+) {
+  let client;
+  try {
+    client = await pool.connect();
+    await client.query('BEGIN');
+
+    await client.query('DELETE FROM scan_runs WHERE user_id = $1', [target.id]);
+
+    await client.query('SAVEPOINT sp_legacy_scans');
+    try {
+      await client.query(
+        'DELETE FROM scans WHERE project_id IN (SELECT id FROM projects WHERE user_id = $1)',
+        [target.id]
+      );
+      await client.query('RELEASE SAVEPOINT sp_legacy_scans');
+    } catch (legacyErr) {
+      if (legacyErr.code === '42P01' || legacyErr.code === '42703') {
+        await client.query('ROLLBACK TO SAVEPOINT sp_legacy_scans');
+      } else {
+        throw legacyErr;
+      }
+    }
+
+    await client.query('DELETE FROM project_blueprints WHERE user_id = $1', [target.id]);
+    await client.query('DELETE FROM user_api_keys WHERE user_id = $1', [target.id]);
+    await client.query('DELETE FROM beta_code_redemptions WHERE user_id = $1', [target.id]);
+    await client.query('DELETE FROM pro_access_requests WHERE user_id = $1', [target.id]);
+    await client.query('DELETE FROM referrals WHERE referrer_id = $1 OR referee_id = $1', [
+      target.id,
+    ]);
+    await client.query('DELETE FROM projects WHERE user_id = $1', [target.id]);
+    await client.query('DELETE FROM users WHERE id = $1', [target.id]);
+
+    await recordAdminAuditLog(client, {
+      adminId,
+      targetUserId: null,
+      action: 'user_permanently_deleted',
+      reason: String(reason || '').trim() || 'Account permanently deleted by admin',
+      metadata: {
+        scrubbed: true,
+        previousRole: target.role || 'user',
+      },
+    });
+
+    await client.query('COMMIT');
+    return { ok: true, scrubbed: true };
+  } catch (err) {
+    if (client) {
+      await client.query('ROLLBACK').catch(() => {});
+    }
+    throw err;
+  } finally {
+    if (client) {
+      client.release();
+    }
+  }
 }

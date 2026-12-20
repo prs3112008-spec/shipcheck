@@ -310,16 +310,13 @@ export async function sendContactEmail(
     replyTo: email,
     senderName: 'ShipCheck Contact',
     subject: sanitizeEmailSubject(`[ShipCheck · ${safeTopic}] Message from ${safeName}`),
-    htmlContent: `
-      <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; line-height: 1.6; color: #18181b;">
-        <h2 style="margin-bottom: 12px;">New ShipCheck Contact Submission</h2>
-        <p style="margin: 4px 0;"><strong>Name:</strong> ${escapeHtml(safeName)}</p>
-        <p style="margin: 4px 0;"><strong>Reply Email:</strong> ${escapeHtml(email)}</p>
-        <p style="margin: 4px 0;"><strong>Topic:</strong> ${escapeHtml(safeTopic)}</p>
-        <hr style="margin: 16px 0; border: 0; border-top: 1px solid #e4e4e7;" />
-        <p style="white-space: pre-wrap;">${escapeHtml(safeMessage)}</p>
-      </div>
-    `,
+    htmlContent: renderShipCheckEmailHtml({
+      badge: `Contact · ${safeTopic}`,
+      title: `Message from ${safeName}`,
+      bodyHtml: `<p style="margin: 0 0 8px;"><strong>Sender:</strong> ${escapeHtml(safeName)} (<span style="font-family: monospace;">${escapeHtml(email)}</span>)</p>
+        <p style="margin: 0 0 14px;"><strong>Topic:</strong> ${escapeHtml(safeTopic)}</p>
+        <div style="background-color: #09090b; border: 1px solid #27272a; border-radius: 10px; padding: 14px; white-space: pre-wrap; color: #f4f4f5;">${escapeHtml(safeMessage)}</div>`,
+    }),
     textContent: `New ShipCheck Contact Submission\n\nName: ${safeName}\nReply Email: ${email}\nTopic: ${safeTopic}\n\n${safeMessage}`,
   });
 

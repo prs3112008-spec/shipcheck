@@ -69,12 +69,16 @@ export default function ContactPage({ onNavigate, onBackHome, footer = null }) {
     setSubmitSuccess('');
     setSubmitError('');
 
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 12000);
+
     try {
       const response = await fetch(`${API_BASE}/api/public/contact`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
         },
+        signal: controller.signal,
         body: JSON.stringify({
           name: name.trim(),
           email: senderEmail.trim(),
@@ -92,15 +96,25 @@ export default function ContactPage({ onNavigate, onBackHome, footer = null }) {
       }
 
       setSubmitSuccess('Message delivered to the ShipCheck maintainer.');
+      setName('');
+      setSenderEmail('');
+      setTopic(TOPICS[0]);
       setMessage('');
     } catch (err) {
-      setSubmitError(
-        err.message ||
-          (SUPPORT_EMAIL
-            ? `Could not deliver automatically. Use the mailto link below to send directly to ${SUPPORT_EMAIL}.`
-            : 'Could not deliver automatically. Please try again later or open a GitHub issue.')
-      );
+      if (err?.name === 'AbortError') {
+        setSubmitError(
+          'Request timed out — the server may still be waking up. Please try again in a moment.'
+        );
+      } else {
+        setSubmitError(
+          err.message ||
+            (SUPPORT_EMAIL
+              ? `Could not deliver automatically. Use the mailto link below to send directly to ${SUPPORT_EMAIL}.`
+              : 'Could not deliver automatically. Please try again later or open a GitHub issue.')
+        );
+      }
     } finally {
+      clearTimeout(timeoutId);
       setSending(false);
     }
   }

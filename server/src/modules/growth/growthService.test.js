@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   normalizeEmailForReferral,
+  normalizeIpForHashing,
+  hashSignupIp,
   attachReferralOnSignup,
   qualifyReferralOnFirstAudit,
   redeemBetaInviteCode,
@@ -412,4 +414,24 @@ test('qualifyReferralOnFirstAudit grants referrer reward strictly at threshold N
   assert.equal(resAtThree.rewardDays, 30);
   assert.deepEqual(markedBatch, ['ref-1', 'ref-2', 'ref-3']);
   assert.equal(grantCalls, 1);
+});
+
+test('normalizeIpForHashing and hashSignupIp unify IPv4-mapped IPv6 and rotating IPv6 /64 privacy addresses', () => {
+  assert.equal(normalizeIpForHashing('203.0.113.45'), '203.0.113.45');
+  assert.equal(normalizeIpForHashing('::ffff:203.0.113.45'), '203.0.113.45');
+  assert.equal(normalizeIpForHashing('0:0:0:0:0:ffff:cb00:712d'), '203.0.113.45');
+  assert.equal(normalizeIpForHashing('203.0.113.45:54321, 10.0.0.1'), '203.0.113.45');
+
+  const hIpv4 = hashSignupIp('203.0.113.45');
+  const hMapped = hashSignupIp('::ffff:203.0.113.45');
+  assert.ok(hIpv4);
+  assert.equal(hIpv4, hMapped);
+
+  // Ephemeral RFC 4941 IPv6 privacy addresses within the same /64 prefix hash identically
+  const ipv6A = '2401:4900:1c2a:abcd:1111:2222:3333:4444';
+  const ipv6B = '2401:4900:1c2a:abcd:9999:aaaa:bbbb:cccc';
+  const ipv6OtherSubnet = '2401:4900:1c2a:9999:1111:2222:3333:4444';
+  assert.equal(normalizeIpForHashing(`[${ipv6A}%eth0]:443`), '2401:4900:1c2a:abcd::/64');
+  assert.equal(hashSignupIp(ipv6A), hashSignupIp(ipv6B));
+  assert.notEqual(hashSignupIp(ipv6A), hashSignupIp(ipv6OtherSubnet));
 });

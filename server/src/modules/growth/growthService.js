@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import net from 'node:net';
 import {
   ensureBillingAndAdminTables,
   grantTimedPro,
@@ -38,16 +39,111 @@ export function normalizeEmailForReferral(email) {
   return `${local}@${domain}`;
 }
 
+function expandIpv6ToHextets(ipv6) {
+  const clean = String(ipv6 || '').toLowerCase();
+  const [leftRaw, rightRaw] = clean.split('::');
+  if (clean.split('::').length > 2) return null;
+
+  const parsePart = (part) => {
+    if (!part) return [];
+    const tokens = part.split(':');
+    const out = [];
+    for (let idx = 0; idx < tokens.length; idx += 1) {
+      const tok = tokens[idx];
+      if (tok.includes('.') && idx === tokens.length - 1 && net.isIPv4(tok)) {
+        const octets = tok.split('.').map((o) => Number.parseInt(o, 10));
+        out.push(((octets[0] << 8) | octets[1]).toString(16).padStart(4, '0'));
+        out.push(((octets[2] << 8) | octets[3]).toString(16).padStart(4, '0'));
+      } else {
+        if (!/^[0-9a-f]{1,4}$/.test(tok)) return null;
+        out.push(tok.padStart(4, '0'));
+      }
+    }
+    return out;
+  };
+
+  const left = parsePart(leftRaw);
+  const right = rightRaw !== undefined ? parsePart(rightRaw) : null;
+  if (!left) return null;
+
+  if (right === null) {
+    return left.length === 8 ? left : null;
+  }
+
+  const missing = 8 - (left.length + right.length);
+  if (missing < 1) return null;
+  return [...left, ...Array(missing).fill('0000'), ...right];
+}
+
 /**
- * Computes a one-way HMAC-SHA256 hash of a client IP so raw IPs are never stored for referrals.
+ * Normalizes IPv4-mapped IPv6 (`::ffff:a.b.c.d` -> `a.b.c.d`) and collapses IPv6
+ * privacy/ephemeral interface identifiers to their canonical `/64` network prefix
+ * before one-way HMAC hashing.
+ */
+export function normalizeIpForHashing(rawIp) {
+  let clean = String(rawIp || '').split(',')[0].trim();
+  if (!clean) return '';
+
+  // Strip bracketed IPv6 with optional port: [2001:db8::1]:443
+  const bracketed = clean.match(/^\[([^\]]+)\](?::\d+)?$/);
+  if (bracketed) {
+    clean = bracketed[1];
+  } else if (/^\d{1,3}(?:\.\d{1,3}){3}:\d+$/.test(clean)) {
+    // Strip IPv4 :port
+    clean = clean.replace(/:\d+$/, '');
+  }
+
+  // Strip IPv6 zone ID (e.g. %eth0)
+  const zoneIndex = clean.indexOf('%');
+  if (zoneIndex >= 0) {
+    clean = clean.slice(0, zoneIndex);
+  }
+  clean = clean.toLowerCase().trim();
+
+  if (net.isIPv4(clean)) {
+    return clean;
+  }
+
+  if (net.isIPv6(clean)) {
+    const hextets = expandIpv6ToHextets(clean);
+    if (!hextets) return clean;
+
+    // Normalize IPv4-mapped IPv6 (0000:0000:0000:0000:0000:ffff:xxxx:yyyy -> a.b.c.d)
+    if (
+      hextets[0] === '0000' &&
+      hextets[1] === '0000' &&
+      hextets[2] === '0000' &&
+      hextets[3] === '0000' &&
+      hextets[4] === '0000' &&
+      hextets[5] === 'ffff'
+    ) {
+      const hi = Number.parseInt(hextets[6], 16);
+      const lo = Number.parseInt(hextets[7], 16);
+      return `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+    }
+
+    // Normalize loopback ::1 cleanly to 127.0.0.1
+    if (hextets.slice(0, 7).every((h) => h === '0000') && hextets[7] === '0001') {
+      return '127.0.0.1';
+    }
+
+    // Collapse ephemeral IPv6 host/privacy suffix to stable /64 subnet prefix
+    return `${hextets.slice(0, 4).join(':')}::/64`;
+  }
+
+  return clean;
+}
+
+/**
+ * Computes a one-way HMAC-SHA256 hash of a normalized client IP so raw IPs are never stored for referrals.
  */
 export function hashSignupIp(rawIp) {
-  const cleanIp = String(rawIp || '').split(',')[0].trim();
-  if (!cleanIp) return null;
+  const normalized = normalizeIpForHashing(rawIp);
+  if (!normalized) return null;
   const secret =
     String(process.env.IP_HASH_SECRET || process.env.JWT_SECRET || '').trim() ||
     'shipcheck-referral-ip-secret';
-  return crypto.createHmac('sha256', secret).update(cleanIp, 'utf8').digest('hex');
+  return crypto.createHmac('sha256', secret).update(normalized, 'utf8').digest('hex');
 }
 
 /**

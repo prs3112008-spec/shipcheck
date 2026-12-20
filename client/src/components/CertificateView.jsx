@@ -118,25 +118,38 @@ export default function CertificateView({ token, onNavigate, footer }) {
 
   useEffect(() => {
     let active = true;
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 12000);
+
     async function load() {
       setLoading(true);
       setError('');
       try {
-        const res = await fetch(`${API_BASE}/api/public/certificate/${encodeURIComponent(token)}`);
+        const res = await fetch(`${API_BASE}/api/public/certificate/${encodeURIComponent(token)}`, {
+          signal: controller.signal,
+        });
         const data = await res.json().catch(() => ({}));
         if (!res.ok) {
           throw new Error(data.error || 'Certificate not found or no longer public.');
         }
         if (active) setCertificate(data.certificate || null);
       } catch (err) {
-        if (active) setError(err.message || 'Unable to load readiness certificate.');
+        if (!active) return;
+        if (err?.name === 'AbortError') {
+          setError('Timed out while loading readiness certificate. Please refresh to retry.');
+        } else {
+          setError(err.message || 'Unable to load readiness certificate.');
+        }
       } finally {
+        clearTimeout(timeoutId);
         if (active) setLoading(false);
       }
     }
     load();
     return () => {
       active = false;
+      clearTimeout(timeoutId);
+      controller.abort();
     };
   }, [token]);
 

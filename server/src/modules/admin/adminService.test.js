@@ -1,7 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import jwt from 'jsonwebtoken';
-import { queryAdminOverview, queryAdminUsers } from './adminService.js';
+import {
+  permanentlyDeleteUserAccount,
+  queryAdminOverview,
+  queryAdminUsers,
+} from './adminService.js';
 import {
   getClientIpKey,
   resolveAuthenticatedRateLimitKey,
@@ -147,4 +151,42 @@ test('rateLimiter keys authenticated requests by user ID or JWT sub and unauthen
       process.env.JWT_SECRET = prevSecret;
     }
   }
+});
+
+test('permanentlyDeleteUserAccount scrubs raw email and user UUID from admin_audit_logs metadata', async () => {
+  const auditInserts = [];
+  const mockClient = {
+    async query(sql, params = []) {
+      const normalized = String(sql).replace(/\s+/g, ' ').trim();
+      if (normalized.startsWith('INSERT INTO admin_audit_logs')) {
+        auditInserts.push({ sql: normalized, params });
+      }
+      return { rows: [], rowCount: 1 };
+    },
+    release() {},
+  };
+  const mockPool = {
+    async connect() {
+      return mockClient;
+    },
+  };
+
+  const result = await permanentlyDeleteUserAccount(mockPool, {
+    target: { id: 'user-uuid-999', email: 'shipref3@example.com', role: 'user' },
+    adminId: 'admin-uuid-1',
+    reason: 'Cleanup beta test user',
+  });
+
+  assert.equal(result.ok, true);
+  assert.equal(result.scrubbed, true);
+  assert.equal(auditInserts.length, 1);
+
+  // target_user_id must be null and metadata must not leak raw email or deleted user UUID
+  assert.equal(auditInserts[0].params[1], null);
+  assert.equal(auditInserts[0].params[2], 'user_permanently_deleted');
+  const metadataJson = String(auditInserts[0].params[4] || '');
+  assert.equal(metadataJson.includes('shipref3@example.com'), false);
+  assert.equal(metadataJson.includes('user-uuid-999'), false);
+  const parsedMeta = JSON.parse(metadataJson);
+  assert.deepEqual(parsedMeta, { scrubbed: true, previousRole: 'user' });
 });

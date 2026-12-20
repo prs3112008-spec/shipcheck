@@ -31,7 +31,7 @@ function resolveOriginAndHost(liveUrl) {
 function placeholderForEnvKey(keyName) {
   const upper = String(keyName || '').toUpperCase();
   if (upper === 'PORT') return '5000';
-  if (upper.includes('DATABASE_URL')) return 'postgresql://user:pass@host:5432/db';
+  if (upper.includes('DATABASE_URL')) return 'postgresql://<user>:<password>@<host>:5432/<db>';
   if (upper === 'JWT_SECRET') return 'change-me-in-production';
   if (upper.endsWith('_URL') || upper.includes('ORIGIN')) return 'https://your-service.example.com';
   if (upper.includes('EMAIL') || upper.includes('MAIL_FROM')) return 'noreply@example.com';

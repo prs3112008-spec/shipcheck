@@ -15,6 +15,7 @@ import {
 } from '../modules/billing/planService.js';
 import {
   formatAdminUserRow,
+  permanentlyDeleteUserAccount,
   queryAdminOverview,
   queryAdminUsers,
 } from '../modules/admin/adminService.js';
@@ -527,66 +528,22 @@ router.delete('/users/:id', async (req, res, next) => {
     });
   }
 
-  let client;
   try {
     await ensureBillingAndAdminTables(pool);
     const target = await assertNotSelfOrLastAdmin(pool, idCheck.data, req.adminUser.id, 'delete');
 
-    client = await pool.connect();
-    await client.query('BEGIN');
-
-    await client.query('DELETE FROM scan_runs WHERE user_id = $1', [target.id]);
-
-    await client.query('SAVEPOINT sp_legacy_scans');
-    try {
-      await client.query(
-        'DELETE FROM scans WHERE project_id IN (SELECT id FROM projects WHERE user_id = $1)',
-        [target.id]
-      );
-      await client.query('RELEASE SAVEPOINT sp_legacy_scans');
-    } catch (legacyErr) {
-      if (legacyErr.code === '42P01' || legacyErr.code === '42703') {
-        await client.query('ROLLBACK TO SAVEPOINT sp_legacy_scans');
-      } else {
-        throw legacyErr;
-      }
-    }
-
-    await client.query('DELETE FROM project_blueprints WHERE user_id = $1', [target.id]);
-    await client.query('DELETE FROM user_api_keys WHERE user_id = $1', [target.id]);
-    await client.query('DELETE FROM beta_code_redemptions WHERE user_id = $1', [target.id]);
-    await client.query('DELETE FROM pro_access_requests WHERE user_id = $1', [target.id]);
-    await client.query('DELETE FROM referrals WHERE referrer_id = $1 OR referee_id = $1', [
-      target.id,
-    ]);
-    await client.query('DELETE FROM projects WHERE user_id = $1', [target.id]);
-    await client.query('DELETE FROM users WHERE id = $1', [target.id]);
-
-    await recordAdminAuditLog(client, {
+    await permanentlyDeleteUserAccount(pool, {
+      target,
       adminId: req.adminUser.id,
-      targetUserId: null,
-      action: 'user_permanently_deleted',
       reason: parsed.data.reason || 'Account permanently deleted by admin',
-      metadata: {
-        deletedUserId: target.id,
-        deletedEmail: target.email,
-      },
     });
 
-    await client.query('COMMIT');
     return res.status(200).json({ ok: true });
   } catch (err) {
-    if (client) {
-      await client.query('ROLLBACK').catch(() => {});
-    }
     if (err?.statusCode) {
       return res.status(err.statusCode).json({ error: err.message });
     }
     return next(err);
-  } finally {
-    if (client) {
-      client.release();
-    }
   }
 });
 

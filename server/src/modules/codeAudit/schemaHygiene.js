@@ -1,5 +1,6 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { isTestFilePath } from './secretScanner.js';
 
 const IGNORED_DIRS = new Set([
   '.git',
@@ -66,6 +67,199 @@ function parseEnvTemplateKeys(content) {
   return keys;
 }
 
+const REGEX_BEFORE_KEYWORDS = new Set([
+  'return',
+  'throw',
+  'case',
+  'in',
+  'of',
+  'typeof',
+  'void',
+  'delete',
+  'await',
+  'yield',
+  'else',
+]);
+
+/**
+ * Strips comments, string literals, regex literals, and template literal raw text
+ * (while preserving `${...}` template expressions and exact line breaks) so detector
+ * comments, sample diffs, and regex literals do not self-trigger hygiene checks.
+ */
+export function stripCommentsAndLiteralsPreserveNewlines(source) {
+  const src = String(source || '');
+  const out = [];
+  let i = 0;
+  let prevNonWs = '';
+  let prevWord = '';
+  const templateBraceStack = [];
+
+  const canStartRegex = () => {
+    if (!prevNonWs) return true;
+    if ('(,=:[!&|?{};+-*%^~<>'.includes(prevNonWs)) return true;
+    if (/[a-zA-Z_$]/.test(prevNonWs) && REGEX_BEFORE_KEYWORDS.has(prevWord)) return true;
+    return false;
+  };
+
+  while (i < src.length) {
+    const ch = src[i];
+    const next = src[i + 1];
+
+    // Inside template literal static segment (outside ${...})
+    const topTemplate = templateBraceStack[templateBraceStack.length - 1];
+    if (topTemplate && !topTemplate.inExpr) {
+      if (ch === '\\' && i + 1 < src.length) {
+        out.push(src[i + 1] === '\n' ? ' \n' : '  ');
+        i += 2;
+        continue;
+      }
+      if (ch === '$' && next === '{') {
+        topTemplate.inExpr = true;
+        topTemplate.depth = 1;
+        out.push('${');
+        prevNonWs = '{';
+        prevWord = '';
+        i += 2;
+        continue;
+      }
+      if (ch === '`') {
+        templateBraceStack.pop();
+        out.push(' ');
+        prevNonWs = '`';
+        prevWord = '';
+        i += 1;
+        continue;
+      }
+      out.push(ch === '\n' ? '\n' : ' ');
+      i += 1;
+      continue;
+    }
+
+    // Line comment
+    if (ch === '/' && next === '/') {
+      out.push('  ');
+      i += 2;
+      while (i < src.length && src[i] !== '\n') {
+        out.push(' ');
+        i += 1;
+      }
+      continue;
+    }
+
+    // Block comment
+    if (ch === '/' && next === '*') {
+      out.push('  ');
+      i += 2;
+      while (i < src.length && !(src[i] === '*' && src[i + 1] === '/')) {
+        out.push(src[i] === '\n' ? '\n' : ' ');
+        i += 1;
+      }
+      if (i < src.length) {
+        out.push('  ');
+        i += 2;
+      }
+      continue;
+    }
+
+    // Single or double quoted string
+    if (ch === "'" || ch === '"') {
+      const quote = ch;
+      out.push(' ');
+      i += 1;
+      while (i < src.length) {
+        if (src[i] === '\\' && i + 1 < src.length) {
+          out.push(src[i + 1] === '\n' ? ' \n' : '  ');
+          i += 2;
+          continue;
+        }
+        if (src[i] === quote) {
+          out.push(' ');
+          i += 1;
+          break;
+        }
+        out.push(src[i] === '\n' ? '\n' : ' ');
+        i += 1;
+      }
+      prevNonWs = quote;
+      prevWord = '';
+      continue;
+    }
+
+    // Template literal start
+    if (ch === '`') {
+      templateBraceStack.push({ inExpr: false, depth: 0 });
+      out.push(' ');
+      i += 1;
+      continue;
+    }
+
+    // Regex literal
+    if (ch === '/' && canStartRegex()) {
+      out.push(' ');
+      i += 1;
+      let inClass = false;
+      while (i < src.length) {
+        const rc = src[i];
+        if (rc === '\\' && i + 1 < src.length) {
+          out.push('  ');
+          i += 2;
+          continue;
+        }
+        if (rc === '\n') {
+          out.push('\n');
+          i += 1;
+          break;
+        }
+        if (rc === '[') inClass = true;
+        else if (rc === ']') inClass = false;
+        else if (rc === '/' && !inClass) {
+          out.push(' ');
+          i += 1;
+          while (i < src.length && /[a-z]/i.test(src[i])) {
+            out.push(' ');
+            i += 1;
+          }
+          break;
+        }
+        out.push(' ');
+        i += 1;
+      }
+      prevNonWs = ')';
+      prevWord = '';
+      continue;
+    }
+
+    // Track ${ ... } brace nesting inside template expressions
+    if (topTemplate && topTemplate.inExpr) {
+      if (ch === '{') topTemplate.depth += 1;
+      else if (ch === '}') {
+        topTemplate.depth -= 1;
+        if (topTemplate.depth === 0) {
+          topTemplate.inExpr = false;
+          out.push('}');
+          prevNonWs = '}';
+          prevWord = '';
+          i += 1;
+          continue;
+        }
+      }
+    }
+
+    out.push(ch);
+    if (!/\s/.test(ch)) {
+      if (/[a-zA-Z0-9_$]/.test(ch)) {
+        prevWord = /[a-zA-Z0-9_$]/.test(prevNonWs) ? `${prevWord}${ch}` : ch;
+      } else {
+        prevWord = '';
+      }
+      prevNonWs = ch;
+    }
+    i += 1;
+  }
+
+  return out.join('');
+}
+
 /**
  * Checks .env.example parity, unindexed SQL foreign keys, and unbounded list queries missing pagination.
  */
@@ -122,18 +316,18 @@ export async function scanSchemaAndHygiene(projectRoot) {
     }
 
     // 3. Inspect JS/TS files for process.env / import.meta.env usage & unbounded queries
-    if (!CODE_EXTENSIONS.has(ext)) continue;
+    if (!CODE_EXTENSIONS.has(ext) || isTestFilePath(file.relPath)) continue;
 
     const stat = await fs.stat(file.fullPath);
     if (stat.size === 0 || stat.size > 512 * 1024) continue;
     const content = await fs.readFile(file.fullPath, 'utf8');
+    const codeOnly = stripCommentsAndLiteralsPreserveNewlines(content);
 
-    const lines = content.split(/\r?\n/);
+    const lines = codeOnly.split(/\r?\n/);
 
     for (let i = 0; i < lines.length; i += 1) {
       const line = lines[i];
 
-      // Match process.env.VAR_NAME
       const nodeEnvRegex = /\bprocess\.env\.([A-Z][A-Z0-9_]{2,})\b/g;
       let m;
       while ((m = nodeEnvRegex.exec(line)) !== null) {
@@ -143,7 +337,6 @@ export async function scanSchemaAndHygiene(projectRoot) {
         }
       }
 
-      // Match import.meta.env.VITE_VAR_NAME
       const viteEnvRegex = /\bimport\.meta\.env\.(VITE_[A-Z0-9_]+)\b/g;
       while ((m = viteEnvRegex.exec(line)) !== null) {
         const key = m[1];
@@ -152,7 +345,6 @@ export async function scanSchemaAndHygiene(projectRoot) {
         }
       }
 
-      // Flag Prisma .findMany() with empty args (no pagination take/cursor)
       if (/\.findMany\(\s*\)/.test(line)) {
         findings.push({
           module: 'codeAudit',

@@ -173,7 +173,9 @@ function summarizeAuditMetadata(log) {
     return typeof m.revokedCount === 'number' ? `Revoked ${m.revokedCount} API ${pluralize(m.revokedCount, 'key')}` : null;
   }
   if (log.action === 'user_permanently_deleted') {
-    return m.deletedEmail ? `Deleted ${m.deletedEmail}` : null;
+    return m.scrubbed || !m.deletedEmail
+      ? 'Account permanently deleted (PII scrubbed)'
+      : `Deleted ${m.deletedEmail}`;
   }
   if (log.action === 'approve_referral') {
     return `${m.previousStatus || ''} → ${m.nextStatus || ''}${m.rewardedReferrer ? ' · referrer rewarded' : ''}`;
@@ -241,6 +243,7 @@ export default function AdminDashboard({
   const [suspendReason, setSuspendReason] = useState('');
   const [suspendUntil, setSuspendUntil] = useState('');
   const [actionReason, setActionReason] = useState('');
+  const [confirmSoftDelete, setConfirmSoftDelete] = useState(false);
   const [deleteConfirmText, setDeleteConfirmText] = useState('');
 
   // Create Beta Code form state
@@ -464,6 +467,7 @@ export default function AdminDashboard({
     setSuspendReason(userRow.suspendedReason || '');
     setSuspendUntil('');
     setActionReason('');
+    setConfirmSoftDelete(false);
     setDeleteConfirmText('');
     setModalError('');
   }
@@ -1006,7 +1010,13 @@ export default function AdminDashboard({
                             </div>
                           </td>
                           <td className="py-3 px-4 align-top">
-                            {u.effectivePlan === 'pro' ? (
+                            {u.deletedAt ? (
+                              <span className="inline-block px-2 py-0.5 rounded bg-zinc-800/80 text-zinc-500 border border-zinc-700/60 text-[10px]">
+                                {u.plan === 'pro' || u.effectivePlan === 'pro'
+                                  ? 'Inactive (was Pro)'
+                                  : '—'}
+                              </span>
+                            ) : u.effectivePlan === 'pro' ? (
                               <div className="space-y-0.5">
                                 <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 text-[10px] font-semibold">
                                   <Sparkles className="w-3 h-3" />
@@ -1608,7 +1618,10 @@ export default function AdminDashboard({
                           </span>
                         </td>
                         <td className="py-2.5 px-3 font-mono text-[11px] text-zinc-300">
-                          {log.target_email || log.metadata?.deletedEmail || '—'}
+                          {log.target_email ||
+                            (log.action === 'user_permanently_deleted'
+                              ? 'PII scrubbed'
+                              : log.metadata?.deletedEmail || '—')}
                         </td>
                         <td className="py-2.5 px-3 text-zinc-300 max-w-md space-y-1">
                           {log.reason && <div className="text-zinc-100">{log.reason}</div>}
@@ -2061,70 +2074,110 @@ export default function AdminDashboard({
               </div>
             </div>
 
-            {/* 4. Soft Delete / Permanent Delete */}
-            <div className="bg-rose-950/20 border border-rose-500/30 rounded-xl p-4 space-y-3">
-              <div className="text-xs font-semibold text-rose-200 flex items-center gap-1.5">
-                <AlertTriangle className="w-3.5 h-3.5 text-rose-400" />
-                Account Deletion
-              </div>
-              <div className="flex flex-wrap items-center gap-2 text-xs">
-                {!selectedUser.deletedAt && (
+            {/* 4. Soft Delete (Reversible) vs Permanent Delete (Danger Zone) */}
+            <div className="space-y-3">
+              {!selectedUser.deletedAt && (
+                <div className="bg-amber-950/15 border border-amber-500/30 rounded-xl p-4 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <div className="text-xs font-semibold text-amber-200">
+                        Soft Delete (Reversible)
+                      </div>
+                      <p className="text-[11px] text-zinc-400">
+                        Marks the account as deleted, preserves audit/scan history row, and revokes active sessions and API keys. No confirmation phrase required.
+                      </p>
+                    </div>
+                    {!confirmSoftDelete ? (
+                      <button
+                        type="button"
+                        disabled={isAnyModalBusy || isSelfSelected}
+                        onClick={() => setConfirmSoftDelete(true)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 text-amber-200 border border-amber-500/40 text-xs font-medium cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed shrink-0"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        Soft Delete Account
+                      </button>
+                    ) : (
+                      <div className="flex items-center gap-2 text-xs shrink-0">
+                        <button
+                          type="button"
+                          disabled={isAnyModalBusy}
+                          onClick={() => setConfirmSoftDelete(false)}
+                          className="px-2.5 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-300 cursor-pointer disabled:opacity-40"
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isAnyModalBusy || isSelfSelected}
+                          onClick={() =>
+                            runUserModalAction(
+                              'soft_delete',
+                              () =>
+                                apiRequest(`/api/admin/users/${selectedUser.id}/soft-delete`, {
+                                  method: 'POST',
+                                  body: { reason: actionReason.trim() || 'Soft-deleted by admin' },
+                                }),
+                              `Soft-deleted ${selectedUser.email}.`
+                            )
+                          }
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-zinc-950 font-semibold cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                        >
+                          {busyAction === 'soft_delete' && (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          )}
+                          {busyAction === 'soft_delete' ? 'Soft deleting...' : 'Confirm Soft Delete'}
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              <div className="bg-rose-950/20 border border-rose-500/35 rounded-xl p-4 space-y-2.5">
+                <div>
+                  <div className="text-xs font-semibold text-rose-200 flex items-center gap-1.5">
+                    <AlertTriangle className="w-3.5 h-3.5 text-rose-400" />
+                    Danger Zone — Permanent Delete
+                  </div>
+                  <p className="text-[11px] text-zinc-400 mt-0.5">
+                    Irreversibly erases the user, projects, scans, and API keys, and writes a PII-scrubbed audit record.
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  <input
+                    type="text"
+                    disabled={isAnyModalBusy || isSelfSelected}
+                    value={deleteConfirmText}
+                    onChange={(e) => setDeleteConfirmText(e.target.value)}
+                    placeholder="Type DELETE to enable permanent removal"
+                    className="flex-1 min-w-[210px] px-3 py-1.5 rounded-lg bg-zinc-950 border border-rose-500/30 text-zinc-100 disabled:opacity-40"
+                  />
                   <button
                     type="button"
-                    disabled={isAnyModalBusy || isSelfSelected}
+                    disabled={
+                      isAnyModalBusy || isSelfSelected || deleteConfirmText.trim() !== 'DELETE'
+                    }
                     onClick={() =>
                       runUserModalAction(
-                        'soft_delete',
+                        'hard_delete',
                         () =>
-                          apiRequest(`/api/admin/users/${selectedUser.id}/soft-delete`, {
-                            method: 'POST',
-                            body: { reason: actionReason.trim() || 'Soft-deleted by admin' },
+                          apiRequest(`/api/admin/users/${selectedUser.id}`, {
+                            method: 'DELETE',
+                            body: {
+                              confirm: 'DELETE',
+                              reason: actionReason.trim() || 'Permanently deleted by admin',
+                            },
                           }),
-                        `Soft-deleted ${selectedUser.email}.`
+                        `Permanently deleted ${selectedUser.email}.`
                       )
                     }
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 text-rose-200 border border-rose-500/30 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-semibold cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                   >
-                    {busyAction === 'soft_delete' ? (
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    ) : (
-                      <Trash2 className="w-3.5 h-3.5" />
-                    )}
-                    {busyAction === 'soft_delete' ? 'Deleting...' : 'Soft Delete Account'}
+                    {busyAction === 'hard_delete' && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                    {busyAction === 'hard_delete' ? 'Deleting...' : 'Permanent Delete'}
                   </button>
-                )}
-                <input
-                  type="text"
-                  disabled={isAnyModalBusy || isSelfSelected}
-                  value={deleteConfirmText}
-                  onChange={(e) => setDeleteConfirmText(e.target.value)}
-                  placeholder="Type DELETE for permanent removal"
-                  className="flex-1 min-w-[210px] px-3 py-1.5 rounded-lg bg-zinc-950 border border-rose-500/30 text-zinc-100 disabled:opacity-40"
-                />
-                <button
-                  type="button"
-                  disabled={
-                    isAnyModalBusy || isSelfSelected || deleteConfirmText.trim() !== 'DELETE'
-                  }
-                  onClick={() =>
-                    runUserModalAction(
-                      'hard_delete',
-                      () =>
-                        apiRequest(`/api/admin/users/${selectedUser.id}`, {
-                          method: 'DELETE',
-                          body: {
-                            confirm: 'DELETE',
-                            reason: actionReason.trim() || 'Permanently deleted by admin',
-                          },
-                        }),
-                      `Permanently deleted ${selectedUser.email}.`
-                    )
-                  }
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-semibold cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
-                >
-                  {busyAction === 'hard_delete' && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                  {busyAction === 'hard_delete' ? 'Deleting...' : 'Permanent Delete'}
-                </button>
+                </div>
               </div>
             </div>
           </div>
