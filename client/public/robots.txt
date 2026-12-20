@@ -1,0 +1,14 @@
+User-agent: *
+Allow: /
+Allow: /about
+Allow: /pricing
+Allow: /docs
+Allow: /changelog
+Allow: /contact
+Allow: /terms
+Allow: /privacy
+Allow: /privacy-policy
+Disallow: /admin
+Disallow: /settings
+
+Sitemap: https://shipcheck-sigma.vercel.app/sitemap.xml

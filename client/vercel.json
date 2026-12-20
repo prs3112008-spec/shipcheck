@@ -26,7 +26,7 @@
       ]
     },
     {
-      "source": "/((?!api/|assets/|\\.well-known/|favicon\\.svg).*)",
+      "source": "/((?!api/|assets/|\\.well-known/|robots\\.txt|sitemap\\.xml|og-image\\.png|favicon\\.svg).*)",
       "headers": [
         { "key": "Cache-Control", "value": "no-cache, no-store, must-revalidate" }
       ]
@@ -40,6 +40,6 @@
   ],
   "rewrites": [
     { "source": "/api/badge/:token.svg", "destination": "/api/badge/:token" },
-    { "source": "/((?!api/|assets/|\\.well-known/).*)", "destination": "/index.html" }
+    { "source": "/((?!api/|assets/|\\.well-known/|robots\\.txt|sitemap\\.xml|og-image\\.png|favicon\\.svg).*)", "destination": "/index.html" }
   ]
 }
